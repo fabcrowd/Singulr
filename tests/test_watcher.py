@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.bot.handlers import run_watcher_job
 from singulr.models import Ban, Profile, StylometryProfile
+from singulr.services.blockchain import ChainUnavailableError
 from singulr.services.stylometry import extract_features, merge_feature_vectors
 from singulr.services.watcher import find_watcher_matches
 
@@ -183,6 +184,114 @@ async def test_find_watcher_matches_ignores_overturned_bans(db_session: AsyncSes
     await db_session.commit()
 
     matches = await find_watcher_matches(db_session)
+
+    assert matches == []
+
+
+def _network_chain(*, banned_fingerprints: set[str] | None = None) -> MagicMock:
+    """Mock ChainClient whose is_banned answers from a fixed fingerprint set."""
+    chain = MagicMock()
+    chain.reads_required = True
+    banned = banned_fingerprints or set()
+
+    async def _is_banned(fp: str) -> bool:
+        return fp in banned
+
+    chain.is_banned = AsyncMock(side_effect=_is_banned)
+    return chain
+
+
+@pytest.mark.asyncio
+async def test_watcher_flags_member_banned_on_network_registry(
+    db_session: AsyncSession,
+) -> None:
+    """A current member whose fingerprint is on-chain banned is cross-referenced."""
+    fingerprint = "0x" + "dd" * 32
+    db_session.add(
+        Profile(
+            telegram_user_id=5100,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    chain = _network_chain(banned_fingerprints={fingerprint})
+    matches = await find_watcher_matches(db_session, chain=chain)
+
+    assert len(matches) == 1
+    assert matches[0]["user_id"] == 5100
+    assert matches[0]["ban_fingerprint"] == fingerprint
+    assert matches[0]["reason"] == "network_ban_match"
+
+
+@pytest.mark.asyncio
+async def test_watcher_skips_network_check_for_locally_banned_members(
+    db_session: AsyncSession,
+) -> None:
+    """Members already banned locally are not re-reported from the network."""
+    fingerprint = "0x" + "ee" * 32
+    db_session.add(
+        Profile(
+            telegram_user_id=5101,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+            status="banned",
+        )
+    )
+    await db_session.commit()
+
+    chain = _network_chain(banned_fingerprints={fingerprint})
+    matches = await find_watcher_matches(db_session, chain=chain)
+
+    assert matches == []
+
+
+@pytest.mark.asyncio
+async def test_watcher_network_check_skipped_when_chain_not_configured(
+    db_session: AsyncSession,
+) -> None:
+    """No chain configured: watcher runs local-only without touching RPC."""
+    db_session.add(
+        Profile(
+            telegram_user_id=5102,
+            fingerprint_hash="0x" + "ff" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    chain = MagicMock()
+    chain.reads_required = False
+    chain.is_banned = AsyncMock()
+
+    matches = await find_watcher_matches(db_session, chain=chain)
+
+    assert matches == []
+    chain.is_banned.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_watcher_survives_chain_outage(db_session: AsyncSession) -> None:
+    """RPC outage mid-scan returns partial results instead of crashing the job."""
+    db_session.add(
+        Profile(
+            telegram_user_id=5103,
+            fingerprint_hash="0x" + "ab" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    chain = MagicMock()
+    chain.reads_required = True
+    chain.is_banned = AsyncMock(side_effect=ChainUnavailableError("rpc down"))
+
+    matches = await find_watcher_matches(db_session, chain=chain)
 
     assert matches == []
 

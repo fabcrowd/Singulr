@@ -8,7 +8,27 @@ import pytest
 
 from singulr.config import Settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.domain.chain_mapping import category_to_chain, severity_to_chain
 from singulr.services.blockchain import ChainClient, ChainUnavailableError
+
+_TX_HASH_BYTES = bytes.fromhex("ab" * 32)
+
+
+def _signing_client(settings: Settings) -> tuple[ChainClient, MagicMock, MagicMock, MagicMock]:
+    """ChainClient with mocked contract, w3, and signing account injected."""
+    with patch("singulr.services.blockchain.get_settings", return_value=settings):
+        client = ChainClient()
+    contract = MagicMock()
+    w3 = MagicMock()
+    account = MagicMock()
+    account.address = "0x" + "a" * 40
+    w3.eth.get_transaction_count.return_value = 7
+    w3.eth.send_raw_transaction.return_value = _TX_HASH_BYTES
+    account.sign_transaction.return_value = MagicMock(raw_transaction=b"signed-raw")
+    client._contract = contract
+    client._w3 = w3
+    client._account = account
+    return client, contract, w3, account
 
 
 def test_chain_client_disabled_without_contract_address() -> None:
@@ -63,28 +83,128 @@ async def test_get_reputation_returns_score_and_active_bans() -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_ban_passes_category_and_severity_to_contract() -> None:
-    """record_ban forwards taxonomy ordinals to the chain client."""
+async def test_record_ban_signs_and_sends_transaction() -> None:
+    """record_ban builds, signs, and broadcasts a recordBan transaction."""
     settings = Settings(
         contract_address="0x1234567890123456789012345678901234567890",
         wallet_private_key="0x" + "3" * 64,
     )
-    mock_contract = MagicMock()
-    record_fn = MagicMock()
-    mock_contract.functions.recordBan.return_value = record_fn
+    client, contract, w3, account = _signing_client(settings)
 
-    with patch("singulr.services.blockchain.get_settings", return_value=settings):
-        client = ChainClient()
-        client._contract = mock_contract
-        await client.record_ban(
-            "0x" + "11" * 32,
-            None,
-            42,
-            category=BanCategory.SCAM_FRAUD,
-            severity=BanSeverity.PERMANENT,
-        )
+    tx_hash = await client.record_ban(
+        "0x" + "11" * 32,
+        None,
+        42,
+        category=BanCategory.SCAM_FRAUD,
+        severity=BanSeverity.PERMANENT,
+    )
 
-    mock_contract.functions.recordBan.assert_called_once()
+    contract.functions.recordBan.assert_called_once_with(
+        bytes.fromhex("11" * 32),
+        category_to_chain(BanCategory.SCAM_FRAUD),
+        severity_to_chain(BanSeverity.PERMANENT),
+        42,
+    )
+    account.sign_transaction.assert_called_once()
+    w3.eth.send_raw_transaction.assert_called_once_with(b"signed-raw")
+    assert tx_hash == "0x" + "ab" * 32
+
+
+@pytest.mark.asyncio
+async def test_record_ban_encodes_negative_telegram_channel_id() -> None:
+    """Negative Telegram channel ids are mapped to uint64 before the contract call."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, contract, _, _ = _signing_client(settings)
+
+    await client.record_ban("0x" + "11" * 32, None, -1003753514391)
+
+    assert contract.functions.recordBan.call_args.args[3] == 1003753514391
+
+
+@pytest.mark.asyncio
+async def test_record_ban_returns_none_when_broadcast_fails() -> None:
+    """Chain write failures are best-effort: log and return None, never raise."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, _, w3, _ = _signing_client(settings)
+    w3.eth.send_raw_transaction.side_effect = OSError("rpc down")
+
+    tx_hash = await client.record_ban("0x" + "11" * 32, None, 42)
+
+    assert tx_hash is None
+
+
+@pytest.mark.asyncio
+async def test_register_fingerprint_sends_transaction_when_new() -> None:
+    """register_fingerprint broadcasts when the fingerprint is not yet on-chain."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, contract, w3, _ = _signing_client(settings)
+    contract.functions.fingerprints.return_value.call.return_value = (False, 0, 0)
+
+    tx_hash = await client.register_fingerprint("0x" + "22" * 32, -1003753514391)
+
+    contract.functions.registerFingerprint.assert_called_once_with(
+        bytes.fromhex("22" * 32), 1003753514391
+    )
+    w3.eth.send_raw_transaction.assert_called_once()
+    assert tx_hash == "0x" + "ab" * 32
+
+
+@pytest.mark.asyncio
+async def test_register_fingerprint_skips_when_already_registered() -> None:
+    """Already-registered fingerprints are not re-sent (contract would revert)."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, contract, w3, _ = _signing_client(settings)
+    contract.functions.fingerprints.return_value.call.return_value = (True, 1700000000, 42)
+
+    tx_hash = await client.register_fingerprint("0x" + "22" * 32, 42)
+
+    contract.functions.registerFingerprint.assert_not_called()
+    w3.eth.send_raw_transaction.assert_not_called()
+    assert tx_hash is None
+
+
+@pytest.mark.asyncio
+async def test_overturn_ban_signs_and_sends_transaction() -> None:
+    """overturn_ban broadcasts an overturnBan transaction and returns its hash."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, contract, w3, _ = _signing_client(settings)
+
+    tx_hash = await client.overturn_ban("0x" + "33" * 32, 2)
+
+    contract.functions.overturnBan.assert_called_once_with(bytes.fromhex("33" * 32), 2)
+    w3.eth.send_raw_transaction.assert_called_once()
+    assert tx_hash == "0x" + "ab" * 32
+
+
+@pytest.mark.asyncio
+async def test_writes_skipped_without_signing_account() -> None:
+    """No wallet key means read-only mode: writes are silent no-ops."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, contract, w3, _ = _signing_client(settings)
+    client._account = None
+
+    assert await client.record_ban("0x" + "11" * 32, None, 42) is None
+    assert await client.register_fingerprint("0x" + "22" * 32, 42) is None
+    assert await client.overturn_ban("0x" + "33" * 32, 0) is None
+    w3.eth.send_raw_transaction.assert_not_called()
 
 
 @pytest.mark.asyncio

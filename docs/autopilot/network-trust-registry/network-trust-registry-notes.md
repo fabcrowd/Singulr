@@ -243,6 +243,18 @@
 
 - [2026-06-25 17:34 UTC] Completed req 13
 
+## Lead decision (2026-07-04) — chain write path + watcher network sweep
+
+- Context: owner audit found the registry write half was stubbed (`record_ban`/`register_fingerprint`/`overturn_ban` returned None without signing), the watcher never consulted the chain for members already in the channel, and negative Telegram channel ids would fail uint64 ABI encoding. Target network: Telcoin Adiri testnet (chain 2017, rpc.telcoin.network) — already the config default.
+- Chose:
+  - `ChainClient` now signs and broadcasts real transactions with `eth_account` (`WALLET_PRIVATE_KEY`), nonce from `pending`, `chainId` from settings. Writes stay **best-effort** (log + return None on failure) so a chain outage never blocks a local ban; reads still fail closed.
+  - All web3 calls (reads and writes) moved off the event loop via `asyncio.to_thread`.
+  - `register_fingerprint` checks the `fingerprints` mapping first because the contract reverts on re-registration.
+  - Channel-id encoding: `channel_id_to_chain()` = `abs(chat_id)` with uint64 bounds check, documented as permanent registry data (`singulr/domain/chain_mapping.py`).
+  - Watcher runs a network sweep before stylometry: every non-banned member fingerprint is checked against `isBanned`; hits surface as `network_ban_match` WATCHER_MATCH events. Chain outage mid-sweep returns partial results instead of crashing the job.
+- Deferred: `chain_ban_index` is still not derived from the receipt (overturn of a fingerprint's 2nd+ network ban would target index 0); verify-submit awaits the fingerprint registration write inline — acceptable at current volume, consider fire-and-forget queueing post-launch.
+- Guards: `tests/test_blockchain.py` (7 new signing tests), `tests/test_watcher.py` (4 network-sweep tests), `tests/test_chain_mapping.py` (channel-id encoding).
+
 ## Production readiness review (2026-06-25)
 
 - Checklist 1–8: **pass** — `verify.ps1` 144 pytest + ruff + compile; Hardhat 5 tests; `network-trust-registry` 14/14; `overnight-improve` 7/7; core flows covered by `test_api_verify`, `test_bot_ops_workflow`, `test_security_wizard`, `test_reinstatement`; security-review critical finding (permissionless BanRegistry) fixed with `onlyRegistrar`; deep-bug-hunt items fixed (re-ban, inactive unban, schema patches); `DEPLOY.md` unchanged and still accurate.

@@ -25,6 +25,26 @@ SEVERITY_TO_CHAIN: dict[BanSeverity, int] = {
 }
 
 
+_MAX_UINT64 = 2**64 - 1
+
+
+def channel_id_to_chain(channel_id: int) -> int:
+    """Map a Telegram chat id to the contract's uint64 channelId.
+
+    Telegram channel ids are negative (e.g. -1001234567890) but the registry
+    stores uint64. The registry only needs a stable opaque identifier, so we
+    store abs(channel_id). Collisions with positive chat ids are not a concern:
+    only protected channels (always negative -100... ids) are written.
+
+    This mapping is permanent registry data — never change it once a contract
+    holds records.
+    """
+    encoded = abs(channel_id)
+    if encoded > _MAX_UINT64:
+        raise ValueError(f"channel id {channel_id} does not fit in uint64")
+    return encoded
+
+
 def category_to_chain(category: BanCategory | str) -> int:
     """Return uint8 category ordinal for the chain contract."""
     if isinstance(category, str):

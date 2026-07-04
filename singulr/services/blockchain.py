@@ -1,13 +1,30 @@
-"""On-chain ban registry client."""
+"""On-chain ban registry client.
+
+Reads (isBanned, getReputation) fail closed: when the chain is configured but
+unreachable, verification pauses rather than letting unknown actors through.
+Writes (registerFingerprint, recordBan, overturnBan) are best-effort: a chain
+outage must never block a local ban from landing.
+
+All web3 calls are synchronous HTTP under the hood, so they run in a worker
+thread to keep the bot event loop responsive.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from pathlib import Path
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
-from singulr.domain.chain_mapping import category_to_chain, severity_to_chain
+from singulr.domain.chain_mapping import (
+    category_to_chain,
+    channel_id_to_chain,
+    severity_to_chain,
+)
+
+logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _ARTIFACT_PATH = (
@@ -29,13 +46,15 @@ class ChainClient:
     def __init__(self) -> None:
         settings = get_settings()
         self._configured = settings.chain_enabled
+        self._chain_id = settings.chain_id
         self._w3 = None
         self._contract = None
+        self._account = None
         if self._configured:
             self._init_web3(settings)
 
     def _init_web3(self, settings) -> None:
-        """Lazy-init web3 contract when chain is configured."""
+        """Lazy-init web3 contract and signing account when chain is configured."""
         try:
             from web3 import Web3
 
@@ -46,9 +65,14 @@ class ChainClient:
                     address=Web3.to_checksum_address(settings.contract_address),
                     abi=artifact["abi"],
                 )
+            if settings.wallet_private_key:
+                from eth_account import Account
+
+                self._account = Account.from_key(settings.wallet_private_key)
         except Exception:
             self._w3 = None
             self._contract = None
+            self._account = None
 
     @property
     def enabled(self) -> bool:
@@ -64,6 +88,11 @@ class ChainClient:
     def reads_available(self) -> bool:
         """True when the contract client initialized successfully."""
         return self._contract is not None
+
+    @property
+    def writes_available(self) -> bool:
+        """True when the client can sign and broadcast registry transactions."""
+        return self._contract is not None and self._w3 is not None and self._account is not None
 
     def _fp_bytes32(self, fingerprint_hash: str) -> bytes:
         """Normalize fingerprint hash to bytes32 for contract calls."""
@@ -83,10 +112,9 @@ class ChainClient:
             return False
         self._require_reads()
         assert self._contract is not None
+        fn = self._contract.functions.isBanned(self._fp_bytes32(fingerprint_hash))
         try:
-            return bool(
-                self._contract.functions.isBanned(self._fp_bytes32(fingerprint_hash)).call()
-            )
+            return bool(await asyncio.to_thread(fn.call))
         except Exception as exc:
             raise ChainUnavailableError("chain rpc error") from exc
 
@@ -96,19 +124,54 @@ class ChainClient:
             return {"score": 0, "active_bans": 0}
         self._require_reads()
         assert self._contract is not None
+        fn = self._contract.functions.getReputation(self._fp_bytes32(fingerprint_hash))
         try:
-            score, active_bans = self._contract.functions.getReputation(
-                self._fp_bytes32(fingerprint_hash)
-            ).call()
+            score, active_bans = await asyncio.to_thread(fn.call)
         except Exception as exc:
             raise ChainUnavailableError("chain rpc error") from exc
         return {"score": int(score), "active_bans": int(active_bans)}
 
+    def _send_transaction_sync(self, fn) -> str:
+        """Build, sign, and broadcast a contract write; returns 0x-prefixed tx hash."""
+        assert self._w3 is not None and self._account is not None
+        tx = fn.build_transaction(
+            {
+                "from": self._account.address,
+                "nonce": self._w3.eth.get_transaction_count(self._account.address, "pending"),
+                "chainId": self._chain_id,
+            }
+        )
+        signed = self._account.sign_transaction(tx)
+        tx_hash = self._w3.eth.send_raw_transaction(signed.raw_transaction)
+        hex_hash = tx_hash.hex() if hasattr(tx_hash, "hex") else str(tx_hash)
+        return hex_hash if hex_hash.startswith("0x") else f"0x{hex_hash}"
+
+    async def _broadcast(self, fn, label: str) -> str | None:
+        """Best-effort transaction send; local ban flows never fail on chain errors."""
+        try:
+            return await asyncio.to_thread(self._send_transaction_sync, fn)
+        except Exception as exc:  # noqa: BLE001 — network writes are best-effort
+            logger.warning("Chain %s transaction failed: %s", label, exc)
+            return None
+
     async def register_fingerprint(self, fingerprint_hash: str, channel_id: int) -> str | None:
         """Register fingerprint on-chain; returns tx hash or None when disabled."""
-        if not self._contract or not self._w3:
+        if not self.writes_available:
             return None
-        return None
+        assert self._contract is not None
+        fp = self._fp_bytes32(fingerprint_hash)
+        # The contract reverts on re-registration, so check first.
+        try:
+            registered, _, _ = await asyncio.to_thread(
+                self._contract.functions.fingerprints(fp).call
+            )
+        except Exception as exc:  # noqa: BLE001 — best-effort write path
+            logger.warning("Chain fingerprints lookup failed: %s", exc)
+            return None
+        if registered:
+            return None
+        fn = self._contract.functions.registerFingerprint(fp, channel_id_to_chain(channel_id))
+        return await self._broadcast(fn, "registerFingerprint")
 
     async def record_ban(
         self,
@@ -120,18 +183,21 @@ class ChainClient:
         severity: BanSeverity = BanSeverity.MEDIUM,
     ) -> str | None:
         """Record structured ban on-chain; returns tx hash or None when disabled."""
-        if not self._contract:
+        if not self.writes_available:
             return None
-        self._contract.functions.recordBan(
+        assert self._contract is not None
+        fn = self._contract.functions.recordBan(
             self._fp_bytes32(fingerprint_hash),
             category_to_chain(category),
             severity_to_chain(severity),
-            channel_id,
+            channel_id_to_chain(channel_id),
         )
-        return None
+        return await self._broadcast(fn, "recordBan")
 
     async def overturn_ban(self, fingerprint_hash: str, ban_index: int) -> str | None:
-        """Mark an on-chain ban overturned."""
-        if not self._contract:
+        """Mark an on-chain ban overturned; returns tx hash or None when disabled."""
+        if not self.writes_available:
             return None
-        return None
+        assert self._contract is not None
+        fn = self._contract.functions.overturnBan(self._fp_bytes32(fingerprint_hash), ban_index)
+        return await self._broadcast(fn, "overturnBan")
