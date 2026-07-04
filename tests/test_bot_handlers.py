@@ -211,3 +211,72 @@ async def test_on_channel_message_logs_stylometry_profile(
     assert profile is not None
     assert profile.message_count == 1
     assert profile.feature_vector
+
+
+def _make_group_message_update(user_id: int, chat_id: int, text: str) -> MagicMock:
+    user = User(id=user_id, is_bot=False, first_name="Member")
+    chat = Chat(id=chat_id, type=ChatType.SUPERGROUP)
+    message = MagicMock()
+    message.text = text
+    update = MagicMock()
+    update.effective_message = message
+    update.effective_user = user
+    update.effective_chat = chat
+    return update
+
+
+@pytest.mark.asyncio
+async def test_discussion_group_message_logs_stylometry(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Messages in the channel's linked discussion group feed The Watcher."""
+    monkeypatch.setenv("CHANNEL_ID", "-100300")
+    get_settings.cache_clear()
+
+    update = _make_group_message_update(
+        8002, -100999, "Members chat in the linked discussion group not the channel."
+    )
+    context = MagicMock()
+    context.application.bot_data = {}
+    context.bot.get_chat = AsyncMock(return_value=MagicMock(linked_chat_id=-100999))
+
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_channel_message(update, context)
+
+    profile = await db_session.get(StylometryProfile, 8002)
+    assert profile is not None
+    context.bot.get_chat.assert_awaited_once_with(-100300)
+    # Linked chat id is cached — a second message must not call get_chat again.
+    update2 = _make_group_message_update(8002, -100999, "Second message reuses the cached id.")
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_channel_message(update2, context)
+    context.bot.get_chat.assert_awaited_once()
+    profile = await db_session.get(StylometryProfile, 8002)
+    assert profile.message_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unrelated_group_message_is_ignored(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Messages from groups not linked to the configured channel are not logged."""
+    monkeypatch.setenv("CHANNEL_ID", "-100300")
+    get_settings.cache_clear()
+
+    update = _make_group_message_update(8003, -100555, "Some other group the bot was added to.")
+    context = MagicMock()
+    context.application.bot_data = {}
+    context.bot.get_chat = AsyncMock(return_value=MagicMock(linked_chat_id=-100999))
+
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_channel_message(update, context)
+
+    assert await db_session.get(StylometryProfile, 8003) is None

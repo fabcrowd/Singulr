@@ -173,14 +173,30 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         logger.warning("Could not DM user %s: %s", user.id, exc)
 
 
+async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """True for the configured channel or its linked discussion group."""
+    settings = get_settings()
+    if not settings.channel_id or chat_id == settings.channel_id:
+        return True
+    linked_chat_id = context.application.bot_data.get("watcher_linked_chat_id")
+    if linked_chat_id is None:
+        try:
+            channel = await context.bot.get_chat(settings.channel_id)
+        except Exception:  # noqa: BLE001 — transient API failure; retry on next message
+            logger.warning("get_chat(%s) failed while resolving linked discussion group", settings.channel_id)
+            return False
+        linked_chat_id = channel.linked_chat_id or 0
+        context.application.bot_data["watcher_linked_chat_id"] = linked_chat_id
+    return chat_id == linked_chat_id
+
+
 async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Log messages for stylometry profiling (The Watcher)."""
     message = update.effective_message
     user = update.effective_user
     if not message or not user or not message.text:
         return
-    settings = get_settings()
-    if settings.channel_id and update.effective_chat and update.effective_chat.id != settings.channel_id:
+    if update.effective_chat and not await _is_watched_chat(update.effective_chat.id, context):
         return
 
     features = extract_features(message.text)
@@ -426,7 +442,10 @@ def build_bot_application() -> Application:
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(
-        MessageHandler(filters.ChatType.CHANNEL & filters.TEXT & ~filters.COMMAND, on_channel_message)
+        MessageHandler(
+            (filters.ChatType.CHANNEL | filters.ChatType.GROUPS) & filters.TEXT & ~filters.COMMAND,
+            on_channel_message,
+        )
     )
 
     if app.job_queue:
