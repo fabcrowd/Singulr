@@ -435,6 +435,11 @@ def build_bot_application() -> Application:
             interval=settings.watcher_interval_minutes * 60,
             first=60,
         )
+    else:
+        logger.error(
+            "JobQueue unavailable — watcher will NOT run. "
+            'Install with: pip install "python-telegram-bot[job-queue]"'
+        )
 
     return app
 

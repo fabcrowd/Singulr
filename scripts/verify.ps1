@@ -3,11 +3,11 @@ $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 Write-Host "==> pytest"
-& .\.venv\Scripts\pytest -q
+& .\.venv\Scripts\python.exe -m pytest -q
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> ruff"
-& .\.venv\Scripts\ruff check singulr tests orchestrator
+& .\.venv\Scripts\python.exe -m ruff check singulr tests orchestrator
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> hardhat compile"

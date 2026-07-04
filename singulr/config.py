@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -65,6 +66,16 @@ class Settings(BaseSettings):
     join_burst_window_seconds: int = 300
     join_burst_threshold: int = 10
     trusted_proxy_ips: str = ""
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_env_uses_default(cls, value: object, info) -> object:
+        """Treat empty-string env values (e.g. `CHANNEL_ID=`) as unset."""
+        if isinstance(value, str) and value.strip() == "":
+            field = cls.model_fields[info.field_name]
+            if field.annotation is not str:
+                return field.default
+        return value
 
     @property
     def chain_enabled(self) -> bool:
