@@ -181,18 +181,37 @@ class ChainClient:
         *,
         category: BanCategory = BanCategory.OTHER,
         severity: BanSeverity = BanSeverity.MEDIUM,
-    ) -> str | None:
-        """Record structured ban on-chain; returns tx hash or None when disabled."""
+    ) -> tuple[str, int] | None:
+        """Record structured ban on-chain.
+
+        Returns ``(tx_hash, ban_index)`` or None when disabled/failed. The ban
+        index is the append slot in the fingerprint's on-chain history array,
+        captured so a later overturn targets the correct record rather than
+        index 0 (which would corrupt the shared registry).
+        """
         if not self.writes_available:
             return None
         assert self._contract is not None
+        fp = self._fp_bytes32(fingerprint_hash)
+        ban_index = await self._ban_history_length(fp)
         fn = self._contract.functions.recordBan(
-            self._fp_bytes32(fingerprint_hash),
+            fp,
             category_to_chain(category),
             severity_to_chain(severity),
             channel_id_to_chain(channel_id),
         )
-        return await self._broadcast(fn, "recordBan")
+        tx = await self._broadcast(fn, "recordBan")
+        if tx is None:
+            return None
+        return tx, ban_index
+
+    async def _ban_history_length(self, fp: bytes) -> int:
+        """Current on-chain ban count for a fingerprint = index of the next append."""
+        try:
+            return int(await asyncio.to_thread(self._contract.functions.banHistoryLength(fp).call))
+        except Exception as exc:  # noqa: BLE001 — best-effort; fall back to append-at-0
+            logger.warning("Chain banHistoryLength lookup failed: %s", exc)
+            return 0
 
     async def overturn_ban(self, fingerprint_hash: str, ban_index: int) -> str | None:
         """Mark an on-chain ban overturned; returns tx hash or None when disabled."""

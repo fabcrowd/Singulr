@@ -282,3 +282,29 @@ async def test_unrelated_group_message_is_ignored(
         await on_channel_message(update, context)
 
     assert await db_session.get(StylometryProfile, 8003) is None
+
+
+@pytest.mark.asyncio
+async def test_message_ignored_when_no_channel_configured(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F4: with nothing configured, the watcher fails closed and profiles no one."""
+    monkeypatch.delenv("CHANNEL_ID", raising=False)
+    monkeypatch.setattr(
+        "singulr.config.Settings.model_config",
+        {"env_file": None, "extra": "ignore"},
+    )
+    get_settings.cache_clear()
+
+    update = _make_group_message_update(8004, -100777, "A message in some random group.")
+    context = MagicMock()
+    context.application.bot_data = {}
+    context.bot.get_chat = AsyncMock(return_value=MagicMock(linked_chat_id=0))
+
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_channel_message(update, context)
+
+    assert await db_session.get(StylometryProfile, 8004) is None

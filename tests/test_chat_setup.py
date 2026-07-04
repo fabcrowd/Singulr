@@ -396,6 +396,57 @@ async def test_log_routes_to_tenant_log_channel(
 
 
 @pytest.mark.asyncio
+async def test_ops_alerts_not_leaked_to_other_tenant(
+    session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A secondary tenant with no ops group of its own gets no cross-tenant fallback."""
+    from singulr.services.telegram_actions import resolve_admin_ops_chat_id
+
+    monkeypatch.setenv("CHANNEL_ID", "-10")
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-900")
+    get_settings.cache_clear()
+    async with session_factory() as session:
+        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, assigned_by=ADDER_ID))
+        session.add(ChatRole(chat_id=-11, role=ROLE_CHANNEL, assigned_by=999))
+        session.add(
+            ChatRole(chat_id=-20, role=ROLE_OPS, assigned_by=ADDER_ID, attached_channel_id=-10)
+        )
+        await session.commit()
+
+    with patch("singulr.db.SessionLocal", session_factory):
+        # Primary/env channel resolves to its own attached ops group.
+        assert await resolve_admin_ops_chat_id(-10) == -20
+        # Second owner's channel must NOT inherit the primary's -900 ops group.
+        assert await resolve_admin_ops_chat_id(-11) is None
+
+
+@pytest.mark.asyncio
+async def test_log_not_leaked_to_other_tenant(
+    session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Log events for a secondary tenant without its own log chat are dropped, not leaked."""
+    from singulr.services.telegram_actions import log_to_channel
+
+    monkeypatch.setenv("CHANNEL_ID", "-10")
+    monkeypatch.setenv("LOG_CHANNEL_ID", "-901")
+    get_settings.cache_clear()
+    async with session_factory() as session:
+        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, assigned_by=ADDER_ID))
+        session.add(ChatRole(chat_id=-11, role=ROLE_CHANNEL, assigned_by=999))
+        session.add(
+            ChatRole(chat_id=-30, role=ROLE_LOG, assigned_by=ADDER_ID, attached_channel_id=-10)
+        )
+        await session.commit()
+    app = MagicMock()
+    app.bot.send_message = AsyncMock()
+
+    with patch("singulr.db.SessionLocal", session_factory):
+        await log_to_channel(app, "APPROVED", "verified", channel_id=-11)
+
+    app.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_startup_loader_fills_unset_settings_only(
     session_factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

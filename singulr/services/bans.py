@@ -71,15 +71,15 @@ async def _upsert_ban_for_fingerprint(
 
     policy = await get_effective_channel_policy(session, channel_id)
     if should_contribute_to_network(channel_id, policy):
-        tx = await _chain.record_ban(
+        result = await _chain.record_ban(
             fingerprint_hash,
             stylo_hash,
             channel_id,
             category=category,
             severity=severity,
         )
-        if tx:
-            ban.chain_tx = tx
+        if result:
+            ban.chain_tx, ban.chain_ban_index = result
             await session.commit()
 
     return ban

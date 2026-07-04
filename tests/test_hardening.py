@@ -2,13 +2,38 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from singulr.bot.ban_flow import (
+    PENDING_BAN_CATEGORY_KEY,
+    PENDING_BAN_CHANNEL_KEY,
+    PENDING_BAN_USER_KEY,
+)
 from singulr.bot.handlers import on_callback
+from singulr.config import get_settings
+from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.models import Ban, Profile
 from singulr.services.tokens import claim_verification_token, create_token, validate_token
+
+
+def _admin_query(data: str, *, clicker_id: int = 5) -> MagicMock:
+    """Callback query whose sender is an admin of whatever channel is checked."""
+    query = MagicMock()
+    query.data = data
+    query.answer = AsyncMock()
+    query.from_user = MagicMock()
+    query.from_user.id = clicker_id
+    query.get_bot = MagicMock()
+    query.get_bot.return_value.get_chat_member = AsyncMock(
+        return_value=MagicMock(status="administrator")
+    )
+    query.message = MagicMock()
+    query.message.reply_text = AsyncMock()
+    return query
 
 
 @pytest.mark.asyncio
@@ -48,6 +73,106 @@ async def test_permit_callback_rejects_non_admin(monkeypatch: pytest.MonkeyPatch
     grant.assert_not_awaited()
     query.message.reply_text.assert_awaited_once()
     assert "administrator" in query.message.reply_text.await_args.args[0].lower()
+
+
+@pytest.mark.asyncio
+async def test_approve_callback_grants_into_alert_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1: Approve acts on the channel encoded in the alert, not the global channel."""
+    monkeypatch.setenv("CHANNEL_ID", "100")
+    get_settings.cache_clear()
+    grant = AsyncMock()
+    notify = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.grant_access", grant)
+    monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
+
+    query = _admin_query("approve_-1005_701")
+    update = MagicMock()
+    update.callback_query = query
+    context = MagicMock()
+    context.application = MagicMock()
+
+    await on_callback(update, context)
+
+    grant.assert_awaited_once_with(context.application, -1005, 701)
+    # Authorization was checked against the alert's channel, not settings.channel_id (100).
+    query.get_bot.return_value.get_chat_member.assert_awaited_with(-1005, 5)
+
+
+@pytest.mark.asyncio
+async def test_ban_flow_bans_in_alert_channel(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: the multi-step ban flow bans in the alert's channel, not the global one."""
+    monkeypatch.setenv("CHANNEL_ID", "100")
+    get_settings.cache_clear()
+    db_session.add(
+        Profile(
+            telegram_user_id=9001,
+            fingerprint_hash="0x" + "9" * 64,
+            keystroke_profile={"rhythm": [1.0]},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    ban_member = AsyncMock()
+    notify = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.ban_member", ban_member)
+    monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
+
+    context = MagicMock()
+    context.application = MagicMock()
+    context.user_data = {}
+
+    start = MagicMock()
+    start.callback_query = _admin_query("ban_-1005_9001")
+    await on_callback(start, context)
+    assert context.user_data[PENDING_BAN_USER_KEY] == 9001
+    assert context.user_data[PENDING_BAN_CHANNEL_KEY] == -1005
+
+    category = MagicMock()
+    category.callback_query = _admin_query("ban_cat_scam_fraud")
+    await on_callback(category, context)
+    assert context.user_data[PENDING_BAN_CATEGORY_KEY] == BanCategory.SCAM_FRAUD.value
+
+    severity = MagicMock()
+    severity.callback_query = _admin_query("ban_sev_high")
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_callback(severity, context)
+
+    ban_member.assert_awaited_once_with(context.application, -1005, 9001)
+    ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 9001))
+    assert ban is not None
+    assert ban.severity == BanSeverity.HIGH.value
+    assert PENDING_BAN_CHANNEL_KEY not in context.user_data
+
+
+@pytest.mark.asyncio
+async def test_log_channel_buttons_encode_tenant_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1: ELEVATED_RISK approve/ban buttons carry the channel so review is per-tenant."""
+    from singulr.services.telegram_actions import log_to_channel
+
+    monkeypatch.setenv("LOG_CHANNEL_ID", "-901")
+    get_settings.cache_clear()
+    app = MagicMock()
+    app.bot.send_message = AsyncMock()
+
+    with patch(
+        "singulr.bot.chat_setup.get_log_chat_for_channel",
+        new_callable=AsyncMock,
+        return_value=None,
+    ):
+        await log_to_channel(
+            app, "ELEVATED_RISK", channel_id=-1005, user_id=701, reason="hold"
+        )
+
+    markup = app.bot.send_message.await_args.kwargs["reply_markup"]
+    callbacks = {btn.callback_data for row in markup.inline_keyboard for btn in row}
+    assert callbacks == {"approve_-1005_701", "ban_-1005_701"}
 
 
 @pytest.mark.asyncio

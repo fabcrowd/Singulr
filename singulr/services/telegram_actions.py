@@ -322,6 +322,28 @@ async def notify_user_denied(app: Application, user_id: int, reason: str) -> Non
     await app.bot.send_message(chat_id=user_id, text=RESTRICTED_DM)
 
 
+async def _is_secondary_tenant_channel(channel_id: int) -> bool:
+    """True when channel_id is a registered protected channel other than the primary.
+
+    In multi-tenant mode the process-global env fallback belongs to the primary
+    tenant, so a different registered tenant must never inherit it — otherwise
+    one community's moderation queue leaks into another's chats.
+    """
+    settings = get_settings()
+    if channel_id == settings.channel_id:
+        return False
+    from singulr.db import SessionLocal
+
+    try:
+        from singulr.bot.chat_setup import get_registered_channel_ids
+
+        async with SessionLocal() as session:
+            registered = await get_registered_channel_ids(session)
+    except Exception:  # noqa: BLE001 — DB unavailable; treat as single-tenant
+        return False
+    return channel_id in registered
+
+
 async def resolve_admin_ops_chat_id(
     channel_id: int,
     *,
@@ -341,6 +363,10 @@ async def resolve_admin_ops_chat_id(
         ops = None
     if ops:
         return ops
+    # Multi-tenant: a secondary tenant's ops group comes only from its own
+    # attachment — never the primary tenant's env/policy globals.
+    if await _is_secondary_tenant_channel(channel_id):
+        return None
     settings = get_settings()
     if settings.admin_ops_chat_id:
         return settings.admin_ops_chat_id
@@ -431,16 +457,21 @@ async def log_to_channel(
     settings = get_settings()
     log_chat = settings.log_channel_id
     if channel_id:
+        tenant_log = None
         try:
             from singulr.bot.chat_setup import get_log_chat_for_channel
             from singulr.db import SessionLocal
 
             async with SessionLocal() as session:
                 tenant_log = await get_log_chat_for_channel(session, channel_id)
-            if tenant_log:
-                log_chat = tenant_log
         except Exception:  # noqa: BLE001 — DB unavailable; fall back to global log channel
-            pass
+            tenant_log = None
+        if tenant_log:
+            log_chat = tenant_log
+        elif await _is_secondary_tenant_channel(channel_id):
+            # Multi-tenant: don't leak a secondary tenant's events into the
+            # primary tenant's global log channel.
+            log_chat = None
     if not log_chat:
         return
     prefix = {
@@ -463,11 +494,17 @@ async def log_to_channel(
     message = f"{prefix}\n\n{message_body}"
     keyboard = None
     if user_id and event_type in {"ELEVATED_RISK", "WATCHER_MATCH"}:
+        if channel_id:
+            approve_cb = f"approve_{channel_id}_{user_id}"
+            ban_cb = f"ban_{channel_id}_{user_id}"
+        else:
+            approve_cb = f"approve_{user_id}"
+            ban_cb = f"ban_{user_id}"
         keyboard = InlineKeyboardMarkup(
             [
                 [
-                    InlineKeyboardButton("Approve", callback_data=f"approve_{user_id}"),
-                    InlineKeyboardButton("Ban", callback_data=f"ban_{user_id}"),
+                    InlineKeyboardButton("Approve", callback_data=approve_cb),
+                    InlineKeyboardButton("Ban", callback_data=ban_cb),
                 ]
             ]
         )

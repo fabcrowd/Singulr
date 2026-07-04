@@ -5,10 +5,11 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
-from singulr.models import ChannelSecuritySettings, Profile
+from singulr.models import Ban, ChannelSecuritySettings, Profile
 from singulr.services.bans import record_ban, should_contribute_to_network
 from singulr.services.channel_policy import EffectivePolicy
 
@@ -83,7 +84,7 @@ async def test_record_ban_writes_chain_for_trusted_channel(
     await db_session.commit()
 
     mock_chain = MagicMock()
-    mock_chain.record_ban = AsyncMock(return_value="0xtx")
+    mock_chain.record_ban = AsyncMock(return_value=("0xtx", 3))
 
     with patch("singulr.services.bans._chain", mock_chain):
         await record_ban(
@@ -95,6 +96,10 @@ async def test_record_ban_writes_chain_for_trusted_channel(
         )
 
     mock_chain.record_ban.assert_awaited_once()
+    stored = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 5001))
+    assert stored is not None
+    assert stored.chain_tx == "0xtx"
+    assert stored.chain_ban_index == 3
 
 
 @pytest.mark.asyncio
@@ -118,7 +123,7 @@ async def test_share_bans_false_skips_chain_write(db_session: AsyncSession) -> N
     await db_session.commit()
 
     mock_chain = MagicMock()
-    mock_chain.record_ban = AsyncMock(return_value="0xtx")
+    mock_chain.record_ban = AsyncMock(return_value=("0xtx", 0))
 
     with patch("singulr.services.bans._chain", mock_chain):
         await record_ban(db_session, telegram_user_id=5002, channel_id=56)

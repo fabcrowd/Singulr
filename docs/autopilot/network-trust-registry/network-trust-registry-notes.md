@@ -243,6 +243,17 @@
 
 - [2026-06-25 17:34 UTC] Completed req 13
 
+## Security hardening (2026-07-04) — multi-tenant + chain circumvention sweep
+
+Security-review + deep-bug-hunt on the 6-commit branch (onboarding, chain writes, watcher sweep). Core join gate (`check_known_bad`: exact user/fingerprint, chain `is_banned`, fail-closed reads) confirmed intact. Four surrounding weaknesses found and fixed:
+
+- **F1 (High) — review buttons acted on the global channel.** `approve_`/`ban_` buttons on ELEVATED_RISK/WATCHER_MATCH alerts authorized and acted against `settings.channel_id`, so in multi-tenant a flagged user could be approved into the wrong channel and non-primary admins couldn't action their own evaders. Fix: encode channel into `approve_{channel}_{user}` / `ban_{channel}_{user}` (mirrors `permit_`/`deny_`); ban flow threads the channel through `PENDING_BAN_CHANNEL_KEY`. Guards: `tests/test_hardening.py::{test_approve_callback_grants_into_alert_channel,test_ban_flow_bans_in_alert_channel,test_log_channel_buttons_encode_tenant_channel}`.
+- **F2 (Med/High) — on-chain overturn always hit ban index 0.** `chain_ban_index` was never populated, so overturning any appeal decremented the fingerprint's first (possibly severe) record, dropping its active count/score and letting a still-banned actor pass network checks elsewhere. Fix: `record_ban` now reads `banHistoryLength` and returns `(tx, index)`; `bans.py` persists the real `chain_ban_index`. Guards: `tests/test_blockchain.py::test_record_ban_returns_appended_history_index`, `tests/test_network_write.py`.
+- **F3 (Med) — cross-tenant moderation-queue leak.** A second tenant without its own ops/log chat inherited the first installer's global via env fallback, leaking user IDs/fingerprints/ban history. Fix: `_is_secondary_tenant_channel` guard — a registered non-primary channel resolves ops/log only from its own attachment, never the env/policy global. Guards: `tests/test_chat_setup.py::{test_ops_alerts_not_leaked_to_other_tenant,test_log_not_leaked_to_other_tenant}`.
+- **F4 (Low) — fail-open stylometry ingestion.** With nothing configured, `_is_watched_chat` returned True and profiled every group the bot sat in. Fix: fail closed (`return False`). Guard: `tests/test_bot_handlers.py::test_message_ignored_when_no_channel_configured`.
+
+Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel attribution because `Profile` isn't channel-scoped, so their approve/ban buttons still fall back to the primary channel and the alert routes to the global log. Needs Profile→channel association to be fully multi-tenant; low impact until multiple tenants run one watcher.
+
 ## Lead decision (2026-07-04) — chain write path + watcher network sweep
 
 - Context: owner audit found the registry write half was stubbed (`record_ban`/`register_fingerprint`/`overturn_ban` returned None without signing), the watcher never consulted the chain for members already in the channel, and negative Telegram channel ids would fail uint64 ABI encoding. Target network: Telcoin Adiri testnet (chain 2017, rpc.telcoin.network) — already the config default.

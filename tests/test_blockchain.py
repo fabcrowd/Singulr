@@ -25,6 +25,7 @@ def _signing_client(settings: Settings) -> tuple[ChainClient, MagicMock, MagicMo
     w3.eth.get_transaction_count.return_value = 7
     w3.eth.send_raw_transaction.return_value = _TX_HASH_BYTES
     account.sign_transaction.return_value = MagicMock(raw_transaction=b"signed-raw")
+    contract.functions.banHistoryLength.return_value.call.return_value = 0
     client._contract = contract
     client._w3 = w3
     client._account = account
@@ -91,7 +92,7 @@ async def test_record_ban_signs_and_sends_transaction() -> None:
     )
     client, contract, w3, account = _signing_client(settings)
 
-    tx_hash = await client.record_ban(
+    result = await client.record_ban(
         "0x" + "11" * 32,
         None,
         42,
@@ -107,7 +108,25 @@ async def test_record_ban_signs_and_sends_transaction() -> None:
     )
     account.sign_transaction.assert_called_once()
     w3.eth.send_raw_transaction.assert_called_once_with(b"signed-raw")
-    assert tx_hash == "0x" + "ab" * 32
+    assert result == ("0x" + "ab" * 32, 0)
+
+
+@pytest.mark.asyncio
+async def test_record_ban_returns_appended_history_index() -> None:
+    """The returned ban index is the array slot the new record will occupy."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    client, contract, _, _ = _signing_client(settings)
+    # Fingerprint already has 2 records on-chain; the new one lands at index 2.
+    contract.functions.banHistoryLength.return_value.call.return_value = 2
+
+    result = await client.record_ban("0x" + "11" * 32, None, 42)
+
+    assert result is not None
+    _, index = result
+    assert index == 2
 
 
 @pytest.mark.asyncio

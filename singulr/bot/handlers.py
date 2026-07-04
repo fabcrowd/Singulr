@@ -18,11 +18,12 @@ from singulr.bot.chat_setup import (
 from singulr.bot.security_wizard import build_security_wizard_handler
 from singulr.bot.ban_flow import (
     PENDING_BAN_CATEGORY_KEY,
+    PENDING_BAN_CHANNEL_KEY,
     PENDING_BAN_USER_KEY,
     category_keyboard,
+    is_ban_start,
     parse_ban_category,
     parse_ban_severity,
-    parse_ban_user_id,
     severity_keyboard,
 )
 from singulr.config import get_settings
@@ -226,7 +227,9 @@ async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> 
     if settings.channel_id:
         watched.add(settings.channel_id)
     if not watched:
-        return True
+        # Nothing configured yet — fail closed so we never profile arbitrary
+        # chats the bot happens to sit in before onboarding.
+        return False
     if chat_id in watched:
         return True
     linked_map = context.application.bot_data.setdefault("watcher_linked_chats", {})
@@ -302,12 +305,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     settings = get_settings()
     data = query.data
     if data.startswith("approve_"):
-        user_id = int(data.removeprefix("approve_"))
-        if not await _require_ops_admin(query, settings.channel_id):
+        channel_id, user_id = _parse_channel_user_callback(data.removeprefix("approve_"))
+        if not await _require_ops_admin(query, channel_id):
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
-        await grant_access(context.application, settings.channel_id, user_id)
+        await grant_access(context.application, channel_id, user_id)
         await notify_user_result(context.application, user_id, approved=True)
         if query.message:
             await query.message.reply_text(
@@ -405,13 +408,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if query.message:
             await query.message.reply_text(body)
     elif data.startswith("ban_sev_"):
-        if not await _require_ops_admin(query, settings.channel_id):
+        channel_id = context.user_data.get(PENDING_BAN_CHANNEL_KEY) or settings.channel_id
+        if not await _require_ops_admin(query, channel_id):
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
         severity = parse_ban_severity(data)
         user_id = context.user_data.pop(PENDING_BAN_USER_KEY, None)
         category_value = context.user_data.pop(PENDING_BAN_CATEGORY_KEY, None)
+        context.user_data.pop(PENDING_BAN_CHANNEL_KEY, None)
         if severity is None or user_id is None or category_value is None:
             if query.message:
                 await query.message.reply_text("Ban flow expired — tap Ban again.")
@@ -422,12 +427,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if query.message:
                 await query.message.reply_text("Invalid ban category — start again.")
             return
-        await ban_member(context.application, settings.channel_id, user_id)
+        await ban_member(context.application, channel_id, user_id)
         async with SessionLocal() as session:
             await persist_ban(
                 session,
                 telegram_user_id=user_id,
-                channel_id=settings.channel_id,
+                channel_id=channel_id,
                 reason="admin_ban",
                 category=category,
                 severity=severity,
@@ -440,7 +445,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"Violation: {cat_label} ({severity.value})."
             )
     elif data.startswith("ban_cat_"):
-        if not await _require_ops_admin(query, settings.channel_id):
+        channel_id = context.user_data.get(PENDING_BAN_CHANNEL_KEY) or settings.channel_id
+        if not await _require_ops_admin(query, channel_id):
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
@@ -455,12 +461,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"Ban user {context.user_data[PENDING_BAN_USER_KEY]} — choose severity:",
                 reply_markup=severity_keyboard(),
             )
-    elif (user_id := parse_ban_user_id(data)) is not None:
-        if not await _require_ops_admin(query, settings.channel_id):
+    elif is_ban_start(data):
+        channel_id, user_id = _parse_channel_user_callback(data.removeprefix("ban_"))
+        if not await _require_ops_admin(query, channel_id):
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
         context.user_data[PENDING_BAN_USER_KEY] = user_id
+        context.user_data[PENDING_BAN_CHANNEL_KEY] = channel_id
         if query.message:
             await query.message.reply_text(
                 f"Ban user {user_id} — choose category:",

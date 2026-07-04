@@ -8,6 +8,7 @@ from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 
 PENDING_BAN_USER_KEY = "pending_ban_user_id"
 PENDING_BAN_CATEGORY_KEY = "pending_ban_category"
+PENDING_BAN_CHANNEL_KEY = "pending_ban_channel_id"
 
 
 def category_keyboard() -> InlineKeyboardMarkup:
@@ -72,3 +73,18 @@ def parse_ban_user_id(callback_data: str) -> int | None:
     if not suffix.isdigit():
         return None
     return int(suffix)
+
+
+def is_ban_start(callback_data: str) -> bool:
+    """True for a ban start payload: `ban_<user>` or `ban_<channel>_<user>`.
+
+    Excludes the `ban_cat_`/`ban_sev_` follow-up steps.
+    """
+    if not callback_data.startswith("ban_"):
+        return False
+    if callback_data.startswith("ban_cat_") or callback_data.startswith("ban_sev_"):
+        return False
+    parts = callback_data.removeprefix("ban_").split("_")
+    if len(parts) not in (1, 2):
+        return False
+    return all(part.lstrip("-").isdigit() for part in parts)
