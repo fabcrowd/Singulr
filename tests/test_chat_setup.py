@@ -16,6 +16,7 @@ from singulr.bot.chat_setup import (
     ROLE_OPS,
     ROLE_PENDING,
     load_chat_roles_into_settings,
+    on_chat_attach_callback,
     on_chat_setup_callback,
     on_my_chat_member,
 )
@@ -232,30 +233,93 @@ async def test_role_callback_allows_chat_admin(session_factory) -> None:
 
 
 @pytest.mark.asyncio
-async def test_assigning_role_moves_it_from_previous_chat(session_factory) -> None:
-    """Each role belongs to exactly one chat — reassignment clears the old holder."""
+async def test_two_owners_can_each_register_a_channel(session_factory) -> None:
+    """A second owner registering their own channel does not displace the first."""
     async with session_factory() as session:
         session.add(ChatRole(chat_id=-1, role=ROLE_CHANNEL, assigned_by=ADDER_ID))
-        session.add(
-            ChatRole(chat_id=CHANNEL_CHAT_ID, role=ROLE_PENDING, assigned_by=ADDER_ID)
-        )
+        session.add(ChatRole(chat_id=CHANNEL_CHAT_ID, role=ROLE_PENDING, assigned_by=999))
         await session.commit()
-    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}")
+    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}", clicker_id=999)
     context = _context()
 
     await on_chat_setup_callback(update, context)
 
     async with session_factory() as session:
         rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
-    assert [r.chat_id for r in rows] == [CHANNEL_CHAT_ID]
+    assert sorted(r.chat_id for r in rows) == sorted([-1, CHANNEL_CHAT_ID])
+
+
+@pytest.mark.asyncio
+async def test_ops_assignment_auto_attaches_to_single_owned_channel(session_factory) -> None:
+    """With one owned channel, an ops group attaches to it automatically."""
+    async with session_factory() as session:
+        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="my channel", assigned_by=ADDER_ID))
+        session.add(ChatRole(chat_id=-20, role=ROLE_PENDING, assigned_by=ADDER_ID))
+        await session.commit()
+    update = _callback_update("chatsetup_ops_-20")
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    async with session_factory() as session:
+        row = await session.get(ChatRole, -20)
+    assert row.role == ROLE_OPS
+    assert row.attached_channel_id == -10
+
+
+@pytest.mark.asyncio
+async def test_ops_assignment_without_channel_asks_to_register_first(session_factory) -> None:
+    """An ops group cannot be assigned before any protected channel exists."""
+    async with session_factory() as session:
+        session.add(ChatRole(chat_id=-20, role=ROLE_PENDING, assigned_by=ADDER_ID))
+        await session.commit()
+    update = _callback_update("chatsetup_ops_-20", chat_admin=False)
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    text = update.callback_query.message.reply_text.await_args.args[0]
+    assert "protected channel first" in text
+    async with session_factory() as session:
+        row = await session.get(ChatRole, -20)
+    assert row.role == ROLE_PENDING
+
+
+@pytest.mark.asyncio
+async def test_ops_assignment_with_multiple_channels_prompts_pick(session_factory) -> None:
+    """With several owned channels, the owner is asked which one the group serves."""
+    async with session_factory() as session:
+        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="chan A", assigned_by=ADDER_ID))
+        session.add(ChatRole(chat_id=-11, role=ROLE_CHANNEL, title="chan B", assigned_by=ADDER_ID))
+        session.add(ChatRole(chat_id=-20, role=ROLE_PENDING, assigned_by=ADDER_ID))
+        await session.commit()
+    update = _callback_update("chatsetup_ops_-20")
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    call = update.callback_query.message.reply_text.await_args
+    buttons = [b for row in call.kwargs["reply_markup"].inline_keyboard for b in row]
+    payloads = {b.callback_data for b in buttons}
+    assert payloads == {"chatattach_ops_-20_-10", "chatattach_ops_-20_-11"}
+
+    attach_update = _callback_update("chatattach_ops_-20_-11")
+    await on_chat_attach_callback(attach_update, context)
+
+    async with session_factory() as session:
+        row = await session.get(ChatRole, -20)
+    assert row.role == ROLE_OPS
+    assert row.attached_channel_id == -11
 
 
 @pytest.mark.asyncio
 async def test_final_assignment_sends_completion_steps(session_factory) -> None:
-    """Assigning the last missing role sends the setup-complete next steps."""
+    """Attaching the last missing support chat sends the setup-complete next steps."""
     async with session_factory() as session:
-        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, assigned_by=ADDER_ID))
-        session.add(ChatRole(chat_id=-20, role=ROLE_OPS, assigned_by=ADDER_ID))
+        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="my channel", assigned_by=ADDER_ID))
+        session.add(
+            ChatRole(chat_id=-20, role=ROLE_OPS, assigned_by=ADDER_ID, attached_channel_id=-10)
+        )
         session.add(ChatRole(chat_id=-30, role=ROLE_PENDING, assigned_by=ADDER_ID))
         await session.commit()
     update = _callback_update("chatsetup_log_-30")
@@ -285,6 +349,50 @@ async def test_skip_callback_removes_pending_row(session_factory) -> None:
     async with session_factory() as session:
         row = await session.get(ChatRole, CHANNEL_CHAT_ID)
     assert row is None
+
+
+@pytest.mark.asyncio
+async def test_ops_alerts_route_to_tenant_attachment(
+    session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alerts for a channel go to its attached ops group; others use the env fallback."""
+    from singulr.services.telegram_actions import resolve_admin_ops_chat_id
+
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-900")
+    get_settings.cache_clear()
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=-20, role=ROLE_OPS, assigned_by=ADDER_ID, attached_channel_id=-10)
+        )
+        await session.commit()
+
+    with patch("singulr.db.SessionLocal", session_factory):
+        assert await resolve_admin_ops_chat_id(-10) == -20
+        assert await resolve_admin_ops_chat_id(-99) == -900
+
+
+@pytest.mark.asyncio
+async def test_log_routes_to_tenant_log_channel(
+    session_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Log events for a channel go to its attached log chat; others use the env fallback."""
+    from singulr.services.telegram_actions import log_to_channel
+
+    monkeypatch.setenv("LOG_CHANNEL_ID", "-901")
+    get_settings.cache_clear()
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=-30, role=ROLE_LOG, assigned_by=ADDER_ID, attached_channel_id=-10)
+        )
+        await session.commit()
+    app = MagicMock()
+    app.bot.send_message = AsyncMock()
+
+    with patch("singulr.db.SessionLocal", session_factory):
+        await log_to_channel(app, "APPROVED", "verified", channel_id=-10)
+        assert app.bot.send_message.await_args.kwargs["chat_id"] == -30
+        await log_to_channel(app, "APPROVED", "verified", channel_id=-99)
+        assert app.bot.send_message.await_args.kwargs["chat_id"] == -901
 
 
 @pytest.mark.asyncio

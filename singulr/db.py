@@ -64,6 +64,7 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS social_analyzed_at TIMESTAMPTZ",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS verify_challenge_secret VARCHAR(128)",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS bound_visitor_id VARCHAR(128)",
+            "ALTER TABLE chat_roles ADD COLUMN IF NOT EXISTS attached_channel_id BIGINT",
         ]
         for statement in statements:
             await conn.execute(text(statement))
@@ -135,6 +136,10 @@ async def _apply_schema_patches(conn) -> None:
                 "ALTER TABLE channel_security_settings ADD COLUMN ai_pending_score_threshold INTEGER"
             )
         )
+
+    chat_role_cols = await _sqlite_columns("chat_roles")
+    if chat_role_cols and "attached_channel_id" not in chat_role_cols:
+        await conn.execute(text("ALTER TABLE chat_roles ADD COLUMN attached_channel_id BIGINT"))
 
     token_cols = await _sqlite_columns("tokens")
     if token_cols and "join_username" not in token_cols:

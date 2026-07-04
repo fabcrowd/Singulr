@@ -140,6 +140,7 @@ class ChatRole(Base):
     title: Mapped[str] = mapped_column(String(256), default="")
     chat_type: Mapped[str] = mapped_column(String(32), default="")
     assigned_by: Mapped[int] = mapped_column(BigInteger, default=0)
+    attached_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

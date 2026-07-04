@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import logging
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from singulr.bot.chat_setup import on_chat_setup_callback, on_my_chat_member, setup_command
+from singulr.bot.chat_setup import (
+    ROLE_CHANNEL,
+    get_registered_channel_ids,
+    on_chat_attach_callback,
+    on_chat_setup_callback,
+    on_my_chat_member,
+    setup_command,
+)
 from singulr.bot.security_wizard import build_security_wizard_handler
 from singulr.bot.ban_flow import (
     PENDING_BAN_CATEGORY_KEY,
@@ -21,7 +28,7 @@ from singulr.bot.ban_flow import (
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.domain.ban_taxonomy import BanCategory
-from singulr.models import Ban, MessageLog, Profile, StylometryProfile
+from singulr.models import Ban, ChatRole, MessageLog, Profile, StylometryProfile
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
@@ -70,25 +77,61 @@ def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
     return settings.channel_id, int(payload)
 
 
-async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Manual /verify for users who missed the DM."""
-    if not update.effective_user or not update.message:
-        return
+async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
+    """Create a verification token and reply with the verify URL."""
     settings = get_settings()
-    if not settings.channel_id:
-        await update.message.reply_text("Singulr is not fully configured yet.")
-        return
     try:
         async with SessionLocal() as session:
-            token = await create_token(session, update.effective_user.id, settings.channel_id)
+            token = await create_token(session, user_id, channel_id)
     except TokenRateLimitError:
-        await update.message.reply_text(
+        await message.reply_text(
             "You have requested too many verification links today. "
             "Please try again later or contact the channel admin."
         )
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
-    await update.message.reply_text(f"Tap to verify:\n{url}")
+    await message.reply_text(f"Tap to verify:\n{url}")
+
+
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Manual /verify for users who missed the DM."""
+    if not update.effective_user or not update.message:
+        return
+    settings = get_settings()
+    async with SessionLocal() as session:
+        rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
+    options = [(row.chat_id, row.title or str(row.chat_id)) for row in rows]
+    if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
+        options.insert(0, (settings.channel_id, "your channel"))
+    if not options:
+        await update.message.reply_text("Singulr is not fully configured yet.")
+        return
+    if len(options) > 1:
+        keyboard = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(title, callback_data=f"verifych_{cid}")]
+                for cid, title in options
+            ]
+        )
+        await update.message.reply_text(
+            "Which channel do you want to verify for?", reply_markup=keyboard
+        )
+        return
+    await _send_verify_link(update.message, update.effective_user.id, options[0][0])
+
+
+async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle channel pick from /start when several channels are registered."""
+    query = update.callback_query
+    if not query or not query.data or not query.from_user:
+        return
+    await query.answer()
+    try:
+        channel_id = int(query.data.removeprefix("verifych_"))
+    except ValueError:
+        return
+    if query.message:
+        await _send_verify_link(query.message, query.from_user.id, channel_id)
 
 
 def _is_bot_admin(user_id: int) -> bool:
@@ -175,20 +218,31 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """True for the configured channel or its linked discussion group."""
+    """True for any registered/configured channel or one of their linked discussion groups."""
     settings = get_settings()
-    if not settings.channel_id or chat_id == settings.channel_id:
+    async with SessionLocal() as session:
+        registered = await get_registered_channel_ids(session)
+    watched = set(registered)
+    if settings.channel_id:
+        watched.add(settings.channel_id)
+    if not watched:
         return True
-    linked_chat_id = context.application.bot_data.get("watcher_linked_chat_id")
-    if linked_chat_id is None:
-        try:
-            channel = await context.bot.get_chat(settings.channel_id)
-        except Exception:  # noqa: BLE001 — transient API failure; retry on next message
-            logger.warning("get_chat(%s) failed while resolving linked discussion group", settings.channel_id)
-            return False
-        linked_chat_id = channel.linked_chat_id or 0
-        context.application.bot_data["watcher_linked_chat_id"] = linked_chat_id
-    return chat_id == linked_chat_id
+    if chat_id in watched:
+        return True
+    linked_map = context.application.bot_data.setdefault("watcher_linked_chats", {})
+    for channel_id in watched:
+        linked = linked_map.get(channel_id)
+        if linked is None:
+            try:
+                channel = await context.bot.get_chat(channel_id)
+            except Exception:  # noqa: BLE001 — transient API failure; retry on next message
+                logger.warning("get_chat(%s) failed while resolving linked discussion group", channel_id)
+                continue
+            linked = channel.linked_chat_id or 0
+            linked_map[channel_id] = linked
+        if linked and chat_id == linked:
+            return True
+    return False
 
 
 async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -444,6 +498,8 @@ def build_bot_application() -> Application:
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(CallbackQueryHandler(on_chat_setup_callback, pattern=r"^chatsetup_"))
+    app.add_handler(CallbackQueryHandler(on_chat_attach_callback, pattern=r"^chatattach_"))
+    app.add_handler(CallbackQueryHandler(on_verify_channel_callback, pattern=r"^verifych_"))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(
         MessageHandler(
@@ -498,11 +554,13 @@ async def apply_verification_decision(
             app,
             "APPROVED",
             f"User {telegram_user_id} verified successfully.",
+            channel_id=channel_id,
         )
     elif decision == "flag":
         await log_to_channel(
             app,
             "ELEVATED_RISK",
+            channel_id=channel_id,
             user_id=telegram_user_id,
             reason=reason,
             risk_factors=risk_factors,

@@ -327,13 +327,23 @@ async def resolve_admin_ops_chat_id(
     *,
     override: int | None = None,
 ) -> int | None:
-    """Resolve ops chat from override, env, or per-channel policy."""
+    """Resolve ops chat from override, tenant attachment, env, or per-channel policy."""
     if override:
         return override
+    from singulr.db import SessionLocal
+
+    try:
+        from singulr.bot.chat_setup import get_ops_chat_for_channel
+
+        async with SessionLocal() as session:
+            ops = await get_ops_chat_for_channel(session, channel_id)
+    except Exception:  # noqa: BLE001 — DB unavailable; fall through to env/policy
+        ops = None
+    if ops:
+        return ops
     settings = get_settings()
     if settings.admin_ops_chat_id:
         return settings.admin_ops_chat_id
-    from singulr.db import SessionLocal
     from singulr.services.channel_policy import get_effective_channel_policy
 
     async with SessionLocal() as session:
@@ -409,6 +419,7 @@ async def log_to_channel(
     event_type: str,
     body: str | None = None,
     *,
+    channel_id: int | None = None,
     user_id: int | None = None,
     reason: str | None = None,
     risk_factors: list[str] | None = None,
@@ -416,9 +427,21 @@ async def log_to_channel(
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
 ) -> None:
-    """Post structured alert to the admin log channel."""
+    """Post structured alert to the tenant's log channel, else the global one."""
     settings = get_settings()
-    if not settings.log_channel_id:
+    log_chat = settings.log_channel_id
+    if channel_id:
+        try:
+            from singulr.bot.chat_setup import get_log_chat_for_channel
+            from singulr.db import SessionLocal
+
+            async with SessionLocal() as session:
+                tenant_log = await get_log_chat_for_channel(session, channel_id)
+            if tenant_log:
+                log_chat = tenant_log
+        except Exception:  # noqa: BLE001 — DB unavailable; fall back to global log channel
+            pass
+    if not log_chat:
         return
     prefix = {
         "ELEVATED_RISK": "⚠️ ELEVATED RISK",
@@ -450,7 +473,7 @@ async def log_to_channel(
         )
     try:
         await app.bot.send_message(
-            chat_id=settings.log_channel_id,
+            chat_id=log_chat,
             text=message,
             reply_markup=keyboard,
         )

@@ -1,10 +1,16 @@
-"""Invite-to-setup onboarding: assign chat roles when the bot is added to a chat."""
+"""Invite-to-setup onboarding: assign chat roles when the bot is added to a chat.
+
+Multi-tenant: each protected channel is a tenant owned by whoever registered it.
+Admin alerts groups and log channels attach to a specific protected channel, so
+independent channel owners can each install the bot without interfering.
+"""
 
 from __future__ import annotations
 
 import logging
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
@@ -57,9 +63,9 @@ def _prompt_text(title: str) -> str:
 
 
 def apply_role_to_settings(role: str, chat_id: int) -> None:
-    """Apply an explicit role assignment to live settings immediately."""
+    """Fill the global settings fallback when it is still unset (first tenant)."""
     attr = _ROLE_SETTINGS_ATTR.get(role)
-    if attr:
+    if attr and not getattr(get_settings(), attr):
         setattr(get_settings(), attr, chat_id)
 
 
@@ -75,6 +81,31 @@ async def load_chat_roles_into_settings() -> None:
         if attr and not getattr(settings, attr):
             setattr(settings, attr, row.chat_id)
             logger.info("Chat role %s -> %s loaded from DB", row.role, row.chat_id)
+
+
+async def get_ops_chat_for_channel(session: AsyncSession, channel_id: int) -> int | None:
+    """Ops chat attached to this protected channel, if any."""
+    return await session.scalar(
+        select(ChatRole.chat_id).where(
+            ChatRole.role == ROLE_OPS, ChatRole.attached_channel_id == channel_id
+        )
+    )
+
+
+async def get_log_chat_for_channel(session: AsyncSession, channel_id: int) -> int | None:
+    """Log chat attached to this protected channel, if any."""
+    return await session.scalar(
+        select(ChatRole.chat_id).where(
+            ChatRole.role == ROLE_LOG, ChatRole.attached_channel_id == channel_id
+        )
+    )
+
+
+async def get_registered_channel_ids(session: AsyncSession) -> list[int]:
+    """All protected channel ids registered via onboarding."""
+    return list(
+        (await session.scalars(select(ChatRole.chat_id).where(ChatRole.role == ROLE_CHANNEL))).all()
+    )
 
 
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -139,13 +170,11 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         logger.warning("Could not post setup prompt in chat %s: %s", chat.id, exc)
 
 
-async def _is_authorized(query, row: ChatRole | None, chat_id: int) -> bool:
-    """Clicker must be the user who added the bot or an admin of the chat."""
+async def _is_chat_admin(query, chat_id: int) -> bool:
+    """True when the callback sender administers the given chat."""
     user = query.from_user
     if not user:
         return False
-    if row and row.assigned_by == user.id:
-        return True
     try:
         member = await query.get_bot().get_chat_member(chat_id, user.id)
     except Exception:  # noqa: BLE001
@@ -153,22 +182,77 @@ async def _is_authorized(query, row: ChatRole | None, chat_id: int) -> bool:
     return member.status in {"administrator", "creator"}
 
 
-def _next_steps_text(assigned_roles: set[str]) -> str:
-    """Guidance after a role assignment: remaining roles or completion steps."""
-    missing = [label for role, label in ROLE_LABELS.items() if role not in assigned_roles]
+async def _is_authorized(query, row: ChatRole | None, chat_id: int) -> bool:
+    """Clicker must be the user who added the bot or an admin of the chat."""
+    if row and query.from_user and row.assigned_by == query.from_user.id:
+        return True
+    return await _is_chat_admin(query, chat_id)
+
+
+async def _owned_channels(session: AsyncSession, query, user_id: int) -> list[ChatRole]:
+    """Protected channels this user may attach ops/log chats to."""
+    rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
+    owned = [r for r in rows if r.assigned_by == user_id]
+    if owned:
+        return owned
+    admined = []
+    for row in rows:
+        if await _is_chat_admin(query, row.chat_id):
+            admined.append(row)
+    return admined
+
+
+def _tenant_status_text(channel: ChatRole, ops_chat: int | None, log_chat: int | None) -> str:
+    """Next steps or completion message for one protected channel."""
+    title = channel.title or str(channel.chat_id)
+    missing = []
+    if not ops_chat:
+        missing.append("🛎 Admin alerts group — create a group, add me to it")
+    if not log_chat:
+        missing.append("📋 Log channel — create a channel, add me as admin")
     if missing:
-        remaining = "\n".join(f"• {label}" for label in missing)
-        return (
-            f"Still needed:\n{remaining}\n\n"
-            "Add me to that chat and I'll prompt you to assign its role."
-        )
+        lines = "\n".join(f"• {item}" for item in missing)
+        return f'Still needed for "{title}":\n{lines}\n\nI\'ll prompt you when I see it.'
     return (
-        "🎉 Setup complete! All three chats are configured.\n\n"
+        f'🎉 Setup complete for "{title}"!\n\n'
         "Final steps:\n"
-        "1. In your protected channel: Settings → Invite Links → enable "
+        "1. In the channel: Settings → Invite Links → enable "
         '"Request Admin Approval" so new joiners must verify with me.\n'
-        "2. Send /security here to configure your security policy "
-        "(presets, ban rules, alerts)."
+        "2. Send /security here to configure the channel's security policy."
+    )
+
+
+async def _attach_support_chat(
+    session: AsyncSession, row: ChatRole, role: str, channel_id: int
+) -> None:
+    """Attach an ops/log chat to a protected channel, displacing any previous holder."""
+    others = (
+        await session.scalars(
+            select(ChatRole).where(
+                ChatRole.role == role,
+                ChatRole.attached_channel_id == channel_id,
+                ChatRole.chat_id != row.chat_id,
+            )
+        )
+    ).all()
+    for other in others:
+        await session.delete(other)
+    row.role = role
+    row.attached_channel_id = channel_id
+
+
+def _channel_pick_keyboard(role: str, chat_id: int, channels: list[ChatRole]) -> InlineKeyboardMarkup:
+    """Ask which protected channel an ops/log chat should serve."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    ch.title or str(ch.chat_id),
+                    callback_data=f"chatattach_{role}_{chat_id}_{ch.chat_id}",
+                )
+            ]
+            for ch in channels
+        ]
     )
 
 
@@ -205,41 +289,110 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                 await query.message.reply_text("Okay — I'll ignore that chat.")
             return
 
-        # one chat per role: reassignment clears the previous holder
-        others = (
-            await session.scalars(
-                select(ChatRole).where(ChatRole.role == role, ChatRole.chat_id != chat_id)
-            )
-        ).all()
-        for other in others:
-            await session.delete(other)
         if not row:
             row = ChatRole(
                 chat_id=chat_id,
-                role=role,
+                role=ROLE_PENDING,
                 assigned_by=query.from_user.id if query.from_user else 0,
             )
             session.add(row)
-        else:
-            row.role = role
+        title = row.title or str(chat_id)
+
+        if role == ROLE_CHANNEL:
+            row.role = ROLE_CHANNEL
+            row.attached_channel_id = None
+            await session.commit()
+            apply_role_to_settings(ROLE_CHANNEL, chat_id)
+            ops_chat = await get_ops_chat_for_channel(session, chat_id)
+            log_chat = await get_log_chat_for_channel(session, chat_id)
+            if query.message:
+                await query.message.reply_text(
+                    f'✅ "{title}" registered as your protected channel.\n\n'
+                    + _tenant_status_text(row, ops_chat, log_chat)
+                )
+            return
+
+        # ops/log chats must attach to one of the clicker's protected channels
+        user_id = query.from_user.id if query.from_user else 0
+        channels = await _owned_channels(session, query, user_id)
+        if not channels:
+            if query.message:
+                await query.message.reply_text(
+                    "Register your protected channel first — add me to the channel "
+                    "you want me to guard, then assign this chat again."
+                )
+            return
+        if len(channels) > 1:
+            await session.commit()
+            if query.message:
+                await query.message.reply_text(
+                    f'Which channel should "{title}" serve?',
+                    reply_markup=_channel_pick_keyboard(role, chat_id, channels),
+                )
+            return
+
+        channel = channels[0]
+        await _attach_support_chat(session, row, role, channel.chat_id)
+        await session.commit()
+        apply_role_to_settings(role, chat_id)
+        ops_chat = await get_ops_chat_for_channel(session, channel.chat_id)
+        log_chat = await get_log_chat_for_channel(session, channel.chat_id)
+        if query.message:
+            await query.message.reply_text(
+                f'✅ "{title}" set as {ROLE_LABELS[role]} for '
+                f'"{channel.title or channel.chat_id}".\n\n'
+                + _tenant_status_text(channel, ops_chat, log_chat)
+            )
+
+
+async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle channel-pick buttons when an owner has multiple protected channels."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    await query.answer()
+    parts = query.data.removeprefix("chatattach_").split("_")
+    if len(parts) != 3:
+        return
+    role, chat_id_str, channel_id_str = parts
+    try:
+        chat_id = int(chat_id_str)
+        channel_id = int(channel_id_str)
+    except ValueError:
+        return
+    if role not in (ROLE_OPS, ROLE_LOG):
+        return
+
+    async with SessionLocal() as session:
+        row = await session.get(ChatRole, chat_id)
+        channel = await session.get(ChatRole, channel_id)
+        if not row or not channel or channel.role != ROLE_CHANNEL:
+            return
+        authorized = (
+            query.from_user and channel.assigned_by == query.from_user.id
+        ) or await _is_chat_admin(query, channel_id)
+        if not authorized:
+            if query.message:
+                await query.message.reply_text(
+                    "Only an administrator of that channel can attach chats to it."
+                )
+            return
+        await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
         await session.commit()
-        assigned = {
-            r.role
-            for r in (
-                await session.scalars(select(ChatRole).where(ChatRole.role != ROLE_PENDING))
-            ).all()
-        }
-
-    apply_role_to_settings(role, chat_id)
-    if query.message:
-        await query.message.reply_text(
-            f'✅ "{title}" set as {ROLE_LABELS[role]}.\n\n{_next_steps_text(assigned)}'
-        )
+        apply_role_to_settings(role, chat_id)
+        ops_chat = await get_ops_chat_for_channel(session, channel_id)
+        log_chat = await get_log_chat_for_channel(session, channel_id)
+        if query.message:
+            await query.message.reply_text(
+                f'✅ "{title}" set as {ROLE_LABELS[role]} for '
+                f'"{channel.title or channel.chat_id}".\n\n'
+                + _tenant_status_text(channel, ops_chat, log_chat)
+            )
 
 
 async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """DM command: re-prompt pending chats or show current role assignments."""
+    """DM command: re-prompt pending chats or show per-channel setup status."""
     message = update.message
     chat = update.effective_chat
     if not message or not chat or chat.type != "private":
@@ -254,12 +407,28 @@ async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
     if pending:
         return
-    assigned = {r.role: r for r in rows if r.role != ROLE_PENDING}
+    channels = [r for r in rows if r.role == ROLE_CHANNEL]
+    if not channels:
+        await message.reply_text(
+            "No channels configured yet. Add me to the channel you want me to "
+            "guard and I'll walk you through setup."
+        )
+        return
+    by_attachment: dict[tuple[str, int], ChatRole] = {
+        (r.role, r.attached_channel_id): r
+        for r in rows
+        if r.role in (ROLE_OPS, ROLE_LOG) and r.attached_channel_id
+    }
+    def _name(row: ChatRole | None, hint: str) -> str:
+        if not row:
+            return f"not set — {hint}"
+        return str(row.title or row.chat_id)
+
     lines = ["Current setup:"]
-    for role, label in ROLE_LABELS.items():
-        row = assigned.get(role)
-        if row:
-            lines.append(f"• {label}: {row.title or row.chat_id}")
-        else:
-            lines.append(f"• {label}: not set — add me to that chat to configure it")
+    for channel in channels:
+        ops = by_attachment.get((ROLE_OPS, channel.chat_id))
+        log = by_attachment.get((ROLE_LOG, channel.chat_id))
+        lines.append(f"\n🛡 {channel.title or channel.chat_id}")
+        lines.append(f"  🛎 Alerts: {_name(ops, 'add me to a group')}")
+        lines.append(f"  📋 Log: {_name(log, 'add me to a log channel')}")
     await message.reply_text("\n".join(lines))
