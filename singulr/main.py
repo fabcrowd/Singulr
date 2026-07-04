@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from singulr.api.admin import router as admin_router
 from singulr.api.verify import router as verify_router
+from singulr.bot.chat_setup import load_chat_roles_into_settings
 from singulr.bot.handlers import build_bot_application
 from singulr.bot.runtime import set_application
 from singulr.config import get_settings
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     global _bot_app, _bot_task, _app_started_at
     _app_started_at = time.monotonic()
     await init_db()
+    await load_chat_roles_into_settings()
     settings = get_settings()
     if settings.bot_configured:
         _bot_app = build_bot_application()

@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 
 from telegram import Update
-from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
+from singulr.bot.chat_setup import on_chat_setup_callback, on_my_chat_member, setup_command
 from singulr.bot.security_wizard import build_security_wizard_handler
 from singulr.bot.ban_flow import (
     PENDING_BAN_CATEGORY_KEY,
@@ -439,7 +440,10 @@ def build_bot_application() -> Application:
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("verify", start_command))
     app.add_handler(CommandHandler("reverify", reverify_command))
+    app.add_handler(CommandHandler("setup", setup_command))
+    app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
+    app.add_handler(CallbackQueryHandler(on_chat_setup_callback, pattern=r"^chatsetup_"))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(
         MessageHandler(

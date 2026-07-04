@@ -130,6 +130,19 @@ class IPSession(Base):
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ChatRole(Base):
+    """Chat role assignment from the invite-onboarding flow ('pending' until an admin picks)."""
+
+    __tablename__ = "chat_roles"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    title: Mapped[str] = mapped_column(String(256), default="")
+    chat_type: Mapped[str] = mapped_column(String(32), default="")
+    assigned_by: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ChannelSecuritySettings(Base):
     """Per-channel security policy configured via /security wizard or admin API."""
 
