@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Terms of Service — Singulr</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 3rem auto; padding: 0 1rem; line-height: 1.6; }
+    h1 { font-size: 1.4rem; }
+    h2 { font-size: 1.1rem; margin-top: 1.6rem; }
+    .notice { background: #fff6e0; border-left: 4px solid #d9a400; padding: .6rem 1rem; }
+  </style>
+</head>
+<body>
+<h1>Singulr — Terms of Service</h1>
+<p class="notice"><strong>Template notice:</strong> this document is a starting template provided by the operator and has not been reviewed by a lawyer. Obtain legal review before relying on it commercially.</p>
+
+<h2>1. What Singulr is</h2>
+<p>Singulr is an anti-ban-evasion service for Telegram communities. When you request to join a protected community, Singulr verifies that you are a unique human and checks whether you match someone previously banned from participating communities. By completing verification you agree to these terms.</p>
+
+<h2>2. Data we collect during verification</h2>
+<ul>
+  <li><strong>Device fingerprint</strong> — a hash derived from your browser's characteristics. Only the hash is stored, never the raw signals.</li>
+  <li><strong>Typing rhythm</strong> — key timing statistics while you type the verification sentence, stored as a numeric profile.</li>
+  <li><strong>Writing style</strong> — statistical summaries of messages you post in participating communities. Raw messages are not stored.</li>
+  <li><strong>IP address hash</strong> — a one-way hash; the raw IP is never stored.</li>
+  <li><strong>Telegram account details</strong> — user ID, username, and display name as provided by Telegram.</li>
+  <li><strong>Verification attempts</strong> — the outcome (approved, held, denied) of each verification you make, including in other participating communities.</li>
+</ul>
+
+<h2>3. One profile across communities</h2>
+<p>Your verification profile is shared across all communities protected by this Singulr deployment. Verifying in one community builds the same profile consulted by others. Accounts and devices that demonstrably belong to the same person are <strong>linked</strong> internally — banning one linked account may restrict all of them.</p>
+
+<h2>4. Ban sharing and the public registry</h2>
+<p>Communities share ban intelligence by default: a ban issued in one participating community can prevent you from joining others. Community administrators may opt their community out of contributing.</p>
+<p><strong>Blockchain permanence:</strong> ban records — consisting only of a device fingerprint hash, a category, a severity, and a community identifier — may be published to a public blockchain registry shared with communities run by other operators. Blockchain records cannot be deleted; overturned bans are marked overturned but the original entry remains permanently visible. No usernames, messages, IP data, or personal details are published on-chain.</p>
+
+<h2>5. Appeals</h2>
+<p>If you believe you were wrongly denied or banned, contact the administrators of the community you tried to join. Administrators can reinstate you; reinstatement marks the corresponding registry records as overturned.</p>
+
+<h2>6. Data deletion</h2>
+<p>To request deletion of your locally stored profile data, contact the community administrator. On-chain records cannot be deleted (see section 4).</p>
+
+<h2>7. Acceptable use</h2>
+<p>You agree not to probe, script, or automate the verification process, attempt to evade bans with alternate accounts or devices, or misrepresent your identity. Doing so may result in a permanent, network-wide ban.</p>
+
+<h2>8. Liability</h2>
+<p>The service is provided as-is, without warranty. Admission decisions are ultimately made by community administrators; the operator of this deployment is not responsible for decisions taken by individual communities.</p>
+
+<p><a href="/privacy">Privacy policy</a></p>
+</body>
+</html>

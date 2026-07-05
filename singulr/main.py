@@ -99,6 +99,15 @@ async def verify_page(token: str = "") -> FileResponse | HTMLResponse:
     return HTMLResponse("<h1>verify.html missing</h1>", status_code=500)
 
 
+@app.get("/terms", response_model=None)
+async def terms_page() -> FileResponse | HTMLResponse:
+    """Serve terms of service page."""
+    page = STATIC_DIR / "terms.html"
+    if page.exists():
+        return FileResponse(page)
+    return HTMLResponse("<h1>terms.html missing</h1>", status_code=500)
+
+
 @app.get("/privacy", response_model=None)
 async def privacy_page() -> FileResponse | HTMLResponse:
     """Serve privacy policy page."""
@@ -121,7 +130,8 @@ async def privacy_page() -> FileResponse | HTMLResponse:
   <li><strong>Telegram user ID and display name</strong> — provided by Telegram when you request to join.</li>
 </ul>
 <p>This data is used solely to enforce community safety rules and prevent ban evasion. It is not sold to third parties. Raw messages are never stored; only statistical writing-style summaries are kept for returning-user detection.</p>
-<p>To request deletion of your data, contact the channel administrator.</p>
+<p>Your verification profile is shared across communities protected by this deployment, and accounts or devices shown to belong to the same person are linked internally. Ban records (fingerprint hash, category, severity, and community id only — no personal details) may be published to a public blockchain registry and cannot be deleted, only marked overturned. See the <a href="/terms">terms of service</a>.</p>
+<p>To request deletion of your locally stored data, contact the channel administrator.</p>
 </body>
 </html>""",
         media_type="text/html",

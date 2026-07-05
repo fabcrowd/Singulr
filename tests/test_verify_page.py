@@ -34,6 +34,36 @@ async def test_verify_page_never_sends_referrer() -> None:
 
 
 @pytest.mark.asyncio
+async def test_terms_page_serves_disclosures() -> None:
+    """/terms serves the TOS covering sharing, on-chain permanence, and linking."""
+    from singulr.main import app
+
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/terms")
+
+    assert response.status_code == 200
+    text = response.text.lower()
+    assert "terms of service" in text
+    assert "blockchain" in text
+    assert "permanent" in text
+    assert "linked" in text
+
+
+@pytest.mark.asyncio
+async def test_verify_page_links_terms_and_privacy() -> None:
+    """The consent checkbox links both the privacy policy and the TOS."""
+    from singulr.main import app
+
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/verify")
+
+    assert 'href="/privacy"' in response.text
+    assert 'href="/terms"' in response.text
+
+
+@pytest.mark.asyncio
 async def test_verify_static_css() -> None:
     """Static verify.css is served."""
     from singulr.main import app

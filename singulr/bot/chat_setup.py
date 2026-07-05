@@ -58,7 +58,10 @@ def _prompt_text(title: str) -> str:
         "What role should this chat play?\n\n"
         "🛡 Protected channel — the channel I guard; new members must verify\n"
         "🛎 Admin alerts group — where I send review alerts and approval buttons\n"
-        "📋 Log channel — audit trail of verification decisions"
+        "📋 Log channel — audit trail of verification decisions\n\n"
+        "By installing, your channel participates in shared moderation intel "
+        "(bans are shared with other protected communities by default — "
+        "opt out anytime via /security)."
     )
 
 

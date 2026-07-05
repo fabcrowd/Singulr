@@ -29,6 +29,15 @@ ADDER_ID = 777
 CHANNEL_CHAT_ID = -1003753514391
 
 
+def test_setup_prompt_discloses_shared_intel() -> None:
+    """The install prompt tells admins about shared moderation intel + opt-out."""
+    from singulr.bot.chat_setup import _prompt_text
+
+    text = _prompt_text("My Channel")
+    assert "shared" in text.lower()
+    assert "/security" in text
+
+
 @pytest_asyncio.fixture
 async def session_factory():
     """Real in-memory SQLite session factory patched into chat_setup."""

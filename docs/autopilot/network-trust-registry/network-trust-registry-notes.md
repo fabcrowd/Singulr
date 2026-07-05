@@ -294,6 +294,12 @@ Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel a
 - **Phase 4**: attempt intelligence. `IPSession` gains `fingerprint_hash` + `shared` (sharing snapshot; opted-out channels' attempts stay private). New tier in `check_known_bad`: recent (30d, `attempt_intel_window_days`) block/pending outcomes for the device in *other* channels → `prior_blocks:{N}` factor (FLAG); N ≥ `attempt_escalation_threshold` (3) across ≥2 channels → BLOCK "Repeated ban-evasion attempts across protected channels", which the existing submit auto-ban path persists as `ban_evasion`/high (and hence on-chain when shared). Current attempt can't self-count: decision rows are logged after the check. Attempts never go on-chain — only escalated bans do.
 - Guards: `tests/test_matching.py` (flag/escalation/opt-out+window exclusion), `tests/test_api_verify.py::test_verification_sessions_stamped_with_fingerprint`, `tests/test_blockchain.py` history tests, `tests/test_log_format.py` card rendering, Hardhat weight test (6 passing).
 
+## Lead decision (2026-07-05) — v2 phases 5–7: reconciliation, identity, TOS
+
+- **Phase 5 (`6e6670e`)**: `chain_reconcile.reconcile_chain_writes` re-pushes shared active bans missing `chain_tx` (cap 20/run, halts batch on first failure); scheduled hourly beside the watcher. Makes the canonical ledger eventually complete after outages.
+- **Phase 6 (`f914543`)**: internal identity clustering. `Identity` + `IdentityMergeLog` tables, `Profile.identity_id`; `resolve_identity` links by hard evidence only (shared fingerprint or account), merges bridged identities with audit evidence (reversible by hand); `init_db` backfills legacy profiles idempotently. `record_ban` now bans every device/account on the identity; View Profile card shows "Linked accounts: N". Identity IDs never leave the deployment (not in chain writes, DMs, or client JSON). Deferred: soft-link (keystroke/stylometry) merge suggestions.
+- **Phase 7**: TOS + disclosures. `/terms` route + `static/terms.html` (template — needs legal review; source doc `docs/TERMS.md`); verify consent checkbox links privacy + terms; privacy fallback now discloses cross-community sharing, identity linking, and on-chain permanence; install prompt tells admins about shared moderation intel and the `/security` opt-out.
+
 ## Production readiness review (2026-07-05)
 
 Supersedes the 2026-06-25 review (which pre-dated multi-tenant onboarding and live chain writes).
