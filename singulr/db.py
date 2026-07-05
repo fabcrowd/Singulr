@@ -24,12 +24,17 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def init_db() -> None:
-    """Create all tables and apply additive schema patches."""
+    """Create all tables, apply additive schema patches, and backfill identities."""
     from singulr import models  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _apply_schema_patches(conn)
+
+    from singulr.services.identity import backfill_identities
+
+    async with SessionLocal() as session:
+        await backfill_identities(session)
 
 
 async def _apply_schema_patches(conn) -> None:
@@ -43,6 +48,7 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_telegram_user_id_key",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_user_device ON profiles(telegram_user_id, device_type)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS identity_id VARCHAR(36)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
@@ -85,6 +91,8 @@ async def _apply_schema_patches(conn) -> None:
     profile_cols = await _sqlite_columns("profiles")
     if profile_cols and "channel_id" not in profile_cols:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN channel_id BIGINT"))
+    if profile_cols and "identity_id" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN identity_id VARCHAR(36)"))
 
     ban_cols = await _sqlite_columns("bans")
     if "chain_ban_index" not in ban_cols:

@@ -113,6 +113,55 @@ async def test_reactivated_ban_restamps_channel_and_shared(db_session: AsyncSess
 
 
 @pytest.mark.asyncio
+async def test_record_ban_covers_linked_identity_accounts(db_session: AsyncSession) -> None:
+    """Banning one account bans every device/account on the same identity."""
+    from singulr.services.identity import resolve_identity
+
+    shared_fp = "0x" + "74" * 32
+    other_fp = "0x" + "75" * 32
+    db_session.add(
+        Profile(
+            telegram_user_id=7401,
+            fingerprint_hash=shared_fp,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=7402,
+            fingerprint_hash=shared_fp,
+            keystroke_profile={},
+            device_type="mobile",
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=7402,
+            fingerprint_hash=other_fp,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+    await resolve_identity(db_session, telegram_user_id=7401, fingerprint_hash=shared_fp)
+    await resolve_identity(db_session, telegram_user_id=7402, fingerprint_hash=shared_fp)
+
+    await record_ban(db_session, telegram_user_id=7401, channel_id=1)
+
+    banned_fps = {
+        b.fingerprint_hash
+        for b in (await db_session.scalars(select(Ban))).all()
+    }
+    assert {shared_fp, other_fp} <= banned_fps
+    linked_ban = await db_session.scalar(select(Ban).where(Ban.fingerprint_hash == other_fp))
+    assert linked_ban is not None
+    assert linked_ban.telegram_user_id == 7402
+    profiles = (await db_session.scalars(select(Profile))).all()
+    assert all(p.status == "banned" for p in profiles)
+
+
+@pytest.mark.asyncio
 async def test_persist_ban_stores_stylometry_hash(db_session: AsyncSession) -> None:
     """Admin ban records stylometry_hash when profile exists."""
     user_id = 7001

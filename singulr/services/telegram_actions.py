@@ -8,6 +8,7 @@ from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application
 
 from singulr.config import get_settings
+from singulr.services.identity import linked_accounts_for_user
 from singulr.copy.member import (
     APPROVE_DM,
     JOIN_DM_TEMPLATE,
@@ -550,6 +551,16 @@ async def format_admin_profile_details(
             lines.append(f"Display name: {name}")
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from singulr.db import SessionLocal
+
+        async with SessionLocal() as session:
+            accounts = await linked_accounts_for_user(session, user_id)
+    except Exception:  # noqa: BLE001 — card enrichment only
+        accounts = [user_id]
+    if len(accounts) > 1:
+        others = ", ".join(str(a) for a in accounts if a != user_id)
+        lines.append(f"Linked accounts: {len(accounts)} (also: {others})")
     if risk_factors:
         lines.append(f"Risk factors: {', '.join(risk_factors)}")
     if social_summary:

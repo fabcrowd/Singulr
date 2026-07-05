@@ -546,6 +546,32 @@ async def test_submit_stamps_profile_with_token_channel(
 
 @pytest.mark.asyncio
 @patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+async def test_submit_assigns_identity_to_profile(
+    _mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Approved verification clusters the profile under an internal identity."""
+    token = await create_token(db_session, telegram_user_id=337, channel_id=42)
+    proof = await challenge_proof_for(api_client, token)
+
+    response = await api_client.post(
+        "/api/verify/submit",
+        json=_submit_body(token, challenge_proof=proof),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["decision"] == "approve"
+    profile = await db_session.scalar(
+        select(Profile).where(Profile.telegram_user_id == 337)
+    )
+    assert profile is not None
+    await db_session.refresh(profile)
+    assert profile.identity_id
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
 async def test_reverify_updates_legacy_profile_channel(
     _mock_notify: AsyncMock,
     api_client: httpx.AsyncClient,

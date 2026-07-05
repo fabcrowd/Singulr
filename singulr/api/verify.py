@@ -21,6 +21,7 @@ from singulr.services.client_ip import resolve_client_ip
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import hash_fingerprint, hash_ip
+from singulr.services.identity import resolve_identity
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
 from singulr.services.reverification import STATUS_APPROVED, get_profile, is_reverification_required
@@ -406,6 +407,12 @@ async def submit(
             )
         )
     await session.commit()
+
+    await resolve_identity(
+        session,
+        telegram_user_id=token_row.telegram_user_id,
+        fingerprint_hash=fingerprint_hash,
+    )
 
     if policy.network_registry_mode != "off":
         await _chain.register_fingerprint(fingerprint_hash, token_row.channel_id)

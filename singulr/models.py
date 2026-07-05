@@ -37,6 +37,30 @@ class VerificationToken(Base):
     bound_visitor_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
+class Identity(Base):
+    """Internal person-level cluster linking accounts/devices via hard evidence.
+
+    Never exposed to users, clients, or the chain — deployment-internal only.
+    """
+
+    __tablename__ = "identities"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class IdentityMergeLog(Base):
+    """Audit trail for identity merges so false merges can be unwound."""
+
+    __tablename__ = "identity_merge_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    from_identity: Mapped[str] = mapped_column(String(36), index=True)
+    into_identity: Mapped[str] = mapped_column(String(36), index=True)
+    evidence: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Profile(Base):
     """Verified member profile — one row per (telegram_user_id, device_type)."""
 
@@ -50,6 +74,8 @@ class Profile(Base):
     # Channel the profile was verified for; NULL on rows predating channel scoping
     # (alert routing then falls back to the primary tenant).
     channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Internal person cluster; NULL until first resolution/backfill.
+    identity_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     fingerprint_hash: Mapped[str] = mapped_column(String(66), index=True)
     keystroke_profile: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
     device_type: Mapped[str] = mapped_column(String(16))

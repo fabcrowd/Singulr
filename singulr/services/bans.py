@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
@@ -107,6 +107,21 @@ async def record_ban(
         await session.scalars(select(Profile).where(Profile.telegram_user_id == telegram_user_id))
     ).all()
 
+    # Identity-wide coverage: banning one account bans every device/account
+    # clustered on the same person.
+    identity_ids = {p.identity_id for p in profiles if p.identity_id}
+    if identity_ids:
+        profiles = (
+            await session.scalars(
+                select(Profile).where(
+                    or_(
+                        Profile.telegram_user_id == telegram_user_id,
+                        Profile.identity_id.in_(identity_ids),
+                    )
+                )
+            )
+        ).all()
+
     stylo = await session.get(StylometryProfile, telegram_user_id)
     stylo_hash = stylometry_hash(stylo.feature_vector) if stylo and stylo.feature_vector else None
 
@@ -129,7 +144,7 @@ async def record_ban(
     for profile in profiles:
         await _upsert_ban_for_fingerprint(
             session,
-            telegram_user_id=telegram_user_id,
+            telegram_user_id=profile.telegram_user_id,
             fingerprint_hash=profile.fingerprint_hash,
             stylo_hash=stylo_hash,
             ip_hash=profile.ip_hash,

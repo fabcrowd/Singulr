@@ -121,6 +121,24 @@ async def test_pending_verification_does_not_ban_until_deny(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+async def test_profile_details_show_linked_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """View Profile card surfaces other Telegram accounts on the same identity."""
+    from singulr.services.telegram_actions import format_admin_profile_details
+
+    monkeypatch.setattr(
+        "singulr.services.telegram_actions.linked_accounts_for_user",
+        AsyncMock(return_value=[701, 702, 703]),
+    )
+    app = _mock_app()
+    app.bot.get_chat_member = AsyncMock(side_effect=RuntimeError("not a member"))
+
+    body = await format_admin_profile_details(app, user_id=701, channel_id=42)
+
+    assert "Linked accounts: 3" in body
+    assert "702" in body and "703" in body
+
+
+@pytest.mark.asyncio
 async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Approval during a chain outage tells admins the network check was skipped."""
     monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")
