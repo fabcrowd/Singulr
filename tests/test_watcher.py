@@ -297,6 +297,141 @@ async def test_watcher_survives_chain_outage(db_session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_network_match_carries_profile_channel(db_session: AsyncSession) -> None:
+    """Network sweep matches carry the profile's tenant channel for alert routing."""
+    fingerprint = "0x" + "1a" * 32
+    db_session.add(
+        Profile(
+            telegram_user_id=5200,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+            channel_id=-1002000000123,
+        )
+    )
+    await db_session.commit()
+
+    chain = _network_chain(banned_fingerprints={fingerprint})
+    matches = await find_watcher_matches(db_session, chain=chain)
+
+    assert len(matches) == 1
+    assert matches[0]["channel_id"] == -1002000000123
+
+
+@pytest.mark.asyncio
+async def test_legacy_profile_without_channel_yields_none_channel(
+    db_session: AsyncSession,
+) -> None:
+    """Profiles created before channel scoping still match, with no channel attribution."""
+    fingerprint = "0x" + "2b" * 32
+    db_session.add(
+        Profile(
+            telegram_user_id=5201,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    chain = _network_chain(banned_fingerprints={fingerprint})
+    matches = await find_watcher_matches(db_session, chain=chain)
+
+    assert len(matches) == 1
+    assert matches[0]["channel_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_stylometry_match_carries_member_channel(db_session: AsyncSession) -> None:
+    """Stylometry matches resolve the member's channel from their verified profile."""
+    banned_user_id = 9004
+    member_user_id = 5202
+    fingerprint = "0x" + "3c" * 32
+
+    db_session.add(
+        Ban(
+            telegram_user_id=banned_user_id,
+            fingerprint_hash=fingerprint,
+            reason="banned",
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=banned_user_id,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=member_user_id,
+            fingerprint_hash="0x" + "4d" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+            channel_id=-1002000000456,
+        )
+    )
+    db_session.add(
+        StylometryProfile(
+            telegram_user_id=banned_user_id,
+            feature_vector=_profile_vector(_BANNED_MESSAGES),
+            message_count=6,
+        )
+    )
+    db_session.add(
+        StylometryProfile(
+            telegram_user_id=member_user_id,
+            feature_vector=_profile_vector(_MEMBER_MESSAGES),
+            message_count=6,
+        )
+    )
+    await db_session.commit()
+
+    matches = await find_watcher_matches(db_session)
+
+    stylometry = [m for m in matches if m["reason"] == "stylometry_match"]
+    assert len(stylometry) == 1
+    assert stylometry[0]["user_id"] == member_user_id
+    assert stylometry[0]["channel_id"] == -1002000000456
+
+
+@pytest.mark.asyncio
+async def test_run_watcher_job_forwards_channel_to_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Watcher job passes the match's channel through to log_to_channel routing."""
+    log_to_channel = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_to_channel)
+    monkeypatch.setattr(
+        "singulr.bot.handlers.find_watcher_matches",
+        AsyncMock(
+            return_value=[
+                {
+                    "user_id": 5203,
+                    "reason": "network_ban_match",
+                    "score": 1.0,
+                    "ban_fingerprint": "0x" + "5e" * 32,
+                    "channel_id": -1002000000789,
+                }
+            ]
+        ),
+    )
+
+    context = MagicMock()
+    context.application = MagicMock()
+
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session = AsyncMock()
+        session_local.return_value.__aenter__ = AsyncMock(return_value=session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await run_watcher_job(context)
+
+    log_to_channel.assert_awaited_once()
+    assert log_to_channel.await_args.kwargs["channel_id"] == -1002000000789
+
+
+@pytest.mark.asyncio
 async def test_run_watcher_job_posts_matches_to_log_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

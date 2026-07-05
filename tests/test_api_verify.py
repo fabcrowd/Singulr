@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import VERIFICATION_SENTENCE
-from singulr.models import Ban, VerificationToken
+from singulr.models import Ban, Profile, VerificationToken
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.blockchain import ChainUnavailableError
 from singulr.services.matching import Decision, MatchResult
@@ -488,6 +488,66 @@ async def test_submit_approves_clean_user(
     notify_payload = mock_notify.await_args.args[0]
     assert notify_payload["telegram_user_id"] == 333
     assert notify_payload["channel_id"] == 99
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+async def test_submit_stamps_profile_with_token_channel(
+    _mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Approved verification records which channel the profile was verified for."""
+    token = await create_token(db_session, telegram_user_id=334, channel_id=-1002000000111)
+    proof = await challenge_proof_for(api_client, token)
+
+    response = await api_client.post(
+        "/api/verify/submit",
+        json=_submit_body(token, challenge_proof=proof),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["decision"] == "approve"
+    profile = await db_session.scalar(
+        select(Profile).where(Profile.telegram_user_id == 334)
+    )
+    assert profile is not None
+    assert profile.channel_id == -1002000000111
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+async def test_reverify_updates_legacy_profile_channel(
+    _mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Re-verification backfills channel_id on profiles created before channel scoping."""
+    db_session.add(
+        Profile(
+            telegram_user_id=335,
+            fingerprint_hash="0x" + "ab" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    token = await create_token(db_session, telegram_user_id=335, channel_id=-1002000000222)
+    proof = await challenge_proof_for(api_client, token)
+
+    response = await api_client.post(
+        "/api/verify/submit",
+        json=_submit_body(token, challenge_proof=proof),
+    )
+
+    assert response.status_code == 200
+    profile = await db_session.scalar(
+        select(Profile).where(Profile.telegram_user_id == 335)
+    )
+    assert profile is not None
+    await db_session.refresh(profile)
+    assert profile.channel_id == -1002000000222
 
 
 @pytest.mark.asyncio

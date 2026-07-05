@@ -387,12 +387,14 @@ async def submit(
         existing_profile.fingerprint_hash = fingerprint_hash
         existing_profile.keystroke_profile = keystroke_profile
         existing_profile.ip_hash = ip_hash
+        existing_profile.channel_id = token_row.channel_id
         if is_reverification_required(existing_profile):
             existing_profile.status = STATUS_APPROVED
     else:
         session.add(
             Profile(
                 telegram_user_id=token_row.telegram_user_id,
+                channel_id=token_row.channel_id,
                 fingerprint_hash=fingerprint_hash,
                 keystroke_profile=keystroke_profile,
                 device_type=body.device_type,

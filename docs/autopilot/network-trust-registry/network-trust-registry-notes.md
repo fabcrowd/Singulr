@@ -266,6 +266,14 @@ Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel a
 - Deferred: `chain_ban_index` is still not derived from the receipt (overturn of a fingerprint's 2nd+ network ban would target index 0); verify-submit awaits the fingerprint registration write inline — acceptable at current volume, consider fire-and-forget queueing post-launch.
 - Guards: `tests/test_blockchain.py` (7 new signing tests), `tests/test_watcher.py` (4 network-sweep tests), `tests/test_chain_mapping.py` (channel-id encoding).
 
+## Lead decision (2026-07-05) — Profile→channel association
+
+- Context: residual gap from the 2026-07-04 hardening sweep — WATCHER_MATCH alerts had no tenant attribution because `Profile` wasn't channel-scoped, so approve/ban buttons and log routing fell back to the primary channel.
+- Chose: nullable `Profile.channel_id` (BigInteger) stamped from the verification token's `channel_id` on create **and** on re-verify (backfills legacy rows on their next verification). Watcher matches carry `channel_id` (network sweep: straight off the profile; stylometry: first channel-scoped profile row for the member); `run_watcher_job` forwards it to `log_to_channel`, which already routes tenant logs and encodes `approve_{channel}_{user}` buttons. NULL channel keeps the pre-existing primary-channel fallback, so legacy rows behave exactly as before.
+- Schema: additive patch in `db.py` (`ALTER TABLE profiles ADD COLUMN channel_id BIGINT`, Postgres + SQLite variants) — same mechanism as `chain_ban_index`.
+- Guards: `tests/test_watcher.py::{test_network_match_carries_profile_channel,test_legacy_profile_without_channel_yields_none_channel,test_stylometry_match_carries_member_channel,test_run_watcher_job_forwards_channel_to_log}`, `tests/test_api_verify.py::{test_submit_stamps_profile_with_token_channel,test_reverify_updates_legacy_profile_channel}`.
+- This closes the "residual watch item" documented under the 2026-07-04 hardening entry.
+
 ## Production readiness review (2026-06-25)
 
 - Checklist 1–8: **pass** — `verify.ps1` 144 pytest + ruff + compile; Hardhat 5 tests; `network-trust-registry` 14/14; `overnight-improve` 7/7; core flows covered by `test_api_verify`, `test_bot_ops_workflow`, `test_security_wizard`, `test_reinstatement`; security-review critical finding (permissionless BanRegistry) fixed with `onlyRegistrar`; deep-bug-hunt items fixed (re-ban, inactive unban, schema patches); `DEPLOY.md` unchanged and still accurate.

@@ -42,6 +42,7 @@ async def _apply_schema_patches(conn) -> None:
             # profiles: drop old single-user unique constraint, add per-device unique index
             "ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_telegram_user_id_key",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_user_device ON profiles(telegram_user_id, device_type)",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS status VARCHAR(16) DEFAULT 'active'",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS overturned_at TIMESTAMPTZ",
@@ -76,6 +77,10 @@ async def _apply_schema_patches(conn) -> None:
     async def _sqlite_columns(table: str) -> set[str]:
         result = await conn.execute(text(f"PRAGMA table_info({table})"))
         return {row[1] for row in result.fetchall()}
+
+    profile_cols = await _sqlite_columns("profiles")
+    if profile_cols and "channel_id" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN channel_id BIGINT"))
 
     ban_cols = await _sqlite_columns("bans")
     if "chain_ban_index" not in ban_cols:

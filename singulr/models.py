@@ -47,6 +47,9 @@ class Profile(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    # Channel the profile was verified for; NULL on rows predating channel scoping
+    # (alert routing then falls back to the primary tenant).
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     fingerprint_hash: Mapped[str] = mapped_column(String(66), index=True)
     keystroke_profile: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
     device_type: Mapped[str] = mapped_column(String(16))

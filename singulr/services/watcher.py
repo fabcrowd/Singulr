@@ -49,12 +49,25 @@ async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> lis
             matches.append(
                 {
                     "user_id": profile.telegram_user_id,
+                    "channel_id": profile.channel_id,
                     "ban_fingerprint": fingerprint,
                     "score": 1.0,
                     "reason": "network_ban_match",
                 }
             )
     return matches
+
+
+async def _member_channel_id(session: AsyncSession, telegram_user_id: int) -> int | None:
+    """Tenant channel the member verified for, if their profile is channel-scoped."""
+    return await session.scalar(
+        select(Profile.channel_id)
+        .where(
+            Profile.telegram_user_id == telegram_user_id,
+            Profile.channel_id.is_not(None),
+        )
+        .limit(1)
+    )
 
 
 async def find_watcher_matches(
@@ -95,6 +108,7 @@ async def find_watcher_matches(
                 matches.append(
                     {
                         "user_id": member.telegram_user_id,
+                        "channel_id": await _member_channel_id(session, member.telegram_user_id),
                         "ban_fingerprint": ban.fingerprint_hash,
                         "score": score,
                         "reason": "stylometry_match",

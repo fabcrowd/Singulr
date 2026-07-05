@@ -484,6 +484,7 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         await log_to_channel(
             context.application,
             "WATCHER_MATCH",
+            channel_id=match.get("channel_id"),
             user_id=match["user_id"],
             reason=match["reason"],
             match_score=match["score"],
