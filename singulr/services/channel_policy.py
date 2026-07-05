@@ -51,7 +51,7 @@ async def get_effective_channel_policy(
             ban_evasion_auto_deny_threshold=settings.ban_evasion_auto_deny_threshold,
             local_similarity_flag_threshold=settings.local_similarity_flag_threshold,
             network_registry_mode=settings.default_network_registry_mode,
-            share_bans_to_network=False,
+            share_bans_to_network=settings.default_network_registry_mode == "read_write",
             network_auto_reject_categories=list(DEFAULT_NETWORK_AUTO_REJECT),
             instant_ban_categories=list(DEFAULT_INSTANT_BAN_CATEGORIES),
             social_profiling_enabled=settings.default_social_profiling_enabled,
@@ -120,10 +120,12 @@ class PresetBundle:
     network_registry_mode: str
 
 
+# Sharing is opt-out by owner decision (2026-07-05): every preset defaults to
+# read_write; the wizard's network question is the opt-out lever.
 PRESET_BUNDLES: dict[str, PresetBundle] = {
-    "open": PresetBundle("open", 0.95, 0.90, "off"),
-    "balanced": PresetBundle("balanced", 0.92, 0.85, "read"),
-    "strict": PresetBundle("strict", 0.88, 0.78, "read"),
+    "open": PresetBundle("open", 0.95, 0.90, "read_write"),
+    "balanced": PresetBundle("balanced", 0.92, 0.85, "read_write"),
+    "strict": PresetBundle("strict", 0.88, 0.78, "read_write"),
 }
 
 # Evasion strictness tweaks applied on top of the chosen preset.

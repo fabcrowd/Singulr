@@ -44,6 +44,8 @@ async def _apply_schema_patches(conn) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_user_device ON profiles(telegram_user_id, device_type)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS channel_id BIGINT",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS status VARCHAR(16) DEFAULT 'active'",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS overturned_at TIMESTAMPTZ",
             "ALTER TABLE channel_security_settings ADD COLUMN IF NOT EXISTS share_bans_to_network BOOLEAN DEFAULT FALSE",
@@ -85,6 +87,10 @@ async def _apply_schema_patches(conn) -> None:
     ban_cols = await _sqlite_columns("bans")
     if "chain_ban_index" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN chain_ban_index INTEGER DEFAULT 0"))
+    if "channel_id" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN channel_id BIGINT"))
+    if "shared" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN shared BOOLEAN DEFAULT 1"))
     if "status" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN status VARCHAR(16) DEFAULT 'active'"))
     if "overturned_at" not in ban_cols:

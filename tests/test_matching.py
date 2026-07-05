@@ -482,6 +482,126 @@ async def test_social_hard_category_instant_ban(
 
 
 @pytest.mark.asyncio
+async def test_unshared_ban_blocks_only_its_own_channel(db_session: AsyncSession) -> None:
+    """A channel-private ban does not block the user from joining other channels."""
+    db_session.add(
+        Ban(
+            telegram_user_id=77001,
+            fingerprint_hash="0x" + "e1" * 32,
+            reason="local only",
+            channel_id=1,
+            shared=False,
+        )
+    )
+    await db_session.commit()
+
+    blocked_home = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=77001,
+        fingerprint_hash="0x" + "e2" * 32,
+        ip_hash=None,
+        channel_id=1,
+        policy=replace(_DEFAULT_POLICY, channel_id=1),
+    )
+    allowed_elsewhere = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=77001,
+        fingerprint_hash="0x" + "e2" * 32,
+        ip_hash=None,
+        channel_id=2,
+        policy=replace(_DEFAULT_POLICY, channel_id=2),
+    )
+
+    assert blocked_home.decision == Decision.BLOCK
+    assert allowed_elsewhere.decision == Decision.APPROVE
+
+
+@pytest.mark.asyncio
+async def test_shared_ban_blocks_every_channel(db_session: AsyncSession) -> None:
+    """A shared ban blocks the fingerprint deployment-wide."""
+    fingerprint = "0x" + "e3" * 32
+    db_session.add(
+        Ban(
+            telegram_user_id=77002,
+            fingerprint_hash=fingerprint,
+            reason="shared",
+            channel_id=1,
+            shared=True,
+        )
+    )
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=88099,
+        fingerprint_hash=fingerprint,
+        ip_hash=None,
+        channel_id=2,
+        policy=replace(_DEFAULT_POLICY, channel_id=2),
+    )
+
+    assert result.decision == Decision.BLOCK
+    assert "exact_fingerprint_match" in result.risk_factors
+
+
+@pytest.mark.asyncio
+async def test_legacy_ban_without_channel_blocks_everywhere(db_session: AsyncSession) -> None:
+    """Pre-scoping ban rows (no channel) keep their deployment-wide effect."""
+    db_session.add(
+        Ban(
+            telegram_user_id=77003,
+            fingerprint_hash="0x" + "e4" * 32,
+            reason="legacy",
+        )
+    )
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=77003,
+        fingerprint_hash="0x" + "e5" * 32,
+        ip_hash=None,
+        channel_id=7,
+        policy=replace(_DEFAULT_POLICY, channel_id=7),
+    )
+
+    assert result.decision == Decision.BLOCK
+
+
+@pytest.mark.asyncio
+async def test_unshared_ip_ban_scoped_to_channel(db_session: AsyncSession) -> None:
+    """IP-hash risk factor from a private ban applies only in its channel."""
+    banned_ip = "0x" + "e6" * 32
+    db_session.add(
+        Ban(
+            telegram_user_id=77004,
+            fingerprint_hash="0x" + "e7" * 32,
+            ip_hash=banned_ip,
+            reason="local",
+            channel_id=1,
+            shared=False,
+        )
+    )
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=88100,
+        fingerprint_hash="0x" + "e8" * 32,
+        ip_hash=banned_ip,
+        channel_id=2,
+        policy=replace(_DEFAULT_POLICY, channel_id=2),
+    )
+
+    assert "ip_hash_match" not in result.risk_factors
+
+
+@pytest.mark.asyncio
 async def test_chain_unavailable_on_is_banned_approves_with_warning(
     db_session: AsyncSession,
 ) -> None:

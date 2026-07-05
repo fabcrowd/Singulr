@@ -43,6 +43,7 @@ async def _upsert_ban_for_fingerprint(
     channel_id: int,
 ) -> Ban:
     """Create or reactivate a single ban record for one fingerprint hash."""
+    policy = await get_effective_channel_policy(session, channel_id)
     existing = await session.scalar(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
     if existing:
         if existing.status != BAN_STATUS_ACTIVE:
@@ -54,6 +55,8 @@ async def _upsert_ban_for_fingerprint(
             existing.severity = severity.value
             existing.stylometry_hash = stylo_hash
             existing.ip_hash = ip_hash
+            existing.channel_id = channel_id
+            existing.shared = policy.share_bans_to_network
             await session.commit()
         return existing
 
@@ -65,11 +68,12 @@ async def _upsert_ban_for_fingerprint(
         reason=reason,
         category=category.value,
         severity=severity.value,
+        channel_id=channel_id,
+        shared=policy.share_bans_to_network,
     )
     session.add(ban)
     await session.commit()
 
-    policy = await get_effective_channel_policy(session, channel_id)
     if should_contribute_to_network(channel_id, policy):
         result = await _chain.record_ban(
             fingerprint_hash,

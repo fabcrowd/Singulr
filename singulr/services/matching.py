@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
@@ -38,6 +38,17 @@ ENV_ANOMALY_RISK = 20
 # Chain outage is fail-open by owner decision (2026-07-05): the user proceeds
 # through local checks, but the factor must surface in admin output.
 CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
+
+
+def _ban_visibility(channel_id: int | None) -> list:
+    """Filters restricting bans to those visible to the joining channel.
+
+    Shared bans apply deployment-wide; unshared (opted-out) bans only in their
+    own channel. Callers without channel context keep the global behavior.
+    """
+    if channel_id is None:
+        return []
+    return [or_(Ban.shared.is_(True), Ban.channel_id == channel_id)]
 
 
 class Decision(str, Enum):
@@ -180,10 +191,13 @@ async def check_known_bad(
         if burst_factor:
             factors.append(burst_factor)
 
+    visibility = _ban_visibility(channel_id)
+
     ban_by_user = await session.scalar(
         select(Ban).where(
             Ban.telegram_user_id == telegram_user_id,
             Ban.status == "active",
+            *visibility,
         )
     )
     if ban_by_user:
@@ -198,6 +212,7 @@ async def check_known_bad(
         select(Ban).where(
             Ban.fingerprint_hash == fingerprint_hash,
             Ban.status == "active",
+            *visibility,
         )
     )
     if ban_by_fp:
@@ -261,7 +276,7 @@ async def check_known_bad(
 
     if ip_hash:
         ip_ban = await session.scalar(
-            select(Ban).where(Ban.ip_hash == ip_hash, Ban.status == "active")
+            select(Ban).where(Ban.ip_hash == ip_hash, Ban.status == "active", *visibility)
         )
         if ip_ban:
             factors.append("ip_hash_match")
@@ -287,7 +302,7 @@ async def check_known_bad(
         return MatchResult(Decision.PENDING, automation_outcome.reason, factors)
 
     bans = (
-        await session.scalars(select(Ban).where(Ban.status == "active"))
+        await session.scalars(select(Ban).where(Ban.status == "active", *visibility))
     ).all()
     best_keystroke = 0.0
     best_stylo = 0.0

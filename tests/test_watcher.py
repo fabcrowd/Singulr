@@ -297,6 +297,62 @@ async def test_watcher_survives_chain_outage(db_session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_stylometry_sweep_ignores_foreign_private_bans(
+    db_session: AsyncSession,
+) -> None:
+    """An unshared ban from another channel never triggers watcher alerts elsewhere."""
+    banned_user_id = 9005
+    member_user_id = 5204
+    fingerprint = "0x" + "6f" * 32
+
+    db_session.add(
+        Ban(
+            telegram_user_id=banned_user_id,
+            fingerprint_hash=fingerprint,
+            reason="private to channel 1",
+            channel_id=1,
+            shared=False,
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=banned_user_id,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=member_user_id,
+            fingerprint_hash="0x" + "7f" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+            channel_id=2,
+        )
+    )
+    db_session.add(
+        StylometryProfile(
+            telegram_user_id=banned_user_id,
+            feature_vector=_profile_vector(_BANNED_MESSAGES),
+            message_count=6,
+        )
+    )
+    db_session.add(
+        StylometryProfile(
+            telegram_user_id=member_user_id,
+            feature_vector=_profile_vector(_MEMBER_MESSAGES),
+            message_count=6,
+        )
+    )
+    await db_session.commit()
+
+    matches = await find_watcher_matches(db_session)
+
+    assert [m for m in matches if m["reason"] == "stylometry_match"] == []
+
+
+@pytest.mark.asyncio
 async def test_network_match_carries_profile_channel(db_session: AsyncSession) -> None:
     """Network sweep matches carry the profile's tenant channel for alert routing."""
     fingerprint = "0x" + "1a" * 32

@@ -65,6 +65,11 @@ class Ban(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
+    # Origin channel of the ban; NULL on rows predating channel scoping.
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Whether this ban participates in cross-channel intel (snapshot of the
+    # channel's sharing setting at ban time). Legacy rows default to shared.
+    shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     fingerprint_hash: Mapped[str] = mapped_column(String(66), unique=True, index=True)
     stylometry_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)

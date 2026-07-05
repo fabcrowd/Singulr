@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     ban_evasion_auto_deny_threshold: float = 0.92
     local_similarity_flag_threshold: float = 0.85
     default_security_preset: str = "balanced"
-    default_network_registry_mode: str = "read"
+    default_network_registry_mode: str = "read_write"
     ban_decay_months: int = 6
     social_profile_provider: str = "none"
     mock_social_hard_user_ids: str = ""

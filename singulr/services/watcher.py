@@ -93,7 +93,10 @@ async def find_watcher_matches(
         if member.message_count < 5:
             continue
 
+        member_channel = await _member_channel_id(session, member.telegram_user_id)
         for ban in bans:
+            if not ban.shared and ban.channel_id is not None and ban.channel_id != member_channel:
+                continue
             ban_profile = await session.scalar(
                 select(Profile).where(Profile.fingerprint_hash == ban.fingerprint_hash)
             )
@@ -108,7 +111,7 @@ async def find_watcher_matches(
                 matches.append(
                     {
                         "user_id": member.telegram_user_id,
-                        "channel_id": await _member_channel_id(session, member.telegram_user_id),
+                        "channel_id": member_channel,
                         "ban_fingerprint": ban.fingerprint_hash,
                         "score": score,
                         "reason": "stylometry_match",

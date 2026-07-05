@@ -281,6 +281,12 @@ Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel a
 - Tradeoff (accepted by owner): an actor banned only in *other* channels can slip in during a chain outage; the hourly watcher network sweep re-checks members once the chain recovers, and the admin note enables manual follow-up.
 - Guards: `tests/test_matching.py::{test_chain_unavailable_on_is_banned_approves_with_warning,test_chain_unavailable_on_reputation_approves_with_warning,test_chain_unavailable_does_not_mask_other_risk}`, `tests/test_api_verify.py::test_submit_approves_when_chain_unavailable_with_admin_note`, `tests/test_bot_ops_workflow.py::test_approve_with_chain_outage_warns_admins`.
 
+## Lead decision (2026-07-05) — v2 phase 1: channel-scoped bans, sharing default ON
+
+- Context: owner defined the trust model — bans are per-channel judgments; sharing is per-channel, default ON, opt-out stops contribution only (opted-out channels still consume shared intel). Master profiles stay deployment-wide.
+- Implemented: `Ban.channel_id` (NULL = legacy) + `Ban.shared` (snapshot of `share_bans_to_network` at ban time, server_default true so legacy rows keep deployment-wide effect). `check_known_bad` ban lookups (user/fingerprint/IP/evasion list) filter to `shared OR own-channel`; watcher stylometry sweep applies the same visibility per member. Defaults flipped: all `PRESET_BUNDLES` → `read_write`, config `default_network_registry_mode` → `read_write`, no-row policy fallback `share_bans_to_network` → True. The wizard network question remains the opt-out lever.
+- Guards: `tests/test_bans.py` (stamping incl. reactivation), `tests/test_matching.py` (private ban blocks only own channel; shared/legacy block everywhere; scoped IP factor), `tests/test_watcher.py::test_stylometry_sweep_ignores_foreign_private_bans`, `tests/test_channel_policy.py` defaults.
+
 ## Production readiness review (2026-07-05)
 
 Supersedes the 2026-06-25 review (which pre-dated multi-tenant onboarding and live chain writes).

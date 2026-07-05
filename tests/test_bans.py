@@ -11,6 +11,108 @@ from singulr.services.bans import record_ban
 
 
 @pytest.mark.asyncio
+async def test_ban_stamped_with_channel_and_shared(db_session: AsyncSession) -> None:
+    """Bans record their origin channel and the sharing decision at ban time."""
+    from singulr.models import ChannelSecuritySettings
+
+    db_session.add(
+        ChannelSecuritySettings(
+            channel_id=71,
+            network_registry_mode="read_write",
+            share_bans_to_network=True,
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=7101,
+            fingerprint_hash="0x" + "71" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    await record_ban(db_session, telegram_user_id=7101, channel_id=71)
+
+    ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 7101))
+    assert ban is not None
+    assert ban.channel_id == 71
+    assert ban.shared is True
+
+
+@pytest.mark.asyncio
+async def test_opted_out_channel_ban_stamped_unshared(db_session: AsyncSession) -> None:
+    """A channel that opted out of sharing produces channel-private bans."""
+    from singulr.models import ChannelSecuritySettings
+
+    db_session.add(
+        ChannelSecuritySettings(
+            channel_id=72,
+            network_registry_mode="read",
+            share_bans_to_network=False,
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=7201,
+            fingerprint_hash="0x" + "72" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    await record_ban(db_session, telegram_user_id=7201, channel_id=72)
+
+    ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 7201))
+    assert ban is not None
+    assert ban.channel_id == 72
+    assert ban.shared is False
+
+
+@pytest.mark.asyncio
+async def test_reactivated_ban_restamps_channel_and_shared(db_session: AsyncSession) -> None:
+    """Re-banning an overturned fingerprint updates channel and sharing stamps."""
+    from singulr.models import ChannelSecuritySettings
+
+    fingerprint = "0x" + "73" * 32
+    db_session.add(
+        ChannelSecuritySettings(
+            channel_id=73,
+            network_registry_mode="read",
+            share_bans_to_network=False,
+        )
+    )
+    db_session.add(
+        Ban(
+            telegram_user_id=7301,
+            fingerprint_hash=fingerprint,
+            reason="old",
+            status="overturned",
+            channel_id=99,
+            shared=True,
+        )
+    )
+    db_session.add(
+        Profile(
+            telegram_user_id=7301,
+            fingerprint_hash=fingerprint,
+            keystroke_profile={},
+            device_type="desktop",
+        )
+    )
+    await db_session.commit()
+
+    await record_ban(db_session, telegram_user_id=7301, channel_id=73)
+
+    ban = await db_session.scalar(select(Ban).where(Ban.fingerprint_hash == fingerprint))
+    assert ban is not None
+    assert ban.status == "active"
+    assert ban.channel_id == 73
+    assert ban.shared is False
+
+
+@pytest.mark.asyncio
 async def test_persist_ban_stores_stylometry_hash(db_session: AsyncSession) -> None:
     """Admin ban records stylometry_hash when profile exists."""
     user_id = 7001

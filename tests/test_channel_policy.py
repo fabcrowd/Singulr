@@ -19,13 +19,22 @@ async def test_missing_row_uses_balanced_config_defaults(db_session: AsyncSessio
     assert policy.security_preset == "balanced"
     assert policy.ban_evasion_auto_deny_threshold == 0.92
     assert policy.local_similarity_flag_threshold == 0.85
-    assert policy.network_registry_mode == "read"
+    assert policy.network_registry_mode == "read_write"
+    assert policy.share_bans_to_network is True
     assert policy.instant_ban_categories == ["impersonation", "bot_abuse"]
     assert policy.social_profiling_enabled is True
     assert policy.social_api_fail_mode == "fail_open"
     assert policy.automation_flag_mode == "flag"
     assert policy.ai_pending_score_threshold == 50
     assert policy.admin_ops_chat_id is None
+
+
+def test_preset_bundles_default_to_sharing() -> None:
+    """All wizard presets default to read_write so sharing is opt-out, not opt-in."""
+    from singulr.services.channel_policy import PRESET_BUNDLES
+
+    for bundle in PRESET_BUNDLES.values():
+        assert bundle.network_registry_mode == "read_write"
 
 
 @pytest.mark.asyncio

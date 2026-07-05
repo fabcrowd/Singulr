@@ -61,7 +61,7 @@ Shares ban intelligence across independent deployments via `BanRegistry.sol` on 
 27. Deploy: set `WALLET_PRIVATE_KEY` (deployer) in `.env`, then `npx hardhat run scripts/deploy.js --network adiri`. The deployer becomes contract owner and a registrar automatically.
 28. Set `CONTRACT_ADDRESS` to the deployed address in `.env`. If the bot operates with a different wallet than the deployer, call `setRegistrar(<botWallet>, true)` as the owner — all writes are `onlyRegistrar` — and put the bot wallet's key in `WALLET_PRIVATE_KEY`.
 29. Restart the app, then confirm `curl -s http://localhost:8000/health` shows `"chain_enabled": true`.
-30. Behavior once enabled: bans/fingerprints are written best-effort (a chain outage never blocks a local ban). Registry reads fail open: if the chain is unreachable during verification, the user proceeds through local checks and any approval is annotated in the ops/log output with an "on-chain registry unreachable" warning. Channels opt into network checks via the `/security` wizard's network questions.
+30. Behavior once enabled: bans/fingerprints are written best-effort (a chain outage never blocks a local ban). Registry reads fail open: if the chain is unreachable during verification, the user proceeds through local checks and any approval is annotated in the ops/log output with an "on-chain registry unreachable" warning. **Sharing is on by default** — every channel contributes its bans to cross-channel intel (locally and on-chain) unless its admin opts out via the `/security` wizard's network question; opted-out channels keep their bans private to their own channel but still benefit from others' shared bans.
 
 ## Social profiling (optional)
 
