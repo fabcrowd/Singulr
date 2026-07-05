@@ -28,7 +28,7 @@ from singulr.services.verify_ban import block_ban_taxonomy
                 ["keystroke_similarity:0.95"],
                 matched_ban_id=7,
             ),
-            BanCategory.OTHER,
+            BanCategory.BAN_EVASION,
             BanSeverity.HIGH,
         ),
         (

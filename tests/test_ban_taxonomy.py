@@ -23,6 +23,7 @@ def test_ban_category_includes_required_values() -> None:
         "impersonation",
         "nsfw",
         "raid_coordination",
+        "ban_evasion",
         "other",
     }
     assert {member.value for member in BanCategory} == expected

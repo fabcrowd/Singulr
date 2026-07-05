@@ -38,6 +38,7 @@ contract BanRegistry {
         IMPERSONATION,
         NSFW,
         RAID_COORDINATION,
+        BAN_EVASION,
         OTHER
     }
 
@@ -158,7 +159,11 @@ contract BanRegistry {
     }
 
     function _categoryWeight(BanCategory category) private pure returns (uint256) {
-        if (category == BanCategory.SCAM_FRAUD || category == BanCategory.RAID_COORDINATION) {
+        if (
+            category == BanCategory.SCAM_FRAUD ||
+            category == BanCategory.RAID_COORDINATION ||
+            category == BanCategory.BAN_EVASION
+        ) {
             return 50;
         }
         if (category == BanCategory.HARASSMENT || category == BanCategory.IMPERSONATION) {

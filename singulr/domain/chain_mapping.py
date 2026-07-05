@@ -14,7 +14,8 @@ CATEGORY_TO_CHAIN: dict[BanCategory, int] = {
     BanCategory.IMPERSONATION: 5,
     BanCategory.NSFW: 6,
     BanCategory.RAID_COORDINATION: 7,
-    BanCategory.OTHER: 8,
+    BanCategory.BAN_EVASION: 8,
+    BanCategory.OTHER: 9,
 }
 
 SEVERITY_TO_CHAIN: dict[BanSeverity, int] = {

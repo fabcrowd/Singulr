@@ -24,7 +24,7 @@ def block_ban_taxonomy(result: MatchResult) -> tuple[BanCategory, BanSeverity, s
     if "bot" in reason_lower or "bot_abuse" in factors:
         return BanCategory.BOT_ABUSE, BanSeverity.HIGH, result.reason
     if "evasion" in reason_lower or result.matched_ban_id is not None:
-        return BanCategory.OTHER, BanSeverity.HIGH, result.reason
+        return BanCategory.BAN_EVASION, BanSeverity.HIGH, result.reason
     if "scam" in reason_lower or "fraud" in reason_lower:
         return BanCategory.SCAM_FRAUD, BanSeverity.PERMANENT, result.reason
 

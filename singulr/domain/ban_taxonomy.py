@@ -16,6 +16,7 @@ class BanCategory(str, Enum):
     IMPERSONATION = "impersonation"
     NSFW = "nsfw"
     RAID_COORDINATION = "raid_coordination"
+    BAN_EVASION = "ban_evasion"
     OTHER = "other"
 
 
