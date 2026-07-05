@@ -681,15 +681,16 @@ async def test_submit_block_ban_evasion_auto_deny_not_pending(
 
 @pytest.mark.asyncio
 @patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
-async def test_submit_pending_when_chain_unavailable(
+async def test_submit_approves_when_chain_unavailable_with_admin_note(
     mock_notify: AsyncMock,
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Submit maps chain RPC failure to pending and notifies ops via bot webhook."""
+    """Chain RPC failure does not hold a clean user; admins get the warning factor."""
     chain = MagicMock()
     chain.is_banned = AsyncMock(side_effect=ChainUnavailableError("rpc down"))
     chain.get_reputation = AsyncMock()
+    chain.register_fingerprint = AsyncMock(return_value=None)
 
     token = await create_token(db_session, telegram_user_id=902, channel_id=42)
     proof = await challenge_proof_for(api_client, token, session=db_session)
@@ -702,10 +703,10 @@ async def test_submit_pending_when_chain_unavailable(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "pending"
+    assert body["decision"] == "approve"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
-    assert notify_payload["decision"] == "pending"
+    assert notify_payload["decision"] == "approve"
     assert "chain_unavailable" in notify_payload.get("risk_factors", [])
 
 

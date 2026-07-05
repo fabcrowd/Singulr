@@ -35,17 +35,9 @@ from singulr.services.social_profile import (
 from singulr.services.stylometry import stylometry_similarity
 
 ENV_ANOMALY_RISK = 20
-CHAIN_UNAVAILABLE_REASON = "Chain registry unavailable — manual review required"
-
-
-def _chain_unavailable_result(factors: list[str]) -> MatchResult:
-    """Pending review when configured chain reads cannot be performed."""
-    factors.append("chain_unavailable")
-    return MatchResult(
-        Decision.PENDING,
-        CHAIN_UNAVAILABLE_REASON,
-        factors,
-    )
+# Chain outage is fail-open by owner decision (2026-07-05): the user proceeds
+# through local checks, but the factor must surface in admin output.
+CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
 
 
 class Decision(str, Enum):
@@ -216,6 +208,7 @@ async def check_known_bad(
             matched_ban_id=ban_by_fp.id,
         )
 
+    chain_down = False
     try:
         if await chain.is_banned(fingerprint_hash):
             factors.append("chain_blacklist")
@@ -225,14 +218,17 @@ async def check_known_bad(
                 factors,
             )
     except ChainUnavailableError:
-        return _chain_unavailable_result(factors)
+        chain_down = True
+        factors.append(CHAIN_UNAVAILABLE_FACTOR)
 
-    if effective_policy.network_registry_mode != "off":
+    if not chain_down and effective_policy.network_registry_mode != "off":
         try:
             reputation = await chain.get_reputation(fingerprint_hash)
         except ChainUnavailableError:
-            return _chain_unavailable_result(factors)
-        if reputation["active_bans"] > 0:
+            chain_down = True
+            reputation = None
+            factors.append(CHAIN_UNAVAILABLE_FACTOR)
+        if reputation is not None and reputation["active_bans"] > 0:
             related_bans = (
                 await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
             ).all()
@@ -396,7 +392,9 @@ async def check_known_bad(
             factors,
         )
 
-    if factors:
+    if [factor for factor in factors if factor != CHAIN_UNAVAILABLE_FACTOR]:
         return MatchResult(Decision.FLAG, "Elevated risk — review recommended", factors)
 
-    return MatchResult(Decision.APPROVE, "Clean", [])
+    # A lone chain-outage factor rides along on the approval so admin output
+    # can note that the network check was skipped.
+    return MatchResult(Decision.APPROVE, "Clean", factors)

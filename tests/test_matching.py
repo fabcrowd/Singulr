@@ -482,10 +482,10 @@ async def test_social_hard_category_instant_ban(
 
 
 @pytest.mark.asyncio
-async def test_chain_unavailable_on_is_banned_returns_pending(
+async def test_chain_unavailable_on_is_banned_approves_with_warning(
     db_session: AsyncSession,
 ) -> None:
-    """RPC failure during is_banned forces pending review (fail-closed)."""
+    """RPC failure during is_banned lets a clean user through, flagged for admins."""
     chain = MagicMock()
     chain.is_banned = AsyncMock(side_effect=ChainUnavailableError("rpc down"))
     chain.get_reputation = AsyncMock()
@@ -498,16 +498,16 @@ async def test_chain_unavailable_on_is_banned_returns_pending(
         ip_hash=None,
     )
 
-    assert result.decision == Decision.PENDING
+    assert result.decision == Decision.APPROVE
     assert "chain_unavailable" in result.risk_factors
     chain.get_reputation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_chain_unavailable_on_reputation_returns_pending(
+async def test_chain_unavailable_on_reputation_approves_with_warning(
     db_session: AsyncSession,
 ) -> None:
-    """RPC failure during get_reputation forces pending review."""
+    """RPC failure during get_reputation lets a clean user through, flagged for admins."""
     chain = MagicMock()
     chain.is_banned = AsyncMock(return_value=False)
     chain.get_reputation = AsyncMock(side_effect=ChainUnavailableError("rpc timeout"))
@@ -523,5 +523,38 @@ async def test_chain_unavailable_on_reputation_returns_pending(
         policy=policy,
     )
 
-    assert result.decision == Decision.PENDING
+    assert result.decision == Decision.APPROVE
     assert "chain_unavailable" in result.risk_factors
+
+
+@pytest.mark.asyncio
+async def test_chain_unavailable_does_not_mask_other_risk(
+    db_session: AsyncSession,
+) -> None:
+    """A chain outage never suppresses locally detected risk factors."""
+    banned_ip = "0x" + "77" * 32
+    db_session.add(
+        Ban(
+            telegram_user_id=88890,
+            fingerprint_hash="0x" + "88" * 32,
+            ip_hash=banned_ip,
+            reason="banned",
+        )
+    )
+    await db_session.commit()
+
+    chain = MagicMock()
+    chain.is_banned = AsyncMock(side_effect=ChainUnavailableError("rpc down"))
+    chain.get_reputation = AsyncMock()
+
+    result = await check_known_bad(
+        db_session,
+        chain,
+        telegram_user_id=88891,
+        fingerprint_hash="0x" + "99" * 32,
+        ip_hash=banned_ip,
+    )
+
+    assert result.decision == Decision.FLAG
+    assert "chain_unavailable" in result.risk_factors
+    assert "ip_hash_match" in result.risk_factors

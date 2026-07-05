@@ -88,7 +88,7 @@ Reconciled against the 324-test suite on 2026-07-05.
 | Component | Current | Recommendation |
 |-----------|---------|----------------|
 | Social providers (default) | fail-open | Consider default `fail_closed` for strict channels |
-| Chain RPC down | fail-open (not banned) | PENDING + alert |
+| Chain RPC down | fail-open + admin note (owner decision 2026-07-05; was fail-closed PENDING) | OK — approvals carry `chain_unavailable` warning in ops output |
 | Network high score | PENDING not BLOCK | Document; strict preset may auto-block |
 | Ops admin API error | fail-closed (deny) | OK |
 | Empty `ADMIN_API_KEY` | 503 | OK — needs test |

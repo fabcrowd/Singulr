@@ -274,6 +274,13 @@ Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel a
 - Guards: `tests/test_watcher.py::{test_network_match_carries_profile_channel,test_legacy_profile_without_channel_yields_none_channel,test_stylometry_match_carries_member_channel,test_run_watcher_job_forwards_channel_to_log}`, `tests/test_api_verify.py::{test_submit_stamps_profile_with_token_channel,test_reverify_updates_legacy_profile_channel}`.
 - This closes the "residual watch item" documented under the 2026-07-04 hardening entry.
 
+## Owner decision (2026-07-05) — chain reads fail OPEN with admin note
+
+- Context: owner explicitly requested that a chain outage during join verification must not hold users (was: PENDING, fail-closed), but admins must see that the network check was skipped.
+- Implemented: `check_known_bad` appends a `chain_unavailable` risk factor on `ChainUnavailableError` and continues local checks instead of returning PENDING; a lone outage factor still yields APPROVE. The approve executor appends "⚠️ On-chain registry was unreachable — the network ban check was skipped for this approval." to the APPROVED ops/log message; on FLAG/PENDING cards the factor renders via `_RISK_FACTOR_LABELS`. Local risk factors are never masked by an outage.
+- Tradeoff (accepted by owner): an actor banned only in *other* channels can slip in during a chain outage; the hourly watcher network sweep re-checks members once the chain recovers, and the admin note enables manual follow-up.
+- Guards: `tests/test_matching.py::{test_chain_unavailable_on_is_banned_approves_with_warning,test_chain_unavailable_on_reputation_approves_with_warning,test_chain_unavailable_does_not_mask_other_risk}`, `tests/test_api_verify.py::test_submit_approves_when_chain_unavailable_with_admin_note`, `tests/test_bot_ops_workflow.py::test_approve_with_chain_outage_warns_admins`.
+
 ## Production readiness review (2026-07-05)
 
 Supersedes the 2026-06-25 review (which pre-dated multi-tenant onboarding and live chain writes).

@@ -121,6 +121,32 @@ async def test_pending_verification_does_not_ban_until_deny(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Approval during a chain outage tells admins the network check was skipped."""
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")
+    get_settings.cache_clear()
+    app = _mock_app()
+    grant_access = AsyncMock()
+    notify = AsyncMock()
+
+    monkeypatch.setattr("singulr.bot.handlers.grant_access", grant_access)
+    monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
+
+    await apply_verification_decision(
+        app,
+        decision="approve",
+        telegram_user_id=603,
+        channel_id=42,
+        risk_factors=["chain_unavailable"],
+    )
+
+    grant_access.assert_awaited_once_with(app, 42, 603)
+    texts = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
+    assert any("on-chain registry" in text.lower() for text in texts)
+    assert all("on-chain registry" in text.lower() for text in texts if "APPROVED" in text)
+
+
+@pytest.mark.asyncio
 async def test_auto_deny_block_posts_audit_without_permit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Auto-deny block bans user and posts audit-only ops message."""
     monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")

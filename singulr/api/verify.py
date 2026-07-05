@@ -419,6 +419,7 @@ async def submit(
         telegram_user_id=token_row.telegram_user_id,
         channel_id=token_row.channel_id,
         policy=policy,
+        result=result,
     )
     await _notify_bot(payload)
     return {"decision": "approve"}

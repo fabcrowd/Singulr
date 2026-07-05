@@ -129,6 +129,7 @@ _RISK_FACTOR_LABELS: dict[str, str] = {
     "headless_ua": "Headless browser detected",
     "outer_dims_zero": "Browser window dimensions are zero",
     "network_reputation": "Flagged by shared network ban registry",
+    "chain_unavailable": "On-chain registry unreachable — network check skipped",
     "ip_overlap": "IP address linked to a previously banned user",
     "watcher_match": "Writing style matches a banned user (Watcher)",
     "social_pending": "Social profile flagged for review",

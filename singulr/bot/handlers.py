@@ -551,18 +551,24 @@ async def apply_verification_decision(
         await notify_user_result(
             app, telegram_user_id, approved=True, channel_id=channel_id
         )
+        body = f"User {telegram_user_id} verified successfully."
+        if risk_factors and "chain_unavailable" in risk_factors:
+            body += (
+                "\n⚠️ On-chain registry was unreachable — the network ban check "
+                "was skipped for this approval."
+            )
         await log_to_ops_channel(
             app,
             "APPROVED",
             channel_id=channel_id,
             admin_ops_chat_id=admin_ops_chat_id,
-            body=f"User {telegram_user_id} verified successfully.",
+            body=body,
             user_id=telegram_user_id,
         )
         await log_to_channel(
             app,
             "APPROVED",
-            f"User {telegram_user_id} verified successfully.",
+            body,
             channel_id=channel_id,
         )
     elif decision == "flag":
