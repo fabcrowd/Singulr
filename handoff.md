@@ -1,8 +1,8 @@
 # Singulr — Handoff
 
-**Date:** 2026-07-05
-**Author:** Cursor agent session (resumed from a Claude Code session that hit its usage limit)
-**Branch:** `master`, 6 commits ahead of `origin/master` (unpushed)
+**Date:** 2026-07-05 (updated end of day — see §9 for latest state)
+**Author:** Cursor agent session (resumed from a Claude Code session that hit its usage limit); §8–9 by the 2026-07-05 Claude Code session
+**Branch:** `master`, **fully pushed to origin** (`ee4b8a7`), working tree clean
 **Verify gate:** `powershell -File scripts\verify.ps1` → **316 pytest passed, ruff clean, 5 Hardhat contract tests passed**
 **Live process:** a bot server from an earlier session is still running locally; `GET /health` → `{"status":"ok","db_ok":true,"bot_configured":true,"chain_enabled":false}`
 
@@ -145,4 +145,55 @@ Work done this session (commits `07c50d5`, `95457dd`, `94151a6`; gate green — 
    - `/security` in DM → walk the wizard; join with a test account → verify → confirm the alert lands in *that channel's* ops chat.
 2. **Chain deployment** (§6.2) — follow the new "On-chain ban registry" section in `docs/DEPLOY.md` steps 25–30: faucet-fund a dedicated registrar wallet, `npx hardhat run scripts/deploy.js --network adiri`, set `CONTRACT_ADDRESS` + `WALLET_PRIVATE_KEY` in `.env`, restart, check `chain_enabled: true`.
 3. **Set `ADMIN_TELEGRAM_ID` in `.env`** — until then the `/reverify` bot command stays disabled (API path works via `ADMIN_API_KEY`).
-4. **Push decision** — master is now **9 commits ahead of `origin/master`** on this machine only. Say the word and they go up; until then there is no off-machine backup of this work.
+4. **Push decision** — master is now **9 commits ahead of `origin/master`** on this machine only. Say the word and they go up; until then there is no off-machine backup of this work. *(Resolved later in the session — see §9; everything is pushed.)*
+
+---
+
+## 9. Session 2026-07-05 (Claude Code, part 2) — Trust Model v2 shipped
+
+**State at end of session:** all work **pushed to `origin/master` (`ee4b8a7`)**, working tree clean, gate green (**366 pytest + ruff + 6 Hardhat tests**). Local bot server running the latest code on port 8000 (`db_ok: true, bot_configured: true, chain_enabled: false`). Agent runtime switched to `claude-code`.
+
+### 9a. Product decisions locked with the owner
+
+- **Distribution model:** one central deployment (operator = owner), any channel admin installs by adding the bot — same UX as commercial Telegram AI bots. Hosting decision: **Oracle Cloud Always Free ARM VM + DuckDNS subdomain + Caddy for HTTPS** (bot polls, so compute must be always-on; sleep-on-idle free tiers don't work).
+- **Master identity profiles** are deployment-wide (all channels share one profile store) — this is the product's engine, non-negotiable, disclosed in TOS.
+- **Bans are per-channel judgments; sharing is per-channel, DEFAULT ON**, opt-out via `/security`. Opt-out stops **contribution only** — opted-out channels still consume shared intel.
+- **The chain is the canonical shared ban ledger**; local DB is the operational store. Attempts never go on-chain; only adjudicated bans do.
+- **Chain reads now FAIL OPEN** (owner reversal of the earlier fail-closed design): an outage lets a clean user through, but the APPROVED ops message carries an explicit "on-chain registry unreachable" warning. The hourly watcher sweep re-checks members once the chain recovers.
+- **FingerprintJS:** open-source version needs no signup and is already wired; Fingerprint Pro is an optional accuracy upgrade (set `FINGERPRINT_PUBLIC_KEY`; leave the secret key empty — the server-side path isn't built).
+
+### 9b. What shipped (one commit per phase)
+
+| Commit | Phase |
+|---|---|
+| `07c50d5` | Profile→channel scoping (closed §6.3 — WATCHER_MATCH alerts route to the right tenant) |
+| `95457dd` | DEPLOY.md rewritten (multi-tenant onboarding primary; chain-deploy section added) |
+| `94151a6` | IT_GAP_AUDIT reconciled; verify-page Referer token leak fixed (page-wide no-referrer) |
+| `1648d04` | Production readiness review 2026-07-05 → REPO_LEAD_BLOCKED on owner inputs |
+| `1feb31f` | Chain reads fail open + admin warning (owner decision) |
+| `7b7c06d` | v2 P1: channel-scoped bans (`Ban.channel_id`+`shared`), sharing defaults ON everywhere |
+| `139436c` | v2 P2: `ban_evasion` category — contract enum (pre-deployment, ordinals shifted OTHER 8→9), taxonomy, auto-ban mapping |
+| `bdcdfe8` | v2 P3: origin story — `ChainClient.get_ban_history`, `network_ban:{cat}:{sev}` factors, humanized cards |
+| `b090a49` | v2 P4: attempt intel — `IPSession.fingerprint_hash`+`shared`, `prior_blocks:N` factor, 3 catches across ≥2 channels → auto ban_evasion BLOCK |
+| `6e6670e` | v2 P5: hourly chain reconciliation job (re-pushes shared bans missing `chain_tx`, cap 20/run) |
+| `f914543` | v2 P6: **identity clustering** — `Identity`/`IdentityMergeLog` tables, hard links (shared fingerprint/account), merges audited+reversible, `record_ban` bans the whole identity, "Linked accounts" on View Profile card. Identity IDs never leave the deployment. |
+| `f5aa993` | v2 P7: TOS — `/terms` page + `docs/TERMS.md`, consent checkbox links it, install prompt discloses shared intel |
+
+Detailed rationale per phase: Lead-decision entries in `docs/autopilot/network-trust-registry/network-trust-registry-notes.md`.
+
+### 9c. Owner runbook — everything left is a human action
+
+1. **Telegram (do first, free):** BotFather `/revoke` (fresh token) + `/setprivacy` Disable + description/about/pic; get own numeric ID from @userinfobot (→ `ADMIN_TELEGRAM_ID`); create channel + admin group + log channel; channel invite link must use **"Request admin approval"**.
+2. **Hosting:** Oracle Always Free signup → Ampere A1 Ubuntu VM (open ports 80/443) → DuckDNS subdomain → agent can take over from SSH access onward.
+3. **Server:** Docker + clone repo + `.env` (`BOT_TOKEN`, `PUBLIC_BASE_URL`, `ADMIN_API_KEY`, `ADMIN_TELEGRAM_ID`, `LOG_JSON=true`, `TRUSTED_PROXY_IPS`; leave channel IDs empty) + Caddy reverse proxy → compose up → `/health`.
+4. **Chain (optional at launch, DEPLOY.md §25–30):** two wallets (deployer + throwaway registrar), faucet TEL, `npx hardhat run scripts/deploy.js --network adiri`, `setRegistrar(botWallet, true)`, set `CONTRACT_ADDRESS`/`WALLET_PRIVATE_KEY`.
+5. **Live walkthrough (the last readiness blocker):** add bot to all three chats answering role prompts → `/security` wizard → verify with a second account → ban it → confirm same-device retry is blocked.
+6. **Before inviting strangers:** legal review of `static/terms.html` (it's a template); nightly `pg_dump` backup off-VM.
+
+### 9d. Known deferred / backlog
+
+- Soft-link identity merges (keystroke/stylometry-suggested, admin-confirmed) — architecture ready, not built.
+- Overturn reconciliation (chain overturns that failed to broadcast are not retried).
+- P1-9 shared rate limiter (needed only for multi-worker deploys); P1-11 token-count race (over-issue only).
+- Fingerprint Pro server-side validation (`FINGERPRINT_SECRET_KEY` unused).
+- Contract ordinals freeze at first deployment — any further enum changes must happen **before** `scripts/deploy.js` is run for real, or be strictly appended after.
