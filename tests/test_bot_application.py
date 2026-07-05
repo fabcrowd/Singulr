@@ -30,8 +30,8 @@ def test_settings_blank_string_fields_stay_blank(monkeypatch: pytest.MonkeyPatch
     assert Settings().bot_token == ""
 
 
-def test_bot_application_schedules_watcher_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The watcher must be scheduled — requires python-telegram-bot[job-queue]."""
+def test_bot_application_schedules_periodic_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Watcher + chain reconciliation must both be scheduled — requires job-queue extra."""
     from singulr.bot.handlers import build_bot_application
 
     monkeypatch.setenv("BOT_TOKEN", "123456:TEST-token")
@@ -41,6 +41,7 @@ def test_bot_application_schedules_watcher_job(monkeypatch: pytest.MonkeyPatch) 
         assert app.job_queue is not None, (
             "JobQueue missing — install python-telegram-bot[job-queue]"
         )
-        assert len(app.job_queue.jobs()) == 1
+        job_names = {job.name for job in app.job_queue.jobs()}
+        assert job_names == {"run_watcher_job", "run_chain_reconcile_job"}
     finally:
         get_settings.cache_clear()

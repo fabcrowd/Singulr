@@ -1,0 +1,71 @@
+"""Reconcile local bans with the on-chain registry.
+
+Chain writes are best-effort at ban time (an outage never blocks a local
+ban), so the canonical ledger can lag. This sweep re-pushes shared active
+bans that never received a transaction hash, keeping the chain eventually
+complete.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.models import Ban
+from singulr.services.blockchain import ChainClient
+
+logger = logging.getLogger(__name__)
+
+_chain = ChainClient()
+
+# Bound gas spend and job latency per sweep; stragglers catch the next run.
+RECONCILE_BATCH_LIMIT = 20
+
+
+async def reconcile_chain_writes(
+    session: AsyncSession,
+    chain: ChainClient | None = None,
+    *,
+    limit: int = RECONCILE_BATCH_LIMIT,
+) -> int:
+    """Push shared active bans missing a chain_tx; returns how many landed."""
+    client = chain if chain is not None else _chain
+    if not client.writes_available:
+        return 0
+
+    pending = (
+        await session.scalars(
+            select(Ban)
+            .where(
+                Ban.status == "active",
+                Ban.shared.is_(True),
+                Ban.chain_tx.is_(None),
+            )
+            .order_by(Ban.id)
+            .limit(limit)
+        )
+    ).all()
+
+    pushed = 0
+    for ban in pending:
+        result = await client.record_ban(
+            ban.fingerprint_hash,
+            ban.stylometry_hash,
+            ban.channel_id or 0,
+            category=BanCategory(ban.category),
+            severity=BanSeverity(ban.severity),
+        )
+        if result is None:
+            # Chain down or write rejected — stop the batch, retry next run.
+            logger.warning("Chain reconciliation halted after %d pushes", pushed)
+            break
+        ban.chain_tx, ban.chain_ban_index = result
+        pushed += 1
+
+    if pushed:
+        await session.commit()
+        logger.info("Chain reconciliation pushed %d ban(s)", pushed)
+    return pushed

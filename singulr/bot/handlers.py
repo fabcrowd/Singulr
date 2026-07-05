@@ -51,6 +51,7 @@ from singulr.services.reverification import require_reverification
 from singulr.services.social_profile import SocialProfileContext, analyze_social_profile
 from singulr.services.tokens import TokenRateLimitError, create_token
 from sqlalchemy import select
+from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.watcher import find_watcher_matches
 
 logger = logging.getLogger(__name__)
@@ -492,6 +493,13 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
 
+async def run_chain_reconcile_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Periodic sweep pushing shared bans that never landed on-chain."""
+    _ = context
+    async with SessionLocal() as session:
+        await reconcile_chain_writes(session)
+
+
 def build_bot_application() -> Application:
     """Create configured python-telegram-bot Application."""
     settings = get_settings()
@@ -522,6 +530,11 @@ def build_bot_application() -> Application:
             run_watcher_job,
             interval=settings.watcher_interval_minutes * 60,
             first=60,
+        )
+        app.job_queue.run_repeating(
+            run_chain_reconcile_job,
+            interval=settings.watcher_interval_minutes * 60,
+            first=120,
         )
     else:
         logger.error(
