@@ -492,6 +492,35 @@ async def test_submit_approves_clean_user(
 
 @pytest.mark.asyncio
 @patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+async def test_verification_sessions_stamped_with_fingerprint(
+    _mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Precheck and submit both log the attempt with the device fingerprint."""
+    from singulr.models import IPSession
+
+    token = await create_token(db_session, telegram_user_id=336, channel_id=42)
+    proof = await challenge_proof_for(api_client, token)
+
+    response = await api_client.post(
+        "/api/verify/submit",
+        json=_submit_body(token, challenge_proof=proof),
+    )
+
+    assert response.status_code == 200
+    sessions = (
+        await db_session.scalars(
+            select(IPSession).where(IPSession.telegram_user_id == 336)
+        )
+    ).all()
+    assert len(sessions) >= 2  # opened (precheck) + decision (submit)
+    assert all(s.fingerprint_hash for s in sessions)
+    assert all(s.shared is True for s in sessions)
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
 async def test_submit_stamps_profile_with_token_channel(
     _mock_notify: AsyncMock,
     api_client: httpx.AsyncClient,

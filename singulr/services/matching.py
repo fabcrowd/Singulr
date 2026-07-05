@@ -40,6 +40,37 @@ ENV_ANOMALY_RISK = 20
 CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
 
 
+async def _prior_rejections(
+    session: AsyncSession,
+    *,
+    fingerprint_hash: str,
+    channel_id: int,
+) -> tuple[int, int]:
+    """Recent caught attempts (block/pending) for this device in OTHER channels.
+
+    Returns (attempt count, distinct channel count). Only shared attempts
+    count — an opted-out channel's rejections stay private to it.
+    """
+    settings = get_settings()
+    cutoff = datetime.now(UTC) - timedelta(days=settings.attempt_intel_window_days)
+    channels = (
+        (
+            await session.execute(
+                select(IPSession.channel_id).where(
+                    IPSession.fingerprint_hash == fingerprint_hash,
+                    IPSession.action.in_(["block", "pending"]),
+                    IPSession.channel_id != channel_id,
+                    IPSession.shared.is_(True),
+                    IPSession.timestamp >= cutoff,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return len(channels), len(set(channels))
+
+
 async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> list[str]:
     """Origin-story factors from on-chain ban history (best-effort, capped)."""
     try:
@@ -280,6 +311,25 @@ async def check_known_bad(
                 return MatchResult(
                     Decision.PENDING,
                     "Network reputation review",
+                    factors,
+                )
+
+    if channel_id is not None:
+        attempt_count, attempt_channels = await _prior_rejections(
+            session,
+            fingerprint_hash=fingerprint_hash,
+            channel_id=channel_id,
+        )
+        if attempt_count:
+            factors.append(f"prior_blocks:{attempt_count}")
+            settings = get_settings()
+            if (
+                attempt_count >= settings.attempt_escalation_threshold
+                and attempt_channels >= 2
+            ):
+                return MatchResult(
+                    Decision.BLOCK,
+                    "Repeated ban-evasion attempts across protected channels",
                     factors,
                 )
 

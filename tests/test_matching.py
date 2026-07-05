@@ -602,6 +602,97 @@ async def test_unshared_ip_ban_scoped_to_channel(db_session: AsyncSession) -> No
     assert "ip_hash_match" not in result.risk_factors
 
 
+def _attempt(
+    *,
+    fingerprint_hash: str,
+    channel_id: int,
+    action: str = "block",
+    shared: bool = True,
+    days_ago: int = 0,
+) -> IPSession:
+    from datetime import timedelta
+
+    return IPSession(
+        ip_hash="0x" + "10" * 32,
+        telegram_user_id=999999,
+        channel_id=channel_id,
+        action=action,
+        fingerprint_hash=fingerprint_hash,
+        shared=shared,
+        timestamp=datetime.now(UTC) - timedelta(days=days_ago),
+    )
+
+
+@pytest.mark.asyncio
+async def test_prior_block_in_other_channel_flags_join(db_session: AsyncSession) -> None:
+    """Getting caught in channel A raises risk when joining channel B."""
+    fingerprint = "0x" + "a1" * 32
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1))
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=90001,
+        fingerprint_hash=fingerprint,
+        ip_hash=None,
+        channel_id=2,
+        policy=replace(_DEFAULT_POLICY, channel_id=2),
+    )
+
+    assert result.decision == Decision.FLAG
+    assert "prior_blocks:1" in result.risk_factors
+
+
+@pytest.mark.asyncio
+async def test_repeated_cross_channel_attempts_escalate_to_block(
+    db_session: AsyncSession,
+) -> None:
+    """Three catches across two channels auto-deny as ban evasion."""
+    fingerprint = "0x" + "a2" * 32
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1))
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1, action="pending"))
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=3))
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=90002,
+        fingerprint_hash=fingerprint,
+        ip_hash=None,
+        channel_id=2,
+        policy=replace(_DEFAULT_POLICY, channel_id=2),
+    )
+
+    assert result.decision == Decision.BLOCK
+    assert "evasion" in result.reason.lower()
+    assert "prior_blocks:3" in result.risk_factors
+
+
+@pytest.mark.asyncio
+async def test_unshared_and_stale_attempts_do_not_count(db_session: AsyncSession) -> None:
+    """Opted-out channels' attempts and expired attempts stay out of the intel."""
+    fingerprint = "0x" + "a3" * 32
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1, shared=False))
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=3, days_ago=45))
+    db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=2))  # own channel
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=90003,
+        fingerprint_hash=fingerprint,
+        ip_hash=None,
+        channel_id=2,
+        policy=replace(_DEFAULT_POLICY, channel_id=2),
+    )
+
+    assert result.decision == Decision.APPROVE
+    assert not any(f.startswith("prior_blocks:") for f in result.risk_factors)
+
+
 @pytest.mark.asyncio
 async def test_chain_blacklist_pending_includes_origin_story(db_session: AsyncSession) -> None:
     """Network-flagged joins carry the origin ban's category/severity for admins."""

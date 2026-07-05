@@ -135,6 +135,10 @@ class IPSession(Base):
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     channel_id: Mapped[int] = mapped_column(BigInteger)
     action: Mapped[str] = mapped_column(String(32))
+    # Device fingerprint of the attempt; NULL on rows predating attempt intel.
+    fingerprint_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
+    # Whether this attempt feeds cross-channel intel (channel sharing snapshot).
+    shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

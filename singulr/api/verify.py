@@ -222,17 +222,18 @@ async def precheck(
     fingerprint_hash = hash_fingerprint(body.visitor_id, body.request_id)
     ip_hash = hash_ip(_client_ip(request))
 
+    policy = await get_effective_channel_policy(session, token_row.channel_id)
     session.add(
         IPSession(
             ip_hash=ip_hash,
             telegram_user_id=token_row.telegram_user_id,
             channel_id=token_row.channel_id,
             action="opened",
+            fingerprint_hash=fingerprint_hash,
+            shared=policy.share_bans_to_network,
         )
     )
     await session.commit()
-
-    policy = await get_effective_channel_policy(session, token_row.channel_id)
     result = await check_known_bad(
         session,
         _chain,
@@ -335,6 +336,8 @@ async def submit(
             telegram_user_id=token_row.telegram_user_id,
             channel_id=token_row.channel_id,
             action=result.decision.value,
+            fingerprint_hash=fingerprint_hash,
+            shared=policy.share_bans_to_network,
         )
     )
     await session.commit()

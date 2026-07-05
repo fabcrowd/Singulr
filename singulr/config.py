@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     local_similarity_flag_threshold: float = 0.85
     default_security_preset: str = "balanced"
     default_network_registry_mode: str = "read_write"
+    # Cross-channel attempt intelligence: how far back caught attempts count,
+    # and how many (across >=2 channels) auto-escalate to a ban_evasion ban.
+    attempt_intel_window_days: int = 30
+    attempt_escalation_threshold: int = 3
     ban_decay_months: int = 6
     social_profile_provider: str = "none"
     mock_social_hard_user_ids: str = ""

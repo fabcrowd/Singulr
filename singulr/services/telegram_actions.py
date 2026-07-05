@@ -151,6 +151,9 @@ def _humanize_risk_factor(factor: str) -> str | None:
         if len(parts) == 3:
             category = parts[1].replace("_", " ")
             return f"Banned on another channel: {category} ({parts[2]})"
+    if factor.startswith("prior_blocks:"):
+        raw = factor.split(":", 1)[1]
+        return f"Recently denied entry to other protected channels ({raw}×)"
     for prefix, label in (
         ("keystroke_similarity:", "Typing rhythm similarity to banned user"),
         ("stylometry_similarity:", "Writing style similarity to banned user"),

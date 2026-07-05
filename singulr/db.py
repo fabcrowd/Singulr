@@ -68,6 +68,8 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS verify_challenge_secret VARCHAR(128)",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS bound_visitor_id VARCHAR(128)",
             "ALTER TABLE chat_roles ADD COLUMN IF NOT EXISTS attached_channel_id BIGINT",
+            "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS fingerprint_hash VARCHAR(66)",
+            "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
         ]
         for statement in statements:
             await conn.execute(text(statement))
@@ -147,6 +149,12 @@ async def _apply_schema_patches(conn) -> None:
                 "ALTER TABLE channel_security_settings ADD COLUMN ai_pending_score_threshold INTEGER"
             )
         )
+
+    ip_session_cols = await _sqlite_columns("ip_sessions")
+    if ip_session_cols and "fingerprint_hash" not in ip_session_cols:
+        await conn.execute(text("ALTER TABLE ip_sessions ADD COLUMN fingerprint_hash VARCHAR(66)"))
+    if ip_session_cols and "shared" not in ip_session_cols:
+        await conn.execute(text("ALTER TABLE ip_sessions ADD COLUMN shared BOOLEAN DEFAULT 1"))
 
     chat_role_cols = await _sqlite_columns("chat_roles")
     if chat_role_cols and "attached_channel_id" not in chat_role_cols:
