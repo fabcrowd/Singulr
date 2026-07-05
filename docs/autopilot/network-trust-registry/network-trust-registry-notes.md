@@ -274,6 +274,22 @@ Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel a
 - Guards: `tests/test_watcher.py::{test_network_match_carries_profile_channel,test_legacy_profile_without_channel_yields_none_channel,test_stylometry_match_carries_member_channel,test_run_watcher_job_forwards_channel_to_log}`, `tests/test_api_verify.py::{test_submit_stamps_profile_with_token_channel,test_reverify_updates_legacy_profile_channel}`.
 - This closes the "residual watch item" documented under the 2026-07-04 hardening entry.
 
+## Production readiness review (2026-07-05)
+
+Supersedes the 2026-06-25 review (which pre-dated multi-tenant onboarding and live chain writes).
+
+- Checklist:
+  1. **Green suite — PASS.** `verify.ps1`: 324 pytest + ruff clean + 5 Hardhat contract tests.
+  2. **Active PRD shipped — PASS.** `network-trust-registry` 14/14 requirements done.
+  3. **Improvement backlog — PASS.** `overnight-improve` 7/7 done; IT_GAP_AUDIT reconciled 2026-07-05 (only P1-9 shared limiter and P1-11 token-count race remain open, both scoped and non-critical).
+  4. **PRD core flows — PASS (code), PENDING (live).** Join → verify → approve/pending/auto-deny, ban with category, wizard persistence all test-guarded (`test_api_verify`, `test_bot_ops_workflow`, `test_ban_callback`, `test_security_wizard`). Live Telegram walkthrough on the freshly restarted server is an owner action (handoff.md §8).
+  5. **Ops path — PASS.** Pending → Permit/Deny, auto-deny audit-only, denial DMs guarded by `test_bot_ops_workflow`.
+  6. **Security pass — PASS.** 2026-07-04 circumvention sweep (F1–F4 fixed) + 2026-07-05: Profile→channel closes the last multi-tenant routing gap; verify-page Referer token leak closed (P2-10). No open critical findings.
+  7. **Correctness pass — PASS.** Deep-bug-hunt-style pass 2026-07-04 on the branch; this session's changes TDD'd with order-independence verified across the full suite.
+  8. **Deploy path — PASS.** `DEPLOY.md` rewritten 2026-07-05 to match shipped reality (multi-tenant onboarding primary, chain deploy section added).
+- Residual risks (non-blocking): P1-9 in-process rate limiter is per-worker (fine at single-replica); P1-11 token-issuance count race (over-issue only, not an auth bypass); verify-submit awaits the fingerprint chain write inline (latency at scale).
+- **Verdict: `REPO_LEAD_BLOCKED`** — code/doc bar is met, but launch needs owner-only inputs: (a) live multi-tenant walkthrough confirmation, (b) chain deployment secrets (`CONTRACT_ADDRESS`, `WALLET_PRIVATE_KEY`, funded registrar wallet), (c) `ADMIN_TELEGRAM_ID`, (d) push decision for the 9 local commits. Full checklist in handoff.md §8.
+
 ## Production readiness review (2026-06-25)
 
 - Checklist 1–8: **pass** — `verify.ps1` 144 pytest + ruff + compile; Hardhat 5 tests; `network-trust-registry` 14/14; `overnight-improve` 7/7; core flows covered by `test_api_verify`, `test_bot_ops_workflow`, `test_security_wizard`, `test_reinstatement`; security-review critical finding (permissionless BanRegistry) fixed with `onlyRegistrar`; deep-bug-hunt items fixed (re-ban, inactive unban, schema patches); `DEPLOY.md` unchanged and still accurate.
