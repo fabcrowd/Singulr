@@ -21,6 +21,19 @@ async def test_verify_page_returns_html() -> None:
 
 
 @pytest.mark.asyncio
+async def test_verify_page_never_sends_referrer() -> None:
+    """The verify URL carries the one-time token — no request may leak it via Referer."""
+    from singulr.main import app
+
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/verify")
+
+    assert '<meta name="referrer" content="no-referrer"' in response.text
+    assert 'referrerpolicy="no-referrer"' in response.text
+
+
+@pytest.mark.asyncio
 async def test_verify_static_css() -> None:
     """Static verify.css is served."""
     from singulr.main import app

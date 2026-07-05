@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- The page URL carries the one-time verify token; never expose it via Referer. -->
+  <meta name="referrer" content="no-referrer" />
   <title>Verification</title>
   <link rel="stylesheet" href="/static/verify.css" />
-  <script src="https://openfpcdn.io/fingerprintjs/v4/iife.min.js" defer></script>
+  <script src="https://openfpcdn.io/fingerprintjs/v4/iife.min.js" defer referrerpolicy="no-referrer"></script>
 </head>
 <body>
   <main class="card" id="app">
