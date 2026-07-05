@@ -12,7 +12,7 @@ Production deployment for the FastAPI + Telegram bot stack using Docker Compose.
 
 ## Environment
 
-6. Set core variables in `.env`: `BOT_TOKEN`, `CHANNEL_ID`, `PUBLIC_BASE_URL`, and `DATABASE_URL` (Compose prod sets this automatically for the app service). Optional: `ADMIN_API_KEY`, `LOG_JSON=true`, `VERIFY_RATE_LIMIT_PER_MINUTE=30`, chain fields for Adiri testnet.
+6. Set core variables in `.env`: `BOT_TOKEN`, `PUBLIC_BASE_URL`, and `DATABASE_URL` (Compose prod sets this automatically for the app service). `CHANNEL_ID` is optional — channels self-register via the multi-tenant onboarding flow (see Telegram setup); set it only to seed a single-tenant deployment. Optional: `ADMIN_API_KEY`, `LOG_JSON=true`, `VERIFY_RATE_LIMIT_PER_MINUTE=30`, chain fields (see On-chain ban registry).
 
 ### AI attack hardening (verify session)
 
@@ -44,26 +44,39 @@ Production deployment for the FastAPI + Telegram bot stack using Docker Compose.
 18. When `ADMIN_API_KEY` is set, list bans: `curl -s -H "X-Admin-Key: $ADMIN_API_KEY" http://localhost:8000/api/admin/bans`
 19. Requests without the header return HTTP 401; omitting `ADMIN_API_KEY` in `.env` disables the route (HTTP 503).
 
-## Telegram setup
+## Telegram setup (multi-tenant onboarding — primary path)
 
-20. Add the bot to your channel as admin with permission to restrict members and read messages (for The Watcher).
-21. Set `CHANNEL_ID` to the numeric channel id and `PUBLIC_BASE_URL` to the HTTPS URL users open for `/verify?token=...`.
-22. Send `/start` in a private chat with the bot to confirm polling; join the channel with a test account to exercise verification.
+20. Add the bot to your protected channel as admin with permission to restrict members and read messages (for The Watcher). The bot DMs whoever added it with a role prompt — pick **Protected channel**. The channel is now a tenant owned by that user; no env vars required.
+21. Add the bot to your admin group and pick **Admin alerts group**; add it to your log channel and pick **Log channel**. Each attaches to a specific protected channel (a channel picker appears if you own several). The bot confirms with a per-channel setup status.
+22. Send `/setup` in a private chat with the bot at any time to re-prompt pending chats or review per-channel setup status; run `/security` to walk the policy wizard for a channel.
+23. Join the channel with a test account to exercise the verify flow end-to-end.
+24. **Single-tenant env fallback:** `CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`, and `LOG_CHANNEL_ID` in `.env` seed the first tenant's chats when set. Registered secondary tenants never inherit these globals — they must attach their own ops/log chats via onboarding.
+
+## On-chain ban registry (optional)
+
+Shares ban intelligence across independent deployments via `BanRegistry.sol` on the Telcoin Adiri testnet (chain id 2017, `https://rpc.telcoin.network` — the config defaults). Only fingerprint hashes go on-chain, no PII. Skip this section to run local-only; reads/writes stay disabled until both `CONTRACT_ADDRESS` and `WALLET_PRIVATE_KEY` are set.
+
+25. **Wallet hygiene:** create a dedicated registrar wallet for the bot, funded only with faucet TEL. Its key lives in plaintext `.env` on the host — never reuse a wallet that holds value, and never use the contract owner/deployer key as the bot's operating key in production.
+26. Fund the deploying wallet with testnet TEL from the Telcoin Adiri faucet.
+27. Deploy: set `WALLET_PRIVATE_KEY` (deployer) in `.env`, then `npx hardhat run scripts/deploy.js --network adiri`. The deployer becomes contract owner and a registrar automatically.
+28. Set `CONTRACT_ADDRESS` to the deployed address in `.env`. If the bot operates with a different wallet than the deployer, call `setRegistrar(<botWallet>, true)` as the owner — all writes are `onlyRegistrar` — and put the bot wallet's key in `WALLET_PRIVATE_KEY`.
+29. Restart the app, then confirm `curl -s http://localhost:8000/health` shows `"chain_enabled": true`.
+30. Behavior once enabled: bans/fingerprints are written best-effort (a chain outage never blocks a local ban); registry reads fail closed (verification pauses for review on outage). Channels opt into network checks via the `/security` wizard's network questions.
 
 ## Social profiling (optional)
 
-23. Copy `data/social_blocklist.example.json` to a persistent path on the host; set `SOCIAL_BLOCKLIST_PATH` in `.env` (mounted into the app container if using Compose).
-24. Optionally set `SOCIAL_API_URL` and `SOCIAL_API_KEY` for an external scoring HTTP API. Channels must opt in via the bot **`/security`** wizard (v3) — toggle **External API** on question 7.
-25. Channel admins run `/security` in a private chat to set instant-ban categories (question 6) and social profiling toggles. Wizard version 3 persists `instant_ban_categories`, `social_profiling_enabled`, and `social_external_api_enabled`.
+31. Copy `data/social_blocklist.example.json` to a persistent path on the host; set `SOCIAL_BLOCKLIST_PATH` in `.env` (mounted into the app container if using Compose).
+32. Optionally set `SOCIAL_API_URL` and `SOCIAL_API_KEY` for an external scoring HTTP API. Channels must opt in via the bot **`/security`** wizard (v3) — toggle **External API** on question 7.
+33. Channel admins run `/security` in a private chat to set instant-ban categories (question 6) and social profiling toggles. Wizard version 3 persists `instant_ban_categories`, `social_profiling_enabled`, and `social_external_api_enabled`.
 
 ## Operations
 
-26. Tail logs: `docker compose logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
-27. Rate limits: verify endpoints allow `VERIFY_RATE_LIMIT_PER_MINUTE` requests per client IP per minute; excess returns HTTP 429.
-28. Database backups: snapshot the `singulr_pg` Docker volume or use `pg_dump` against the `db` service.
-29. Upgrades: pull latest code, rebuild (`docker compose ... build`), and `up -d` with the same compose files.
+34. Tail logs: `docker compose logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
+35. Rate limits: verify endpoints allow `VERIFY_RATE_LIMIT_PER_MINUTE` requests per client IP per minute; excess returns HTTP 429.
+36. Database backups: snapshot the `singulr_pg` Docker volume or use `pg_dump` against the `db` service.
+37. Upgrades: pull latest code, rebuild (`docker compose ... build`), and `up -d` with the same compose files.
 
 ## Rollback
 
-30. Stop the stack: `docker compose -f docker-compose.yml -f docker-compose.prod.yml down`
-31. Restore the previous image tag or git revision, restore DB backup if schema changed, then repeat build/start steps before re-enabling Telegram traffic.
+38. Stop the stack: `docker compose -f docker-compose.yml -f docker-compose.prod.yml down`
+39. Restore the previous image tag or git revision, restore DB backup if schema changed, then repeat build/start steps before re-enabling Telegram traffic.
