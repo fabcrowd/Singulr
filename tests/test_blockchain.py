@@ -32,6 +32,67 @@ def _signing_client(settings: Settings) -> tuple[ChainClient, MagicMock, MagicMo
     return client, contract, w3, account
 
 
+@pytest.mark.asyncio
+async def test_get_ban_history_returns_structured_entries() -> None:
+    """get_ban_history maps on-chain BanRecord tuples to labeled dicts."""
+    fingerprint = "0x" + "cd" * 32
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "3" * 64,
+    )
+    mock_contract = MagicMock()
+    mock_contract.functions.banHistoryLength.return_value.call.return_value = 2
+    mock_contract.functions.getBanRecord.return_value.call.side_effect = [
+        (b"\x00" * 32, 2, 3, 0, 99, 1719999999),
+        (b"\x00" * 32, 8, 2, 1, 55, 1720000000),
+    ]
+
+    with patch("singulr.services.blockchain.get_settings", return_value=settings):
+        client = ChainClient()
+        client._contract = mock_contract
+        history = await client.get_ban_history(fingerprint)
+
+    assert history[0] == {
+        "category": "scam_fraud",
+        "severity": "permanent",
+        "status": "active",
+        "channel_id": 99,
+        "banned_at": 1719999999,
+    }
+    assert history[1]["category"] == "ban_evasion"
+    assert history[1]["status"] == "overturned"
+
+
+@pytest.mark.asyncio
+async def test_get_ban_history_empty_when_chain_unconfigured() -> None:
+    """No chain config: history read is a silent no-op."""
+    settings = Settings(contract_address="", wallet_private_key="")
+
+    with patch("singulr.services.blockchain.get_settings", return_value=settings):
+        client = ChainClient()
+        history = await client.get_ban_history("0x" + "ab" * 32)
+
+    assert history == []
+
+
+@pytest.mark.asyncio
+async def test_get_ban_history_swallows_rpc_errors() -> None:
+    """History enrichment never breaks the gate — RPC errors yield []."""
+    settings = Settings(
+        contract_address="0x1234567890123456789012345678901234567890",
+        wallet_private_key="0x" + "4" * 64,
+    )
+    mock_contract = MagicMock()
+    mock_contract.functions.banHistoryLength.return_value.call.side_effect = RuntimeError("rpc")
+
+    with patch("singulr.services.blockchain.get_settings", return_value=settings):
+        client = ChainClient()
+        client._contract = mock_contract
+        history = await client.get_ban_history("0x" + "ab" * 32)
+
+    assert history == []
+
+
 def test_chain_client_disabled_without_contract_address() -> None:
     """Chain is off when contract address is not configured."""
     settings = Settings(contract_address="", wallet_private_key="")

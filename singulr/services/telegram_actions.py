@@ -146,6 +146,11 @@ def _humanize_risk_factor(factor: str) -> str | None:
         return _RISK_FACTOR_LABELS[factor]
     if factor.startswith("join_burst:"):
         return None
+    if factor.startswith("network_ban:"):
+        parts = factor.split(":")
+        if len(parts) == 3:
+            category = parts[1].replace("_", " ")
+            return f"Banned on another channel: {category} ({parts[2]})"
     for prefix, label in (
         ("keystroke_similarity:", "Typing rhythm similarity to banned user"),
         ("stylometry_similarity:", "Writing style similarity to banned user"),

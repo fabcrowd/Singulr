@@ -38,6 +38,32 @@ def test_format_elevated_risk_includes_user_factors_and_score() -> None:
     assert "Risk score: 87%" in body
 
 
+def test_network_ban_factor_renders_origin_story() -> None:
+    """network_ban factors read as human origin lines on admin cards."""
+    body = format_elevated_risk_body(
+        user_id=424243,
+        reason="Cross-channel network history requires review",
+        risk_factors=["network_ban:scam_fraud:high", "network_ban:ban_evasion:permanent"],
+    )
+    assert "Banned on another channel: scam fraud (high)" in body
+    assert "Banned on another channel: ban evasion (permanent)" in body
+
+
+def test_ban_history_line_includes_origin_channel() -> None:
+    """Local ban history lines name the channel the ban came from."""
+    from singulr.models import Ban
+    from singulr.services.ban_history import format_ban_history_list
+
+    ban = Ban(
+        telegram_user_id=1,
+        fingerprint_hash="0x" + "9a" * 32,
+        reason="spamming links",
+        channel_id=-1002000000333,
+    )
+    line = format_ban_history_list([ban])
+    assert "in channel -1002000000333" in line
+
+
 def test_format_ban_evasion_includes_truncated_fingerprint() -> None:
     """Ban-evasion logs include user id, reason, and truncated fingerprint."""
     body = format_ban_evasion_body(

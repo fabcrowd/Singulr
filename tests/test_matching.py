@@ -82,6 +82,7 @@ def _chain_mock(*, banned: bool = False) -> MagicMock:
     chain = MagicMock()
     chain.is_banned = AsyncMock(return_value=banned)
     chain.get_reputation = AsyncMock(return_value={"score": 0, "active_bans": 0})
+    chain.get_ban_history = AsyncMock(return_value=[])
     return chain
 
 
@@ -599,6 +600,45 @@ async def test_unshared_ip_ban_scoped_to_channel(db_session: AsyncSession) -> No
     )
 
     assert "ip_hash_match" not in result.risk_factors
+
+
+@pytest.mark.asyncio
+async def test_chain_blacklist_pending_includes_origin_story(db_session: AsyncSession) -> None:
+    """Network-flagged joins carry the origin ban's category/severity for admins."""
+    chain = _chain_mock(banned=True)
+    chain.get_ban_history = AsyncMock(
+        return_value=[
+            {
+                "category": "scam_fraud",
+                "severity": "high",
+                "status": "active",
+                "channel_id": 99,
+                "banned_at": 1719999999,
+            },
+            {
+                "category": "spam",
+                "severity": "low",
+                "status": "overturned",
+                "channel_id": 12,
+                "banned_at": 1710000000,
+            },
+        ]
+    )
+
+    result = await check_known_bad(
+        db_session,
+        chain,
+        telegram_user_id=88200,
+        fingerprint_hash="0x" + "f4" * 32,
+        ip_hash=None,
+        channel_id=42,
+        policy=_DEFAULT_POLICY,
+    )
+
+    assert result.decision == Decision.PENDING
+    assert "network_ban:scam_fraud:high" in result.risk_factors
+    # Overturned entries are not presented as active bans.
+    assert "network_ban:spam:low" not in result.risk_factors
 
 
 @pytest.mark.asyncio

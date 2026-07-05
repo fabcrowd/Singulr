@@ -19,6 +19,9 @@ from pathlib import Path
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.domain.chain_mapping import (
+    CATEGORY_FROM_CHAIN,
+    SEVERITY_FROM_CHAIN,
+    STATUS_FROM_CHAIN,
     category_to_chain,
     channel_id_to_chain,
     severity_to_chain,
@@ -130,6 +133,39 @@ class ChainClient:
         except Exception as exc:
             raise ChainUnavailableError("chain rpc error") from exc
         return {"score": int(score), "active_bans": int(active_bans)}
+
+    async def get_ban_history(self, fingerprint_hash: str, limit: int = 10) -> list[dict]:
+        """Structured on-chain ban records for admin origin-story display.
+
+        Card enrichment only — any failure returns [] rather than raising, so
+        a chain hiccup can never break the decision gate.
+        """
+        if not self._configured or self._contract is None:
+            return []
+        fp = self._fp_bytes32(fingerprint_hash)
+        try:
+            length = int(
+                await asyncio.to_thread(self._contract.functions.banHistoryLength(fp).call)
+            )
+            entries: list[dict] = []
+            for index in range(max(0, length - limit), length):
+                record = await asyncio.to_thread(
+                    self._contract.functions.getBanRecord(fp, index).call
+                )
+                _, category, severity, status, channel_id, banned_at = record
+                entries.append(
+                    {
+                        "category": CATEGORY_FROM_CHAIN[int(category)].value,
+                        "severity": SEVERITY_FROM_CHAIN[int(severity)].value,
+                        "status": STATUS_FROM_CHAIN.get(int(status), "active"),
+                        "channel_id": int(channel_id),
+                        "banned_at": int(banned_at),
+                    }
+                )
+            return entries
+        except Exception as exc:  # noqa: BLE001 — display enrichment is best-effort
+            logger.warning("Chain ban history read failed: %s", exc)
+            return []
 
     def _send_transaction_sync(self, fn) -> str:
         """Build, sign, and broadcast a contract write; returns 0x-prefixed tx hash."""

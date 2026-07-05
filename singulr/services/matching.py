@@ -40,6 +40,19 @@ ENV_ANOMALY_RISK = 20
 CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
 
 
+async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> list[str]:
+    """Origin-story factors from on-chain ban history (best-effort, capped)."""
+    try:
+        history = await chain.get_ban_history(fingerprint_hash)
+    except Exception:  # noqa: BLE001 — enrichment must never break the gate
+        return []
+    return [
+        f"network_ban:{entry['category']}:{entry['severity']}"
+        for entry in history
+        if entry.get("status") == "active"
+    ][:3]
+
+
 def _ban_visibility(channel_id: int | None) -> list:
     """Filters restricting bans to those visible to the joining channel.
 
@@ -227,6 +240,7 @@ async def check_known_bad(
     try:
         if await chain.is_banned(fingerprint_hash):
             factors.append("chain_blacklist")
+            factors.extend(await _network_origin_factors(chain, fingerprint_hash))
             return MatchResult(
                 Decision.PENDING,
                 "Cross-channel network history requires review",
@@ -261,13 +275,8 @@ async def check_known_bad(
             network_outcome = network_decision_from_score(
                 network_score, policy=effective_policy
             )
-            if network_outcome == "block":
-                return MatchResult(
-                    Decision.PENDING,
-                    "Network reputation review",
-                    factors,
-                )
-            if network_outcome == "pending":
+            if network_outcome in {"block", "pending"}:
+                factors.extend(await _network_origin_factors(chain, fingerprint_hash))
                 return MatchResult(
                     Decision.PENDING,
                     "Network reputation review",

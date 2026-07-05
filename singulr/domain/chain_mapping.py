@@ -25,6 +25,12 @@ SEVERITY_TO_CHAIN: dict[BanSeverity, int] = {
     BanSeverity.PERMANENT: 3,
 }
 
+CATEGORY_FROM_CHAIN: dict[int, BanCategory] = {v: k for k, v in CATEGORY_TO_CHAIN.items()}
+SEVERITY_FROM_CHAIN: dict[int, BanSeverity] = {v: k for k, v in SEVERITY_TO_CHAIN.items()}
+
+# BanRegistry.sol BanStatus enum order.
+STATUS_FROM_CHAIN: dict[int, str] = {0: "active", 1: "overturned", 2: "expired"}
+
 
 _MAX_UINT64 = 2**64 - 1
 
