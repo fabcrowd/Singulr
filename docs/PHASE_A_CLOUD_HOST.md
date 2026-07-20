@@ -11,15 +11,15 @@ When stuck, tell Cursor Agent: *Phase A co-pilot — I’m on step X.Y: …*
 
 ### 0.1 Commit and push the launch code
 
-Your working tree still has launch-ready changes. On your PC (PowerShell):
+Already done if you pushed `85f4346` (`feat: launch-ready…`). Confirm:
 
 ```powershell
 cd "C:\Users\daroo\Desktop\Repos\singulrbot\Singulr"
 git status
+git log -1 --oneline
 ```
 
-If there are modified/untracked files, commit and push (or ask the agent: “commit the launch work”).  
-The VM will `git clone` / `git pull` from GitHub — **uncommitted local files never reach the cloud**.
+Working tree should be clean and match `origin/master`. The VM will clone from GitHub.
 
 ### 0.2 Collect values you’ll paste into `.env` on the VM
 
@@ -39,48 +39,169 @@ When HTTPS works, stop local `uvicorn` on your PC so Telegram only talks to the 
 
 ---
 
-## 1. Oracle Cloud — create Always Free ARM VM
+## 1. Oracle Cloud — sign up + create a free ARM VM
 
-### 1.1 Sign in
+Do **1A** only if you have no Oracle account yet. Skip to **1B** if you already signed in once.
 
-1. Open [https://cloud.oracle.com](https://cloud.oracle.com) and sign in (or create an account).
-2. Note your **home region** (e.g. US East). Stay in that region for Always Free.
+---
 
-### 1.2 Create a Virtual Cloud Network (if you don’t have one)
+### 1A. Create a Free Tier account (first time only)
 
-1. Menu (☰) → **Networking** → **Virtual cloud networks**.
-2. **Start VCN Wizard** → **Create VCN with Internet Connectivity** → Next → Create.
-3. Wait until the VCN, public subnet, and Internet Gateway show as Available.
+Oracle’s site is dense. Ignore upsells. You want **Free Tier** / **Always Free**.
 
-### 1.3 Create the compute instance (Ampere A1)
+#### 1A.1 Open the signup page
 
-1. Menu → **Compute** → **Instances** → **Create instance**.
-2. **Name:** e.g. `singulr-bot`.
-3. **Placement:** home region / any AD.
-4. **Image:** Canonical Ubuntu **22.04** or **24.04** (ARM).
-5. **Shape:** change shape → **Ampere** → **VM.Standard.A1.Flex**.
-   - OCPUs: `1` (or `2` if free capacity allows)
-   - Memory: `6` GB (or `12` if available)
-   - Always Free Ampere quota is shared; if create fails with capacity, retry later or try another AD.
-6. **Networking:** select the public subnet from your VCN; assign a **public IPv4**.
-7. **SSH keys:** upload your public key, or generate and **download the private key** now (you need it to SSH).
-8. Create. Wait until state = **Running**.
-9. Copy the **Public IP address** — you need it for DuckDNS and SSH.
+1. In your browser go to: **https://signup.cloud.oracle.com/**
+   - Or: **https://www.oracle.com/cloud/free/** → big blue button **Start for free** / **Sign up**.
+2. You should see a form: Country, name, email — **not** the confusing main Console yet.
 
-### 1.4 Open ports 80 and 443 (and keep SSH 22)
+#### 1A.2 Fill the account form
 
-1. Click the instance → primary VNIC → **Subnet**.
-2. Open the subnet’s **Security List** (or NSG if you use one).
-3. **Add Ingress Rules** (source `0.0.0.0/0` unless you prefer locked-down SSH):
+1. **Country/Territory:** your country.
+2. **First / Last name**, **Email** → click **Verify my email** (check inbox; click Oracle’s link).
+3. Create a **Cloud Account Name** (this is your tenancy nickname, e.g. `singulrbot`) — letters/numbers, no spaces.
+4. Choose a **password** for the Oracle cloud login.
+5. **Home region:** pick one close to you (e.g. **US East (Ashburn)**).  
+   **Important:** Always Free VMs only work in this home region. You cannot change it later. Write it down.
+6. Accept terms if asked → continue.
 
-| Source | Protocol | Destination port | Purpose |
-|--------|----------|------------------|---------|
-| `0.0.0.0/0` | TCP | 22 | SSH (optionally restrict to your home IP later) |
-| `0.0.0.0/0` | TCP | 80 | HTTP (Caddy ACME + redirect) |
-| `0.0.0.0/0` | TCP | 443 | HTTPS |
+#### 1A.3 Phone + credit card (required for signup)
 
-4. Save. (Oracle security lists are separate from Ubuntu `ufw` — do both if you enable ufw later.)
+Oracle usually asks for:
 
+1. **Mobile phone** → enter number → get SMS code → verify.
+2. **Credit/debit card** for identity check.  
+   - This does **not** mean they will charge you for Always Free if you stay on Free Tier.  
+   - They may place a small temporary authorization (like hotels).  
+   - Do **not** click “Upgrade to Paid” unless you intend to pay.
+3. Finish signup. Wait for email: account is ready / “Get Started”.
+
+#### 1A.4 First login to the Console
+
+1. Go to **https://cloud.oracle.com/** → **Sign In**.
+2. Cloud Account Name = the nickname you chose (e.g. `singulrbot`).
+3. User = your email (or the admin user they emailed you).
+4. Password = the one you set.
+5. You land in the **Oracle Cloud Console** (grey/white dashboard).  
+   Top-right or top bar shows your **region** — must match the home region you picked.
+
+If you see “trial credits $300”: fine. Always Free compute still works after the trial if you stay within free Ampere limits (about **2 OCPUs + 12 GB RAM** total).
+
+---
+
+### 1B. Create a Virtual Cloud Network (one-time network box)
+
+You need a VCN before a VM. Think of it as “virtual Wi‑Fi + internet for your server.”
+
+1. Top-left **☰ hamburger menu** (three lines).
+2. Click **Networking**.
+3. Click **Virtual cloud networks**.
+4. Button **Start VCN Wizard** (or **Create VCN**).
+5. Choose **Create VCN with Internet Connectivity**.
+6. Name can stay default or `singulr-vcn`.
+7. Click **Next** → **Create**.
+8. Wait until status shows **Available** / green. You now have a VCN + **public subnet**.
+
+If the wizard is missing: Menu → Networking → Virtual cloud networks → **Create VCN** → use the option that includes an **Internet Gateway** and a **public subnet**.
+
+---
+
+### 1C. Create the Ubuntu ARM virtual machine
+
+1. ☰ → **Compute** → **Instances**.
+2. Big blue button **Create instance**.
+
+Fill the form **from top to bottom**:
+
+#### Name & region
+3. **Name:** `singulr-bot`.
+4. **Create in compartment:** leave default (usually your root compartment).
+5. Confirm the **region** at the top of the page is your **home region**.
+
+#### Image (operating system)
+6. Under **Image and shape**, find **Image**.
+7. Click **Change image** (or Edit).
+8. Pick **Canonical Ubuntu**.
+9. Version: **22.04** or **24.04** Minimal/standard — either is fine.
+10. Select → **Select image**.
+
+#### Shape (CPU type) — this is the important Always Free part
+11. Click **Change shape**.
+12. **Shape series / processor:** choose **Ampere** (ARM), **not** AMD, **not** Intel.
+13. Shape name must be **`VM.Standard.A1.Flex`**.
+14. Set:
+    - **OCPU:** `2` (or `1` if 2 fails)
+    - **Memory (GB):** `12` (or `6` if using 1 OCPU)
+15. Click **Select shape**.
+
+If it says **Out of capacity** / unavailable: try another **Availability domain** on the same form, or wait and retry later. Free Ampere is often busy.
+
+#### Networking
+16. **Primary network:** select the VCN you created.
+17. **Subnet:** the **public** subnet (name often contains `public`).
+18. **Public IPv4 address:** choose **Assign a public IPv4 address** (ON). Without this you cannot SSH or host the bot from the internet.
+
+#### SSH keys (so you can log in later)
+19. Under **Add SSH keys**:
+    - Easiest on Windows: choose **Generate a key pair for me**.
+    - Click **Download private key** and **Download public key**.  
+      Save the `.key` file somewhere safe (e.g. `Documents\oracle-singulr.key`). **You only get this once.**
+20. If you already have an SSH public key (`.pub` file), choose **Upload public key files** instead.
+
+#### Create
+21. Scroll to the bottom → **Create**.
+22. Wait 1–3 minutes until **State = Running** (green).
+23. On the instance details page, copy **Public IP address** (looks like `129.146.x.x`).  
+    Paste it into Notepad — you need it for DuckDNS and SSH.
+
+---
+
+### 1D. Open firewall ports so HTTPS works (Security List)
+
+Oracle blocks ports until you open them. This is **not** optional.
+
+1. Still on the instance page, scroll to **Instance access** / **Primary VNIC**.
+2. Click the **Subnet** link (blue text).
+3. On the subnet page, find **Security Lists** → click the default security list name.
+4. Click **Add Ingress Rules** (or **Security rules** → Ingress → Add).
+
+Add **three** rules (one at a time or as allowed):
+
+**Rule A — SSH**
+- Source CIDR: `0.0.0.0/0`
+- IP Protocol: **TCP**
+- Destination port: **22**
+- Description: `ssh`
+
+**Rule B — HTTP (Let’s Encrypt / Caddy)**
+- Source CIDR: `0.0.0.0/0`
+- IP Protocol: **TCP**
+- Destination port: **80**
+- Description: `http`
+
+**Rule C — HTTPS**
+- Source CIDR: `0.0.0.0/0`
+- IP Protocol: **TCP**
+- Destination port: **443**
+- Description: `https`
+
+5. Click **Add** / **Save**.
+
+You now have a running free ARM Ubuntu box with a public IP and open web ports. Continue to **§2 DuckDNS**.
+
+---
+
+### 1E. If you’re lost on Oracle’s site
+
+| You want… | Click… |
+|-----------|--------|
+| Main menu | Top-left **☰** |
+| Your VM list | ☰ → **Compute** → **Instances** |
+| Network | ☰ → **Networking** → **Virtual cloud networks** |
+| Region | Top bar region name — must be home region |
+| Sign out / account | Top-right person icon |
+
+Tell the agent: *Phase A co-pilot — I’m stuck on Oracle 1A / 1C / 1D: \<what you see\>*.
 ---
 
 ## 2. DuckDNS — hostname → VM IP
