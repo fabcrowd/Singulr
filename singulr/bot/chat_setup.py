@@ -55,6 +55,43 @@ def role_keyboard(chat_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def admin_install_guide_text(*, bot_username: str | None = None) -> str:
+    """Numbered install walkthrough for channel admins (DM /help and first /start).
+
+    Central Singulr deployment: any Telegram channel admin can install by adding
+    the bot — same UX as commercial Telegram bots.
+    """
+    bot_ref = f"@{bot_username}" if bot_username else "me"
+    return "\n".join(
+        [
+            "🛡 Install Singulr on your channel",
+            "",
+            "You need three chats (I will ask which is which when you add me):",
+            "1. Protected channel — the channel I guard",
+            "2. Admin alerts group — review alerts + Approve / Deny & Ban buttons",
+            "3. Log group or channel — audit trail",
+            "",
+            "Steps:",
+            f"1. Add {bot_ref} as admin of your protected channel "
+            "(restrict members + read messages).",
+            "2. I'll DM you — tap 🛡 Protected channel.",
+            "3. Add me to your admin alerts group → pick 🛎 Admin alerts group.",
+            "4. Add me to your log group/channel → pick 📋 Log chat.",
+            "5. In this DM, send /setup to confirm, then /security for policy "
+            "(balanced is fine).",
+            '6. Channel invite link → enable "Request admin approval".',
+            "7. Test: join with a spare account and complete verification.",
+            "",
+            "Tips:",
+            f"• Already added me to a chat? @mention {bot_ref} there — "
+            "I'll DM setup for that chat.",
+            "• Sharing bans with other communities is ON by default — "
+            "opt out in /security.",
+            "• Members who need a verify link: send /start in this private chat.",
+        ]
+    )
+
+
 def _prompt_text(title: str) -> str:
     return (
         f'👋 I\'ve just been added to "{title}".\n\n'
@@ -480,19 +517,18 @@ def _mention_member_help_text(bot_username: str | None) -> str:
 
 def _admin_setup_commands_help(*, chat_title: str, bot_username: str | None) -> str:
     """Command cheat sheet for admins — sent in DM, not in the public chat."""
-    bot_ref = f"@{bot_username}" if bot_username else "me"
     return "\n".join(
         [
             f'👋 Setup help for "{chat_title}"',
             "",
-            f"Commands (in this private chat with {bot_ref}):",
-            "• /setup — assign this chat's role or check what's still missing",
-            "• /security — configure verification policy",
-            "• /reset — remove all your Singulr installs (confirmation required)",
-            "• /help — list commands",
-            "• /cancel — exit a wizard",
+            admin_install_guide_text(bot_username=bot_username),
             "",
-            "New members verify in DM with /start.",
+            "Commands (this private chat):",
+            "• /setup — check what's linked / still missing",
+            "• /security — verification policy",
+            "• /reset — remove your installs (confirmation required)",
+            "• /help — full install guide + commands",
+            "• /cancel — exit a wizard",
         ]
     )
 
@@ -641,6 +677,8 @@ def _tenant_status_text(
         f'🎉 Setup complete for "{title}"!\n\n'
         f'In "{title}": Settings → Invite Links → enable "Request admin approval" '
         "on your join link so new members must verify.\n\n"
+        "Quick test: open a DM with me and send /start, or join with a spare "
+        "Telegram account to walk through verification.\n\n"
         f"{policy_note}"
     )
 
@@ -914,9 +952,11 @@ async def format_setup_status(rows: list[ChatRole]) -> tuple[str, InlineKeyboard
     if not channels:
         return (
             "No channels configured yet.\n\n"
+            + admin_install_guide_text()
+            + "\n\n"
             "Telegram bots cannot list chats they are already in, so after a "
             "reset I need a nudge from each chat:\n\n"
-            "1. Open Singulr-test-main (or your protected channel)\n"
+            "1. Open your protected channel\n"
             "2. @mention me in that chat (I must still be an admin)\n"
             "3. I'll DM you role buttons — pick 🛡 Protected channel\n"
             "4. Repeat for your admin alerts group and log chat\n"

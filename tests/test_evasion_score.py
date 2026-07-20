@@ -35,3 +35,13 @@ def test_evasion_score_is_capped_at_100() -> None:
         no_profile_photo=True,
     )
     assert sum(points for _, points in signals) == 100
+
+
+def test_flag_band_score_is_between_forty_and_pending() -> None:
+    """Moderate combined evidence lands in the FLAG band (40–69), not PENDING."""
+    signals = compute_evasion_signals(
+        ip_ban_match=True,
+        ip_velocity=True,
+    )
+    score = sum(points for _, points in signals)
+    assert 40 <= score < 70

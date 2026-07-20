@@ -93,22 +93,24 @@ def _reset_complete_text(
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """List common DM commands for admins and members."""
+    """List install steps and common DM commands for admins and members."""
+    from singulr.bot.chat_setup import admin_install_guide_text
+
     message = update.message
     chat = update.effective_chat
     if not message or not chat or chat.type != ChatType.PRIVATE:
         return
+    bot = await context.bot.get_me()
+    guide = admin_install_guide_text(bot_username=bot.username)
     await message.reply_text(
-        "Singulr commands (private chat):\n\n"
-        "Channel admins:\n"
-        "• /setup — link chats and check install status\n"
-        "• /security — configure verification policy\n"
-        "• /reset — remove Singulr from all your channels (asks for confirmation)\n"
+        f"{guide}\n\n"
+        "Other commands:\n"
+        "• /setup — link chats / install status\n"
+        "• /security — verification policy\n"
+        "• /reset — remove your installs (asks for confirmation)\n"
         "• /cancel — exit the /security wizard\n"
-        "• /help — show this command list\n\n"
-        "Members:\n"
-        "• /start — get a verification link\n\n"
-        "In a channel, @mention me for setup help for that chat."
+        "• /help — show this message again\n"
+        "• /start — member verification link (after a channel is installed)"
     )
 
 

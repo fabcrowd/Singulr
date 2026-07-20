@@ -300,6 +300,23 @@ Residual watch item (no fix, documented): WATCHER_MATCH alerts have no channel a
 - **Phase 6 (`f914543`)**: internal identity clustering. `Identity` + `IdentityMergeLog` tables, `Profile.identity_id`; `resolve_identity` links by hard evidence only (shared fingerprint or account), merges bridged identities with audit evidence (reversible by hand); `init_db` backfills legacy profiles idempotently. `record_ban` now bans every device/account on the identity; View Profile card shows "Linked accounts: N". Identity IDs never leave the deployment (not in chain writes, DMs, or client JSON). Deferred: soft-link (keystroke/stylometry) merge suggestions.
 - **Phase 7**: TOS + disclosures. `/terms` route + `static/terms.html` (template — needs legal review; source doc `docs/TERMS.md`); verify consent checkbox links privacy + terms; privacy fallback now discloses cross-community sharing, identity linking, and on-chain permanence; install prompt tells admins about shared moderation intel and the `/security` opt-out.
 
+## Production readiness review (2026-07-20)
+
+Supersedes the 2026-07-05 review for deploy artifacts and Deny&Ban device persistence.
+
+- Checklist:
+  1. **Green suite — PENDING this review.** Re-run `scripts/verify.ps1` after launch-gap slice (expect pytest + ruff + Hardhat).
+  2. **Active PRD shipped — PASS.** `network-trust-registry` 14/14.
+  3. **Improvement backlog — PASS.** `overnight-improve` 7/7; all packs complete.
+  4. **PRD core flows — PASS (code), PENDING (live).** Deny & Ban now persists Profile device hashes; ban→rejoin covered by `tests/test_ban_evasion_rejoin.py`. Live HTTPS walkthrough still owner.
+  5. **Ops path — PASS (code).** BLOCK cards include humanized risk factors; Permit/Deny + ban Cancel.
+  6. **Security pass — PARTIAL.** Prior F1–F4 stand; proxy trust documented via `TRUSTED_PROXY_IPS` + Caddyfile example. Fresh review of this session's handler changes recommended at ship gate.
+  7. **Correctness pass — PARTIAL.** Rejoin journey tests added; live ban→rejoin / second-account Wi-Fi still unconfirmed (handoff §11h).
+  8. **Deploy path — PASS (docs/artifacts).** `DEPLOY.md` + `deploy/Caddyfile.example` + `scripts/smoke-deploy.ps1` + `.env.example` (`ADMIN_TELEGRAM_ID`, `TRUSTED_PROXY_IPS`) + prod compose restart / no Postgres host publish.
+- Residual risks: P1-9 / P1-11 deferred (single-worker); sharing default ON; chain fail-open; terms template not lawyer-reviewed.
+- **Owner review:** Oracle VM + DuckDNS + Caddy; smoke HTTPS; live setup→verify→ban→rejoin.
+- **Verdict: `REPO_LEAD_BLOCKED`** until owner Phase A live walkthrough.
+
 ## Production readiness review (2026-07-05)
 
 Supersedes the 2026-06-25 review (which pre-dated multi-tenant onboarding and live chain writes).

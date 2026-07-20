@@ -86,4 +86,10 @@ Failures and patterns the agent must not repeat. Updated automatically on `orche
 - **Fix:** Render `N/100 (low/moderate/high)`; emit `automation_signal:<name>:+<pts>` factors with human labels; skip zero-plugins / single-language signals when `device_type == "mobile"` (verify.py now injects device_type into env_flags).
 - **Guard:** `tests/test_automation_explain.py`. When adding scored signals, always add a named signal + label — never a bare number in admin output. Watch the 0–1 vs 0–100 scale mismatch when formatting percentages.
 
+### 2026-07-20 — launch-ready — Deny&Ban without Profile + compose ports merge
+- **Symptom:** Pending Deny & Ban left synthetic `hash(user_id)` bans; same-browser rejoin could APPROVE. Prod compose `ports: []` still left Postgres on host 5432.
+- **Root cause:** PENDING/FLAG verify writes `IPSession` but not `Profile`; Deny called `persist_ban` with no fingerprints. Compose merges port lists by append — empty list does not clear base.
+- **Fix:** Deny loads Profile or latest IPSession fingerprint before persist; persist before Telegram ban. Prod overlay uses `ports: !reset []` and binds app to `127.0.0.1:8000`.
+- **Guard:** `tests/test_ban_evasion_rejoin.py` (Profile + IPSession paths); `tests/test_launch_deploy_artifacts.py` asserts `!reset`.
+
 ---

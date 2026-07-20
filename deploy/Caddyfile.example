@@ -1,0 +1,18 @@
+# Example Caddy reverse proxy for Singulr (HTTPS → app :8000)
+#
+# 1. Replace your.duckdns.org with your DuckDNS (or other) hostname
+# 2. Install Caddy on the host (or run as a sibling container)
+# 3. Point DNS A/AAAA at this VM; open ports 80 and 443
+# 4. Set PUBLIC_BASE_URL=https://your.duckdns.org in .env
+# 5. Set TRUSTED_PROXY_IPS to Caddy's peer IP(s) as seen by the app
+#    (often 172.17.0.1 or the compose network gateway when Caddy is on the host)
+
+your.duckdns.org {
+	encode gzip
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up Host {host}
+	}
+}

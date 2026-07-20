@@ -124,6 +124,9 @@ def truncate_fingerprint_hash(fingerprint_hash: str) -> str:
 
 _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_fingerprint_match": "Device fingerprint matches a banned user",
+    "exact_device_token_match": "Browser device token matches a banned user",
+    "multi_account_fingerprint": "Another Telegram account already verified on this device",
+    "ip_hash_match": "IP address matches an active ban",
     "low_confidence_fingerprint_match": (
         "Low-confidence device fingerprint resembles a banned user"
     ),
@@ -319,14 +322,24 @@ def format_ban_evasion_body(
     user_id: int,
     reason: str,
     fingerprint_hash: str | None = None,
+    risk_factors: list[str] | None = None,
 ) -> str:
-    """Build admin log body for ban-evasion blocks."""
+    """Build admin log body for ban-evasion / auto-block events."""
     lines = [
         f"User ID: {user_id}",
         f"Reason: {reason}",
     ]
     if fingerprint_hash:
         lines.append(f"Fingerprint: {truncate_fingerprint_hash(fingerprint_hash)}")
+    factors = risk_factors or []
+    signal_lines = [
+        label
+        for factor in factors
+        if (label := _humanize_risk_factor(factor)) is not None
+    ]
+    if signal_lines:
+        lines.append("Signals:")
+        lines.extend(f"• {line}" for line in signal_lines)
     return "\n".join(lines)
 
 
@@ -376,11 +389,12 @@ def _build_log_body(
             matched_ban_id=matched_ban_id,
             ban_history=ban_history,
         )
-    if event_type == "BAN_EVASION" and user_id is not None:
+    if event_type in {"BAN_EVASION", "BLOCKED"} and user_id is not None:
         return format_ban_evasion_body(
             user_id=user_id,
             reason=reason or body or "",
             fingerprint_hash=fingerprint_hash,
+            risk_factors=risk_factors,
         )
     if event_type == "WATCHER_MATCH" and user_id is not None and match_score is not None and ban_fingerprint:
         return format_watcher_match_body(

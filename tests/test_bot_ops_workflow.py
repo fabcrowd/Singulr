@@ -5,12 +5,13 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import User
 
 from singulr.bot.handlers import apply_verification_decision, on_callback
 from singulr.config import get_settings
-from singulr.models import Profile
+from singulr.models import Ban, Profile
 from singulr.services.social_profile import SocialProfileResult
 from singulr.services.telegram_actions import log_to_ops_channel
 
@@ -254,8 +255,11 @@ async def test_permit_callback_rejects_non_admin(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_deny_callback_dms_denial_reason(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Deny callback bans user and sends a denial reason DM."""
+async def test_deny_callback_dms_denial_reason(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deny callback bans user, persists ban, and sends a denial reason DM."""
     ban_member = AsyncMock()
     notify_denied = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.ban_member", ban_member)
@@ -267,12 +271,18 @@ async def test_deny_callback_dms_denial_reason(monkeypatch: pytest.MonkeyPatch) 
     context = MagicMock()
     context.application = _mock_app()
 
-    await on_callback(update, context)
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_callback(update, context)
 
     ban_member.assert_awaited_once_with(context.application, 42, 702)
     notify_denied.assert_awaited_once()
     assert notify_denied.await_args.args[1] == 702
     assert "denied" in notify_denied.await_args.args[2].lower()
+    ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 702))
+    assert ban is not None
+    assert ban.reason == "admin_deny"
 
 
 @pytest.mark.asyncio

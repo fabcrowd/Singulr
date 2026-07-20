@@ -126,7 +126,10 @@ async def test_ban_flow_bans_in_alert_channel(
 
     start = MagicMock()
     start.callback_query = _admin_query("ban_-1005_9001")
-    await on_callback(start, context)
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_callback(start, context)
     assert context.user_data[PENDING_BAN_USER_KEY] == 9001
     assert context.user_data[PENDING_BAN_CHANNEL_KEY] == -1005
 

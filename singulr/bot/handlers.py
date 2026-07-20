@@ -31,8 +31,8 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.domain.ban_taxonomy import BanCategory
-from singulr.models import Ban, ChatRole, MessageLog, Profile, StylometryProfile
+from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.models import Ban, ChatRole, MessageLog, Profile, StylometryProfile, IPSession
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
@@ -99,7 +99,9 @@ async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Manual /verify for users who missed the DM."""
+    """Manual /verify for members; first-contact install guide when nothing is linked."""
+    from singulr.bot.chat_setup import admin_install_guide_text
+
     if not update.effective_user or not update.message:
         return
     settings = get_settings()
@@ -109,7 +111,12 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
         options.insert(0, (settings.channel_id, "your channel"))
     if not options:
-        await update.message.reply_text("Singulr is not fully configured yet.")
+        bot = await context.bot.get_me()
+        await update.message.reply_text(
+            admin_install_guide_text(bot_username=bot.username)
+            + "\n\n"
+            "Once your channel is linked, send /start again for a verification link."
+        )
         return
     if len(options) > 1:
         keyboard = InlineKeyboardMarkup(
@@ -119,7 +126,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             ]
         )
         await update.message.reply_text(
-            "Which channel do you want to verify for?", reply_markup=keyboard
+            "Which channel do you want to verify for?\n\n"
+            "Channel admin installing Singulr? Send /help for the install guide.",
+            reply_markup=keyboard,
         )
         return
     await _send_verify_link(update.message, update.effective_user.id, options[0][0])
@@ -393,6 +402,39 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
+        async with SessionLocal() as session:
+            profile = await session.scalar(
+                select(Profile).where(Profile.telegram_user_id == user_id)
+            )
+            fingerprint_hash = profile.fingerprint_hash if profile else None
+            device_token_hash = profile.device_token_hash if profile else None
+            ip_hash = profile.ip_hash if profile else None
+            username_snapshot = profile.username_snapshot if profile else None
+            display_name_snapshot = profile.display_name_snapshot if profile else None
+            if not fingerprint_hash:
+                # PENDING/FLAG verify writes IPSession before Profile upsert.
+                session_row = await session.scalar(
+                    select(IPSession)
+                    .where(IPSession.telegram_user_id == user_id)
+                    .order_by(IPSession.timestamp.desc())
+                    .limit(1)
+                )
+                if session_row:
+                    fingerprint_hash = session_row.fingerprint_hash
+                    ip_hash = ip_hash or session_row.ip_hash
+            await persist_ban(
+                session,
+                telegram_user_id=user_id,
+                channel_id=channel_id,
+                reason="admin_deny",
+                category=BanCategory.BAN_EVASION,
+                severity=BanSeverity.HIGH,
+                fingerprint_hash=fingerprint_hash,
+                device_token_hash=device_token_hash,
+                ip_hash=ip_hash,
+                username_snapshot=username_snapshot,
+                display_name_snapshot=display_name_snapshot,
+            )
         await ban_member(context.application, channel_id, user_id)
         await notify_user_denied(
             context.application,
@@ -520,6 +562,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"Ban user {context.user_data[PENDING_BAN_USER_KEY]} — choose severity:",
                 reply_markup=severity_keyboard(),
             )
+    elif data == "ban_cancel":
+        channel_id = context.user_data.get(PENDING_BAN_CHANNEL_KEY) or settings.channel_id
+        if channel_id and not await _require_ops_admin(query, channel_id):
+            if query.message:
+                await query.message.reply_text("Only channel administrators can use this action.")
+            return
+        context.user_data.pop(PENDING_BAN_USER_KEY, None)
+        context.user_data.pop(PENDING_BAN_CATEGORY_KEY, None)
+        context.user_data.pop(PENDING_BAN_CHANNEL_KEY, None)
+        if query.message:
+            await query.message.reply_text("Ban cancelled.")
     elif is_ban_start(data):
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("ban_"))
         if not await _require_ops_admin(query, channel_id):
@@ -528,9 +581,28 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
         context.user_data[PENDING_BAN_USER_KEY] = user_id
         context.user_data[PENDING_BAN_CHANNEL_KEY] = channel_id
+        identity_hint = ""
+        async with SessionLocal() as session:
+            profile = await session.scalar(
+                select(Profile).where(Profile.telegram_user_id == user_id)
+            )
+            if profile:
+                label = profile.username_snapshot or profile.display_name_snapshot
+                if label:
+                    identity_hint = f" ({label})"
+                device_count = 1
+                if profile.identity_id:
+                    device_count = len(
+                        (
+                            await session.scalars(
+                                select(Profile).where(Profile.identity_id == profile.identity_id)
+                            )
+                        ).all()
+                    )
+                identity_hint += f" — {device_count} stored device fingerprint(s)"
         if query.message:
             await query.message.reply_text(
-                f"Ban user {user_id} — choose category:",
+                f"Ban user {user_id}{identity_hint} — choose category:",
                 reply_markup=category_keyboard(),
             )
     elif data.startswith("sec_"):
@@ -717,6 +789,7 @@ async def apply_verification_decision(
             admin_ops_chat_id=admin_ops_chat_id,
             user_id=telegram_user_id,
             reason=reason,
+            risk_factors=risk_factors,
             fingerprint_hash=fingerprint_hash,
             ban_history=ban_history,
             include_details_button=True,

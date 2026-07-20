@@ -38,14 +38,20 @@ def _callback_context() -> tuple[MagicMock, MagicMock]:
 
 
 @pytest.mark.asyncio
-async def test_ban_start_shows_category_picker(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ban_start_shows_category_picker(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """ban_<user_id> opens the category inline keyboard."""
     monkeypatch.setenv("CHANNEL_ID", "100")
     get_settings.cache_clear()
     update, context = _callback_context()
     update.callback_query.data = "ban_9001"
 
-    await on_callback(update, context)
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_callback(update, context)
 
     assert context.user_data[PENDING_BAN_USER_KEY] == 9001
     update.callback_query.message.reply_text.assert_awaited_once()
@@ -54,6 +60,27 @@ async def test_ban_start_shows_category_picker(monkeypatch: pytest.MonkeyPatch) 
     labels = {btn.text for row in markup.inline_keyboard for btn in row}
     assert "Spam" in labels
     assert "Scam Fraud" in labels
+    assert "Cancel" in labels
+
+
+@pytest.mark.asyncio
+async def test_ban_cancel_clears_pending_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ban_cancel clears pending ban user_data without banning."""
+    from singulr.bot.ban_flow import PENDING_BAN_CHANNEL_KEY
+
+    monkeypatch.setenv("CHANNEL_ID", "100")
+    get_settings.cache_clear()
+    update, context = _callback_context()
+    context.user_data[PENDING_BAN_USER_KEY] = 9001
+    context.user_data[PENDING_BAN_CATEGORY_KEY] = BanCategory.SPAM.value
+    context.user_data[PENDING_BAN_CHANNEL_KEY] = 100
+    update.callback_query.data = "ban_cancel"
+
+    await on_callback(update, context)
+
+    assert PENDING_BAN_USER_KEY not in context.user_data
+    assert PENDING_BAN_CATEGORY_KEY not in context.user_data
+    update.callback_query.message.reply_text.assert_awaited_once_with("Ban cancelled.")
 
 
 @pytest.mark.asyncio
@@ -72,6 +99,7 @@ async def test_ban_cat_shows_severity_picker() -> None:
     callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
     assert "ban_sev_low" in callbacks
     assert "ban_sev_permanent" in callbacks
+    assert "ban_cancel" in callbacks
 
 
 @pytest.mark.asyncio

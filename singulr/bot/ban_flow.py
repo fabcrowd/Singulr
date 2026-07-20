@@ -26,6 +26,7 @@ def category_keyboard() -> InlineKeyboardMarkup:
                 for cat in pair
             ]
         )
+    rows.append([InlineKeyboardButton("Cancel", callback_data="ban_cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -36,7 +37,8 @@ def severity_keyboard() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(sev.value.title(), callback_data=f"ban_sev_{sev.value}")
                 for sev in BanSeverity
-            ]
+            ],
+            [InlineKeyboardButton("Cancel", callback_data="ban_cancel")],
         ]
     )
 

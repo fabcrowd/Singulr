@@ -4,7 +4,7 @@
 **Author:** repo-lead review (senior-singulr-dev)  
 **Context:** All autopilot packs show complete and `verify.ps1` is green (186 tests). Green ≠ production-ready. This document is the **self-assigned backlog** when autopilot has no eligible requirements.
 
-**Production readiness:** Not `SINGULR_PRODUCTION_READY` — checklist items 6–8 need work (security pass depth, contract tests, gap coverage).
+**Production readiness:** Not `SINGULR_PRODUCTION_READY` — hosting/live walkthrough still owner-blocked. Code/IT gaps: only **P1-9** (multi-worker rate limit) and **P1-11** (token count race) remain open; defer for single-worker launch.
 
 ---
 
