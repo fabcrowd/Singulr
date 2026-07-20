@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-20 (§11 added — verify hardening + mobile evasion scoring session)
 **Author:** Cursor agent sessions (Jul 4–5 chain/trust model; Jul 18 deploy review; Jul 19–20 verify/evasion work)
-**Branch:** `master` — **uncommitted work in this session**; push after §11 lands
+**Branch:** `master` @ `ea1f21c`, pushed to `origin/master`
 **Verify gate:** `powershell -File scripts\verify.ps1` → **418 pytest passed, ruff clean, 6 Hardhat contract tests passed** (re-verified 2026-07-19)
 **Live process:** local uvicorn on port 8000 during LAN testing; **revert `PUBLIC_BASE_URL` to production HTTPS before cloud deploy**; stop local bot once Oracle VM is live
 
