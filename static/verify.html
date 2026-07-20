@@ -6,7 +6,8 @@
   <!-- The page URL carries the one-time verify token; never expose it via Referer. -->
   <meta name="referrer" content="no-referrer" />
   <title>Verification</title>
-  <link rel="stylesheet" href="/static/verify.css" />
+  <meta http-equiv="Cache-Control" content="no-store" />
+  <link rel="stylesheet" href="/static/verify.css?v=20260719c" />
   <script src="https://openfpcdn.io/fingerprintjs/v4/iife.min.js" defer referrerpolicy="no-referrer"></script>
 </head>
 <body>
@@ -18,6 +19,13 @@
 
     <div id="blocked" class="state hidden">
       <h1>Account restricted</h1>
+    </div>
+
+    <div id="expired" class="state hidden">
+      <h1>Link expired</h1>
+      <p id="expired-text">This verification link is no longer valid.</p>
+      <p id="expired-instructions" class="subtitle"></p>
+      <a id="channel-link" class="channel-link hidden" href="#" target="_blank" rel="noopener noreferrer">Open channel</a>
     </div>
 
     <div id="pending" class="state hidden">
@@ -56,11 +64,11 @@
     </div>
 
     <div id="error" class="state hidden">
-      <h1>Account restricted</h1>
+      <h1>Something went wrong</h1>
       <p id="error-text">This link is no longer valid.</p>
     </div>
   </main>
 
-  <script src="/static/verify.js" type="module"></script>
+  <script src="/static/verify.js?v=20260719d" type="module"></script>
 </body>
 </html>

@@ -49,6 +49,22 @@ def test_network_ban_factor_renders_origin_story() -> None:
     assert "Banned on another channel: ban evasion (permanent)" in body
 
 
+def test_evasion_score_renders_signal_breakdown() -> None:
+    """Combined evasion evidence is readable and uses a 0-100 score."""
+    body = format_elevated_risk_body(
+        user_id=424244,
+        reason="Combined ban-evasion evidence requires review",
+        risk_factors=[
+            "evasion_signal:ip_ban_match:+35",
+            "evasion_signal:moderate_keystroke_similarity:+21",
+            "evasion_score:71",
+        ],
+    )
+    assert "IP address matches an active ban (+35)" in body
+    assert "Same-device typing rhythm resembles a banned user (+21)" in body
+    assert "Ban-evasion evidence score: 71/100" in body
+
+
 def test_ban_history_line_includes_origin_channel() -> None:
     """Local ban history lines name the channel the ban came from."""
     from singulr.models import Ban
@@ -59,9 +75,12 @@ def test_ban_history_line_includes_origin_channel() -> None:
         fingerprint_hash="0x" + "9a" * 32,
         reason="spamming links",
         channel_id=-1002000000333,
+        username_snapshot="former_handle",
+        display_name_snapshot="Former Name",
     )
     line = format_ban_history_list([ban])
     assert "in channel -1002000000333" in line
+    assert "@former_handle / Former Name" in line
 
 
 def test_format_ban_evasion_includes_truncated_fingerprint() -> None:

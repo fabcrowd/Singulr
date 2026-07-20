@@ -13,9 +13,12 @@ from singulr.bot.chat_setup import (
     on_chat_attach_callback,
     on_chat_setup_callback,
     on_my_chat_member,
+    on_setup_mention,
+    on_setup_remove_callback,
     setup_command,
 )
-from singulr.bot.security_wizard import build_security_wizard_handler
+from singulr.bot.tenant_reset import help_command, on_reset_callback, reset_command
+from singulr.bot.security_wizard import build_security_wizard_handler, on_setup_policy_callback, security_cancel
 from singulr.bot.ban_flow import (
     PENDING_BAN_CATEGORY_KEY,
     PENDING_BAN_CHANNEL_KEY,
@@ -185,6 +188,14 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     title = await get_channel_title(context.application, channel_id)
     display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
+    has_profile_photo: bool | None = None
+    try:
+        photos = await context.application.bot.get_user_profile_photos(
+            user.id, limit=1
+        )
+        has_profile_photo = photos.total_count > 0
+    except Exception as exc:  # noqa: BLE001 — enrichment must not block joining
+        logger.info("Could not inspect profile photo for %s: %s", user.id, exc)
 
     record_join_request(channel_id)
 
@@ -197,6 +208,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 join_username=user.username,
                 join_display_name=display_name or None,
                 join_language_code=user.language_code,
+                join_has_profile_photo=has_profile_photo,
                 join_channel_title=title,
             )
     except TokenRateLimitError:
@@ -262,10 +274,48 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not features:
         return
 
+    channel_id = update.effective_chat.id if update.effective_chat else None
+    message_id = message.message_id if isinstance(message.message_id, int) else None
+    username = user.username
+    display_name = " ".join(part for part in (user.first_name, user.last_name) if part) or None
+    identity_change_body: str | None = None
     async with SessionLocal() as session:
+        profiles = (
+            await session.scalars(
+                select(Profile).where(Profile.telegram_user_id == user.id)
+            )
+        ).all()
+        if profiles:
+            previous_username = profiles[0].username_snapshot
+            previous_display_name = profiles[0].display_name_snapshot
+            # Legacy rows have no baseline. Seed them silently; subsequent
+            # observed changes are logged exactly once.
+            has_baseline = any(
+                profile.username_snapshot is not None
+                or profile.display_name_snapshot is not None
+                for profile in profiles
+            )
+            if has_baseline and (
+                previous_username != username
+                or previous_display_name != display_name
+            ):
+                identity_change_body = "\n".join(
+                    [
+                        f"User ID: {user.id}",
+                        f"Username: @{previous_username or '(none)'} → @{username or '(none)'}",
+                        f"Display name: {previous_display_name or '(none)'} → {display_name or '(none)'}",
+                    ]
+                )
+            for profile in profiles:
+                profile.username_snapshot = username
+                profile.display_name_snapshot = display_name
         session.add(
             MessageLog(
                 telegram_user_id=user.id,
+                channel_id=channel_id,
+                message_id=message_id,
+                username_snapshot=username,
+                display_name_snapshot=display_name,
                 message_features=features,
             )
         )
@@ -283,6 +333,14 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 )
             )
         await session.commit()
+    if identity_change_body and channel_id is not None:
+        await log_to_channel(
+            context.application,
+            "IDENTITY_CHANGE",
+            body=identity_change_body,
+            channel_id=channel_id,
+            user_id=user.id,
+        )
 
 
 async def _require_ops_admin(query, channel_id: int) -> bool:
@@ -475,6 +533,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"Ban user {user_id} — choose category:",
                 reply_markup=category_keyboard(),
             )
+    elif data.startswith("sec_"):
+        if query.message:
+            await query.message.reply_text(
+                "This setup session expired. Send /security to start again."
+            )
 
 
 async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -482,12 +545,20 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     async with SessionLocal() as session:
         matches = await find_watcher_matches(session)
     for match in matches:
+        reason = match["reason"]
+        banned_labels = [
+            f"@{match['banned_username']}" if match.get("banned_username") else None,
+            match.get("banned_display_name"),
+        ]
+        known_labels = [label for label in banned_labels if label]
+        if known_labels:
+            reason = f"{reason}; resembles banned identity {' / '.join(known_labels)}"
         await log_to_channel(
             context.application,
             "WATCHER_MATCH",
             channel_id=match.get("channel_id"),
             user_id=match["user_id"],
-            reason=match["reason"],
+            reason=reason,
             match_score=match["score"],
             ban_fingerprint=match["ban_fingerprint"],
         )
@@ -508,6 +579,9 @@ def build_bot_application() -> Application:
 
     app = Application.builder().token(settings.bot_token).build()
     app.add_handler(build_security_wizard_handler())
+    app.add_handler(CommandHandler("cancel", security_cancel))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("reset", reset_command))
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("verify", start_command))
     app.add_handler(CommandHandler("reverify", reverify_command))
@@ -516,13 +590,26 @@ def build_bot_application() -> Application:
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(CallbackQueryHandler(on_chat_setup_callback, pattern=r"^chatsetup_"))
     app.add_handler(CallbackQueryHandler(on_chat_attach_callback, pattern=r"^chatattach_"))
+    app.add_handler(CallbackQueryHandler(on_setup_remove_callback, pattern=r"^setup_rm_"))
+    app.add_handler(CallbackQueryHandler(on_setup_policy_callback, pattern=r"^setup_p"))
     app.add_handler(CallbackQueryHandler(on_verify_channel_callback, pattern=r"^verifych_"))
+    app.add_handler(CallbackQueryHandler(on_reset_callback, pattern=r"^reset_"))
     app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(
+        MessageHandler(
+            (filters.ChatType.CHANNEL | filters.ChatType.GROUPS)
+            & (filters.TEXT | filters.CAPTION)
+            & ~filters.COMMAND,
+            on_setup_mention,
+        ),
+        group=0,
+    )
     app.add_handler(
         MessageHandler(
             (filters.ChatType.CHANNEL | filters.ChatType.GROUPS) & filters.TEXT & ~filters.COMMAND,
             on_channel_message,
-        )
+        ),
+        group=1,
     )
 
     if app.job_queue:

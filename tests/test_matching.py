@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.models import Ban, IPSession, Profile, StylometryProfile
+from singulr.models import Ban, IPSession, Profile, StylometryProfile, VerificationToken
 from singulr.config import get_settings
 from singulr.services.channel_policy import EffectivePolicy
 from singulr.services.join_velocity import record_join_request, reset_join_velocity_tracker
@@ -242,6 +242,61 @@ async def test_blocks_high_keystroke_ban_evasion_on_new_user_id(db_session: Asyn
     )
 
     assert result.decision == Decision.BLOCK
+
+
+@pytest.mark.asyncio
+async def test_keystroke_match_checks_all_device_profiles_on_banned_identity(
+    db_session: AsyncSession,
+) -> None:
+    """A desktop rejoin is compared to the banned person's desktop profile."""
+    banned_user_id = 8201
+    identity_id = "identity-dual-device"
+    mobile_fingerprint = "0x" + "31" * 32
+    desktop_fingerprint = "0x" + "32" * 32
+    db_session.add_all(
+        [
+            Ban(
+                telegram_user_id=banned_user_id,
+                fingerprint_hash=mobile_fingerprint,
+                reason="banned",
+            ),
+            Profile(
+                telegram_user_id=banned_user_id,
+                identity_id=identity_id,
+                fingerprint_hash=mobile_fingerprint,
+                keystroke_profile=build_keystroke_profile(
+                    _MEDIUM_SIM_KEYSTROKES, "mobile"
+                ),
+                device_type="mobile",
+            ),
+            Profile(
+                telegram_user_id=banned_user_id,
+                identity_id=identity_id,
+                fingerprint_hash=desktop_fingerprint,
+                keystroke_profile=build_keystroke_profile(
+                    _BANNED_KEYSTROKES, "desktop"
+                ),
+                device_type="desktop",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=8202,
+        fingerprint_hash="0x" + "33" * 32,
+        ip_hash=None,
+        keystroke_profile=build_keystroke_profile(
+            _BANNED_KEYSTROKES, "desktop"
+        ),
+        channel_id=42,
+        policy=_DEFAULT_POLICY,
+    )
+
+    assert result.decision == Decision.BLOCK
+    assert result.matched_ban_id is not None
     assert any("keystroke_similarity" in factor for factor in result.risk_factors)
 
 
@@ -281,6 +336,62 @@ async def test_pending_medium_keystroke_ban_evasion_on_new_user_id(db_session: A
     )
 
     assert result.decision == Decision.PENDING
+
+
+@pytest.mark.asyncio
+async def test_combined_evidence_holds_second_number_scenario(
+    db_session: AsyncSession,
+) -> None:
+    """Banned IP + moderate rhythm + sparse new profile combine to PENDING."""
+    fingerprint = "0x" + "e2" * 32
+    ip_hash = "0x" + "99" * 32
+    banned_profile = build_keystroke_profile(_BANNED_KEYSTROKES, "desktop")
+    evasion_profile = build_keystroke_profile(_MEDIUM_SIM_KEYSTROKES, "desktop")
+    score = keystroke_similarity(banned_profile, evasion_profile)
+    assert 0.85 <= score < 0.92
+    ban = Ban(
+        telegram_user_id=8021,
+        fingerprint_hash=fingerprint,
+        ip_hash=ip_hash,
+        reason="banned",
+    )
+    db_session.add_all(
+        [
+            ban,
+            Profile(
+                telegram_user_id=8021,
+                fingerprint_hash=fingerprint,
+                keystroke_profile=banned_profile,
+                device_type="desktop",
+            ),
+        ]
+    )
+    await db_session.commit()
+    policy = replace(_DEFAULT_POLICY, local_similarity_flag_threshold=0.90)
+    token_row = VerificationToken(
+        token="combined-evidence-token",
+        telegram_user_id=8022,
+        channel_id=42,
+        expires_at=datetime.now(UTC),
+        join_username=None,
+        join_has_profile_photo=False,
+    )
+
+    result = await check_known_bad(
+        db_session,
+        _chain_mock(),
+        telegram_user_id=8022,
+        fingerprint_hash="0x" + "e3" * 32,
+        ip_hash=ip_hash,
+        keystroke_profile=evasion_profile,
+        token_row=token_row,
+        channel_id=42,
+        policy=policy,
+    )
+
+    assert result.decision == Decision.PENDING
+    assert result.reason == "Combined ban-evasion evidence requires review"
+    assert any(factor.startswith("evasion_score:") for factor in result.risk_factors)
     assert result.decision != Decision.BLOCK
     assert any("keystroke_similarity" in factor for factor in result.risk_factors)
 

@@ -124,6 +124,9 @@ def truncate_fingerprint_hash(fingerprint_hash: str) -> str:
 
 _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_fingerprint_match": "Device fingerprint matches a banned user",
+    "low_confidence_fingerprint_match": (
+        "Low-confidence device fingerprint resembles a banned user"
+    ),
     "visitor_id_mismatch": "Device ID changed mid-session (possible swap)",
     "synthetic_keystrokes": "Typing pattern looks automated",
     "webdriver": "Automated browser detected (WebDriver)",
@@ -136,6 +139,37 @@ _RISK_FACTOR_LABELS: dict[str, str] = {
     "social_pending": "Social profile flagged for review",
     "env_anomaly": "Suspicious browser environment",
 }
+
+_AUTOMATION_SIGNAL_LABELS: dict[str, str] = {
+    "webdriver": "Browser reports WebDriver automation flag",
+    "headless_ua": "Headless browser user-agent",
+    "zero_plugins": "No browser plugins reported",
+    "single_language": "Only one browser language configured",
+    "outer_dims_zero": "Browser window reports zero size",
+    "software_renderer": "Software/VM graphics renderer",
+    "synthetic_keystroke": "Unnaturally uniform typing rhythm",
+    "too_fast_verify": "Typed the challenge faster than a human could",
+}
+
+_EVASION_SIGNAL_LABELS: dict[str, str] = {
+    "ip_ban_match": "IP address matches an active ban",
+    "moderate_keystroke_similarity": (
+        "Same-device typing rhythm resembles a banned user"
+    ),
+    "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
+    "prior_blocks": "Prior cross-channel verification denials",
+    "no_username": "Telegram account has no username",
+    "no_profile_photo": "Telegram account has no profile photo",
+}
+
+
+def _automation_score_tier(score: float) -> str:
+    """Qualify a 0-100 automation score for admins."""
+    if score < 25:
+        return "low"
+    if score < 50:
+        return "moderate"
+    return "high"
 
 
 def _humanize_risk_factor(factor: str) -> str | None:
@@ -155,10 +189,42 @@ def _humanize_risk_factor(factor: str) -> str | None:
     if factor.startswith("prior_blocks:"):
         raw = factor.split(":", 1)[1]
         return f"Recently denied entry to other protected channels ({raw}×)"
+    if factor.startswith("automation_signal:"):
+        parts = factor.split(":")
+        if len(parts) == 3:
+            label = _AUTOMATION_SIGNAL_LABELS.get(
+                parts[1], parts[1].replace("_", " ").capitalize()
+            )
+            return f"{label} ({parts[2]})"
+    if factor.startswith("automation_score:"):
+        raw = factor.split(":", 1)[1]
+        try:
+            score = float(raw)
+        except ValueError:
+            pass
+        else:
+            return (
+                f"Bot/automation score: {score:.0f}/100 "
+                f"({_automation_score_tier(score)})"
+            )
+    if factor.startswith("evasion_signal:"):
+        parts = factor.split(":")
+        if len(parts) == 3:
+            label = _EVASION_SIGNAL_LABELS.get(
+                parts[1], parts[1].replace("_", " ").capitalize()
+            )
+            return f"{label} ({parts[2]})"
+    if factor.startswith("evasion_score:"):
+        raw = factor.split(":", 1)[1]
+        try:
+            score = float(raw)
+        except ValueError:
+            pass
+        else:
+            return f"Ban-evasion evidence score: {score:.0f}/100"
     for prefix, label in (
         ("keystroke_similarity:", "Typing rhythm similarity to banned user"),
         ("stylometry_similarity:", "Writing style similarity to banned user"),
-        ("automation_score:", "Bot/automation probability"),
     ):
         if factor.startswith(prefix):
             raw = factor.split(":", 1)[1]
@@ -488,6 +554,7 @@ async def log_to_channel(
         "ELEVATED_RISK": "⚠️ ELEVATED RISK",
         "BAN_EVASION": "🚫 BAN EVASION",
         "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
+        "IDENTITY_CHANGE": "🔄 IDENTITY CHANGED",
         "APPROVED": "✅ VERIFIED",
         "BLOCKED": "🛑 BLOCKED",
     }.get(event_type, event_type)

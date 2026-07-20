@@ -49,11 +49,22 @@ async def _apply_schema_patches(conn) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_user_device ON profiles(telegram_user_id, device_type)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS identity_id VARCHAR(36)",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(66)",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS fingerprint_confidence DOUBLE PRECISION",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(66)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS status VARCHAR(16) DEFAULT 'active'",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS overturned_at TIMESTAMPTZ",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS channel_id BIGINT",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS message_id BIGINT",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
             "ALTER TABLE channel_security_settings ADD COLUMN IF NOT EXISTS share_bans_to_network BOOLEAN DEFAULT FALSE",
             "ALTER TABLE channel_security_settings ADD COLUMN IF NOT EXISTS network_auto_reject_categories JSONB",
             "ALTER TABLE channel_security_settings ADD COLUMN IF NOT EXISTS instant_ban_categories JSONB",
@@ -68,6 +79,7 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS join_username VARCHAR(64)",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS join_display_name VARCHAR(256)",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS join_language_code VARCHAR(16)",
+            "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS join_has_profile_photo BOOLEAN",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS join_channel_title VARCHAR(256)",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS social_profile_cache JSONB",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS social_analyzed_at TIMESTAMPTZ",
@@ -93,10 +105,20 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN channel_id BIGINT"))
     if profile_cols and "identity_id" not in profile_cols:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN identity_id VARCHAR(36)"))
+    if profile_cols and "device_token_hash" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN device_token_hash VARCHAR(66)"))
+    if profile_cols and "fingerprint_confidence" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN fingerprint_confidence FLOAT"))
+    if profile_cols and "username_snapshot" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN username_snapshot VARCHAR(64)"))
+    if profile_cols and "display_name_snapshot" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN display_name_snapshot VARCHAR(256)"))
 
     ban_cols = await _sqlite_columns("bans")
     if "chain_ban_index" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN chain_ban_index INTEGER DEFAULT 0"))
+    if ban_cols and "device_token_hash" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN device_token_hash VARCHAR(66)"))
     if "channel_id" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN channel_id BIGINT"))
     if "shared" not in ban_cols:
@@ -105,6 +127,20 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN status VARCHAR(16) DEFAULT 'active'"))
     if "overturned_at" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN overturned_at DATETIME"))
+    if ban_cols and "username_snapshot" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN username_snapshot VARCHAR(64)"))
+    if ban_cols and "display_name_snapshot" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN display_name_snapshot VARCHAR(256)"))
+
+    message_cols = await _sqlite_columns("messages")
+    if message_cols and "channel_id" not in message_cols:
+        await conn.execute(text("ALTER TABLE messages ADD COLUMN channel_id BIGINT"))
+    if message_cols and "message_id" not in message_cols:
+        await conn.execute(text("ALTER TABLE messages ADD COLUMN message_id BIGINT"))
+    if message_cols and "username_snapshot" not in message_cols:
+        await conn.execute(text("ALTER TABLE messages ADD COLUMN username_snapshot VARCHAR(64)"))
+    if message_cols and "display_name_snapshot" not in message_cols:
+        await conn.execute(text("ALTER TABLE messages ADD COLUMN display_name_snapshot VARCHAR(256)"))
 
     settings_cols = await _sqlite_columns("channel_security_settings")
     if settings_cols and "share_bans_to_network" not in settings_cols:
@@ -175,6 +211,8 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN join_display_name VARCHAR(256)"))
     if token_cols and "join_language_code" not in token_cols:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN join_language_code VARCHAR(16)"))
+    if token_cols and "join_has_profile_photo" not in token_cols:
+        await conn.execute(text("ALTER TABLE tokens ADD COLUMN join_has_profile_photo BOOLEAN"))
     if token_cols and "join_channel_title" not in token_cols:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN join_channel_title VARCHAR(256)"))
     if token_cols and "social_profile_cache" not in token_cols:

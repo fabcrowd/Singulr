@@ -22,7 +22,7 @@ from singulr.bot.chat_setup import (
 )
 from singulr.config import get_settings
 from singulr.db import Base
-from singulr.models import ChatRole
+from singulr.models import ChannelSecuritySettings, ChatRole
 
 
 ADDER_ID = 777
@@ -181,6 +181,241 @@ async def test_readd_to_already_assigned_chat_does_not_prompt(session_factory) -
 
 
 @pytest.mark.asyncio
+async def test_bot_departure_removes_pending_row(session_factory) -> None:
+    """When the bot is removed from a chat, pending setup rows are deleted."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=CHANNEL_CHAT_ID, role=ROLE_PENDING, assigned_by=ADDER_ID)
+        )
+        await session.commit()
+    update = _member_update(old_status="administrator", new_status="left")
+    context = _context()
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        await on_my_chat_member(update, context)
+
+    async with session_factory() as session:
+        assert await session.get(ChatRole, CHANNEL_CHAT_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_bot_departure_removes_channel_and_linked_chats(session_factory) -> None:
+    """Leaving a protected channel purges its ops/log attachments from the database."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(
+                chat_id=-10,
+                role=ROLE_CHANNEL,
+                title="main",
+                assigned_by=ADDER_ID,
+            )
+        )
+        session.add(
+            ChatRole(
+                chat_id=-20,
+                role=ROLE_OPS,
+                title="ops",
+                assigned_by=ADDER_ID,
+                attached_channel_id=-10,
+            )
+        )
+        session.add(
+            ChatRole(
+                chat_id=-30,
+                role=ROLE_LOG,
+                title="log",
+                assigned_by=ADDER_ID,
+                attached_channel_id=-10,
+            )
+        )
+        await session.commit()
+    update = _member_update(
+        chat_id=-10,
+        chat_type="supergroup",
+        title="main",
+        old_status="administrator",
+        new_status="left",
+    )
+    context = _context()
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        await on_my_chat_member(update, context)
+
+    async with session_factory() as session:
+        assert await session.get(ChatRole, -10) is None
+        assert await session.get(ChatRole, -20) is None
+        assert await session.get(ChatRole, -30) is None
+
+
+@pytest.mark.asyncio
+async def test_bot_departure_from_ops_keeps_protected_channel(session_factory) -> None:
+    """Removing the bot from an ops group only clears that attachment."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="main", assigned_by=ADDER_ID)
+        )
+        session.add(
+            ChatRole(
+                chat_id=-20,
+                role=ROLE_OPS,
+                title="ops",
+                assigned_by=ADDER_ID,
+                attached_channel_id=-10,
+            )
+        )
+        await session.commit()
+    update = _member_update(
+        chat_id=-20,
+        chat_type="supergroup",
+        title="ops",
+        old_status="administrator",
+        new_status="kicked",
+    )
+    context = _context()
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        await on_my_chat_member(update, context)
+
+    async with session_factory() as session:
+        assert await session.get(ChatRole, -10) is not None
+        assert await session.get(ChatRole, -20) is None
+
+
+@pytest.mark.asyncio
+async def test_promotion_to_admin_does_not_re_prompt(session_factory) -> None:
+    """Member → administrator (e.g. granting admin rights) must not resend setup."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=CHANNEL_CHAT_ID, role=ROLE_PENDING, assigned_by=ADDER_ID)
+        )
+        await session.commit()
+    update = _member_update(old_status="member", new_status="administrator")
+    context = _context()
+
+    await on_my_chat_member(update, context)
+
+    context.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_join_while_pending_does_not_re_prompt(session_factory) -> None:
+    """A second join event while setup is still pending stays silent."""
+    update = _member_update()
+    context = _context()
+
+    await on_my_chat_member(update, context)
+    await on_my_chat_member(update, context)
+
+    context.bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_admin_group_gets_ops_and_log_when_both_missing(session_factory) -> None:
+    """After a protected channel exists, new groups can be ops or log."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(
+                chat_id=CHANNEL_CHAT_ID,
+                role=ROLE_CHANNEL,
+                title="Singulr-test-main",
+                assigned_by=ADDER_ID,
+            )
+        )
+        await session.commit()
+    update = _member_update(chat_id=-200, chat_type="supergroup", title="Singulr-test-admin")
+    context = _context()
+
+    await on_my_chat_member(update, context)
+
+    text = context.bot.send_message.await_args.kwargs["text"]
+    assert "What role should" in text
+    assert "Singulr-test-main" in text
+    assert "admin alerts" in text.lower()
+    assert "log chat" in text.lower()
+    buttons = [
+        b
+        for row in context.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    ]
+    payloads = {b.callback_data for b in buttons}
+    assert f"chatsetup_ops_{-200}" in payloads
+    assert f"chatsetup_log_{-200}" in payloads
+    assert f"chatsetup_channel_{-200}" not in payloads
+
+
+@pytest.mark.asyncio
+async def test_group_gets_log_prompt_when_ops_already_set(session_factory) -> None:
+    """A group can be assigned as log when admin alerts already exist."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(
+                chat_id=CHANNEL_CHAT_ID,
+                role=ROLE_CHANNEL,
+                title="Singulr-test-main",
+                assigned_by=ADDER_ID,
+            )
+        )
+        session.add(
+            ChatRole(
+                chat_id=-20,
+                role=ROLE_OPS,
+                title="admin",
+                assigned_by=ADDER_ID,
+                attached_channel_id=CHANNEL_CHAT_ID,
+            )
+        )
+        await session.commit()
+    update = _member_update(chat_id=-200, chat_type="supergroup", title="singulr-test-logs")
+    context = _context()
+
+    await on_my_chat_member(update, context)
+
+    text = context.bot.send_message.await_args.kwargs["text"]
+    assert "log chat" in text.lower()
+    assert "Singulr-test-main" in text
+    buttons = [
+        b
+        for row in context.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+        for b in row
+    ]
+    payloads = {b.callback_data for b in buttons}
+    assert f"chatsetup_log_{-200}" in payloads
+    assert f"chatsetup_ops_{-200}" not in payloads
+
+
+@pytest.mark.asyncio
+async def test_reclick_protected_channel_shows_status_not_reregister(session_factory) -> None:
+    """Clicking Protected channel again shows status instead of restarting setup."""
+    async with session_factory() as session:
+        session.add(
+            ChatRole(
+                chat_id=CHANNEL_CHAT_ID,
+                role=ROLE_CHANNEL,
+                title="Singulr-test-main",
+                assigned_by=ADDER_ID,
+            )
+        )
+        session.add(
+            ChatRole(
+                chat_id=-20,
+                role=ROLE_OPS,
+                assigned_by=ADDER_ID,
+                attached_channel_id=CHANNEL_CHAT_ID,
+            )
+        )
+        await session.commit()
+    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}")
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    text = update.callback_query.message.reply_text.await_args.args[0]
+    assert "already your protected channel" in text
+    assert "registered as your protected channel" not in text
+    assert "Log chat" in text or "Log:" in text
+
+
+@pytest.mark.asyncio
 async def test_role_callback_assigns_role_and_updates_settings(session_factory) -> None:
     """Adder clicking a role button persists the role and updates live settings."""
     async with session_factory() as session:
@@ -323,7 +558,7 @@ async def test_ops_assignment_with_multiple_channels_prompts_pick(session_factor
 
 @pytest.mark.asyncio
 async def test_final_assignment_sends_completion_steps(session_factory) -> None:
-    """Attaching the last missing support chat sends the setup-complete next steps."""
+    """Attaching the last missing support chat sends completion text and starts /security."""
     async with session_factory() as session:
         session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="my channel", assigned_by=ADDER_ID))
         session.add(
@@ -334,12 +569,21 @@ async def test_final_assignment_sends_completion_steps(session_factory) -> None:
     update = _callback_update("chatsetup_log_-30")
     context = _context()
 
-    await on_chat_setup_callback(update, context)
+    with patch(
+        "singulr.bot.security_wizard.prompt_security_wizard_if_needed",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as prompt_security:
+        with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+            await on_chat_setup_callback(update, context)
 
     text = update.callback_query.message.reply_text.await_args.args[0]
     assert "Setup complete" in text
-    assert "/security" in text
+    assert "my channel" in text
+    assert "Request admin approval" in text
+    assert "Security policy setup starts in the next message" in text
     assert get_settings().log_channel_id == -30
+    prompt_security.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -474,3 +718,318 @@ async def test_startup_loader_fills_unset_settings_only(
     assert settings.channel_id == -555
     assert settings.admin_ops_chat_id == -20
     assert settings.log_channel_id == -30
+
+
+def test_message_mentions_bot_detects_username_entity() -> None:
+    """@username in entities counts as a bot mention."""
+    from datetime import datetime, timezone
+
+    from telegram import Chat, Message, MessageEntity
+
+    from singulr.bot.chat_setup import message_mentions_bot
+
+    message = Message(
+        message_id=1,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=-100, type="channel"),
+        text="@singulr_bot setup please",
+        entities=[MessageEntity(type="mention", offset=0, length=12)],
+    )
+    assert message_mentions_bot(message, bot_id=99, bot_username="singulr_bot")
+
+
+@pytest.mark.asyncio
+async def test_setup_mention_dms_admin_for_that_chat(session_factory) -> None:
+    """@mention in a channel DMs the admin setup buttons for that chat only."""
+
+    from telegram import Chat, MessageEntity, User
+
+    from singulr.bot.chat_setup import on_setup_mention
+
+    message = MagicMock()
+    message.text = "@singulr_bot help me set up"
+    message.caption = None
+    message.entities = [MessageEntity(type="mention", offset=0, length=12)]
+    message.caption_entities = None
+    message.reply_text = AsyncMock()
+    message.from_user = User(id=ADDER_ID, is_bot=False, first_name="Admin")
+    message.chat = Chat(id=CHANNEL_CHAT_ID, type="channel", title="singulr public")
+    update = MagicMock()
+    update.effective_message = message
+    update.effective_user = message.from_user
+    update.effective_chat = message.chat
+
+    context = _context()
+    context.bot.get_me = AsyncMock(
+        return_value=MagicMock(id=8864627873, username="singulr_bot")
+    )
+    context.bot.get_chat_member = AsyncMock(return_value=MagicMock(status="creator"))
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        await on_setup_mention(update, context)
+
+    context.bot.send_message.assert_awaited_once()
+    assert context.bot.send_message.await_args.kwargs["chat_id"] == ADDER_ID
+    dm_text = context.bot.send_message.await_args.kwargs["text"]
+    assert "singulr public" in dm_text
+    assert "/setup" in dm_text
+    assert "/security" in dm_text
+    assert "Setup help" in dm_text
+    message.reply_text.assert_awaited_once()
+    reply = message.reply_text.await_args.args[0]
+    assert "DM" in reply
+    assert "/setup" not in reply
+    assert "/security" not in reply
+
+
+@pytest.mark.asyncio
+async def test_setup_mention_ignored_without_bot_tag(session_factory) -> None:
+    """Plain channel posts without @mention do not trigger setup DMs."""
+    from datetime import datetime, timezone
+
+    from telegram import Chat, Message, User
+
+    from singulr.bot.chat_setup import on_setup_mention
+
+    message = Message(
+        message_id=4,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=CHANNEL_CHAT_ID, type="channel", title="singulr public"),
+        from_user=User(id=ADDER_ID, is_bot=False, first_name="Admin"),
+        text="hello everyone",
+    )
+    update = MagicMock()
+    update.effective_message = message
+    update.effective_user = message.from_user
+    update.effective_chat = message.chat
+
+    context = _context()
+    context.bot.get_me = AsyncMock(
+        return_value=MagicMock(id=8864627873, username="singulr_bot")
+    )
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        await on_setup_mention(update, context)
+
+    context.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_setup_status_empty_explains_rediscovery() -> None:
+    """Empty /setup explains Telegram cannot list chats after a DB reset."""
+    from singulr.bot.chat_setup import format_setup_status
+
+    text, keyboard = await format_setup_status([])
+    assert "No channels configured yet" in text
+    assert "@mention" in text
+    assert "cannot list chats" in text
+    assert keyboard is None
+
+
+@pytest.mark.asyncio
+async def test_setup_status_shows_remove_buttons_and_duplicate_ids(session_factory) -> None:
+    """Setup status disambiguates duplicate titles and offers remove buttons."""
+    from singulr.bot.chat_setup import ROLE_OPS, format_setup_status
+
+    rows = [
+        ChatRole(chat_id=-1, role=ROLE_CHANNEL, title="Singulr-test-main", assigned_by=ADDER_ID),
+        ChatRole(chat_id=-2, role=ROLE_CHANNEL, title="Singulr-test-main", assigned_by=ADDER_ID),
+        ChatRole(
+            chat_id=-20,
+            role=ROLE_OPS,
+            title="admin",
+            attached_channel_id=-1,
+            assigned_by=ADDER_ID,
+        ),
+    ]
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        text, keyboard = await format_setup_status(rows)
+    assert "id -1" in text
+    assert "id -2" in text
+    assert "Duplicate names" in text
+    assert keyboard is not None
+    payloads = {button.callback_data for row in keyboard.inline_keyboard for button in row}
+    assert "setup_rm_-1" in payloads
+    assert "setup_rm_-2" in payloads
+
+
+@pytest.mark.asyncio
+async def test_setup_status_shows_policy_controls_when_fully_configured(
+    session_factory,
+) -> None:
+    """Fully configured installs show policy summary and manage buttons."""
+    from datetime import datetime, timezone
+
+    from singulr.bot.chat_setup import ROLE_LOG, ROLE_OPS, format_setup_status
+
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="main", assigned_by=ADDER_ID)
+        )
+        session.add(
+            ChatRole(
+                chat_id=-20,
+                role=ROLE_OPS,
+                title="ops",
+                attached_channel_id=-10,
+                assigned_by=ADDER_ID,
+            )
+        )
+        session.add(
+            ChatRole(
+                chat_id=-30,
+                role=ROLE_LOG,
+                title="log",
+                attached_channel_id=-10,
+                assigned_by=ADDER_ID,
+            )
+        )
+        session.add(
+            ChannelSecuritySettings(
+                channel_id=-10,
+                security_preset="balanced",
+                wizard_completed_at=datetime.now(timezone.utc),
+                wizard_version=4,
+            )
+        )
+        await session.commit()
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        text, keyboard = await format_setup_status(
+            [
+                ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="main", assigned_by=ADDER_ID),
+                ChatRole(
+                    chat_id=-20,
+                    role=ROLE_OPS,
+                    title="ops",
+                    attached_channel_id=-10,
+                    assigned_by=ADDER_ID,
+                ),
+                ChatRole(
+                    chat_id=-30,
+                    role=ROLE_LOG,
+                    title="log",
+                    attached_channel_id=-10,
+                    assigned_by=ADDER_ID,
+                ),
+            ]
+        )
+
+    assert "Setup complete" in text
+    assert "Policy:" in text
+    assert keyboard is not None
+    payloads = {button.callback_data for row in keyboard.inline_keyboard for button in row}
+    assert "setup_pv_-10" in payloads
+    assert "setup_ed_1_-10" in payloads
+    assert "setup_rm_-10" in payloads
+
+
+@pytest.mark.asyncio
+async def test_setup_rows_for_user_only_shows_currently_administered_channels(
+    session_factory,
+) -> None:
+    """/setup hides channels the user left, even if they registered or legacy orphans."""
+    from singulr.bot.chat_setup import setup_rows_for_user
+
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=-1, role=ROLE_CHANNEL, title="mine", assigned_by=ADDER_ID)
+        )
+        session.add(
+            ChatRole(chat_id=-2, role=ROLE_CHANNEL, title="theirs", assigned_by=999)
+        )
+        session.add(
+            ChatRole(chat_id=-3, role=ROLE_CHANNEL, title="legacy", assigned_by=0)
+        )
+        await session.commit()
+
+    async def fake_get_chat_member(chat_id: int, user_id: int) -> MagicMock:
+        if user_id == ADDER_ID:
+            status = "administrator" if chat_id == -1 else "left"
+        else:
+            status = "administrator"
+        return MagicMock(status=status)
+
+    bot = MagicMock()
+    bot.get_me = AsyncMock(return_value=MagicMock(id=999))
+    bot.get_chat_member = AsyncMock(side_effect=fake_get_chat_member)
+    bot.get_chat_administrators = AsyncMock(return_value=[])
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        rows, purged = await setup_rows_for_user(bot, ADDER_ID)
+
+    channel_ids = {row.chat_id for row in rows if row.role == ROLE_CHANNEL}
+    assert channel_ids == {-1}
+    assert purged == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_stale_installs_purges_when_bot_left(session_factory) -> None:
+    """Setup reconciliation drops DB rows when the bot was removed while offline."""
+    from singulr.bot.chat_setup import reconcile_stale_installs
+
+    async with session_factory() as session:
+        session.add(
+            ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="main", assigned_by=ADDER_ID)
+        )
+        session.add(
+            ChatRole(
+                chat_id=-20,
+                role=ROLE_OPS,
+                title="ops",
+                assigned_by=ADDER_ID,
+                attached_channel_id=-10,
+            )
+        )
+        await session.commit()
+
+    bot = MagicMock()
+    bot.get_me = AsyncMock(return_value=MagicMock(id=999))
+
+    async def fake_get_chat_member(chat_id: int, user_id: int) -> MagicMock:
+        return MagicMock(status="left")
+
+    bot.get_chat_member = AsyncMock(side_effect=fake_get_chat_member)
+
+    with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
+        purged = await reconcile_stale_installs(bot)
+
+    assert purged == ["main"]
+    async with session_factory() as session:
+        assert await session.get(ChatRole, -10) is None
+        assert await session.get(ChatRole, -20) is None
+
+
+@pytest.mark.asyncio
+async def test_remove_requires_current_admin(session_factory) -> None:
+    """Users who left a channel cannot remove its install."""
+    from singulr.bot.chat_setup import user_can_remove_channel_install
+    from singulr.bot.tenant_reset import clear_single_tenant
+
+    channel = ChatRole(
+        chat_id=CHANNEL_CHAT_ID,
+        role=ROLE_CHANNEL,
+        title="singulr public",
+        assigned_by=ADDER_ID,
+    )
+    bot = MagicMock()
+    bot.get_chat_member = AsyncMock(return_value=MagicMock(status="left"))
+    bot.get_chat_administrators = AsyncMock(return_value=[])
+
+    allowed, denial = await user_can_remove_channel_install(bot, ADDER_ID, channel)
+    assert allowed is False
+    assert denial is not None
+
+    async with session_factory() as session:
+        session.add(channel)
+        await session.commit()
+
+    with patch("singulr.bot.tenant_reset.SessionLocal", session_factory):
+        removed, _left, _manual, error = await clear_single_tenant(
+            bot, ADDER_ID, CHANNEL_CHAT_ID
+        )
+
+    assert removed is None
+    assert error is not None
+    async with session_factory() as session:
+        assert await session.get(ChatRole, CHANNEL_CHAT_ID) is not None

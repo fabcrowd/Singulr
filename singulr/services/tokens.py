@@ -56,6 +56,7 @@ async def create_token(
     join_username: str | None = None,
     join_display_name: str | None = None,
     join_language_code: str | None = None,
+    join_has_profile_photo: bool | None = None,
     join_channel_title: str | None = None,
 ) -> str:
     """Create a single-use verification token."""
@@ -78,6 +79,7 @@ async def create_token(
         join_username=join_username,
         join_display_name=join_display_name,
         join_language_code=join_language_code,
+        join_has_profile_photo=join_has_profile_photo,
         join_channel_title=join_channel_title,
     )
     session.add(row)
@@ -85,9 +87,14 @@ async def create_token(
     return token
 
 
+async def lookup_token(session: AsyncSession, token: str) -> VerificationToken | None:
+    """Return token row regardless of used or expired state."""
+    return await session.scalar(select(VerificationToken).where(VerificationToken.token == token))
+
+
 async def validate_token(session: AsyncSession, token: str) -> VerificationToken | None:
     """Return token row if valid and unused."""
-    row = await session.scalar(select(VerificationToken).where(VerificationToken.token == token))
+    row = await lookup_token(session, token)
     if not row or row.used:
         return None
     if row.expires_at.replace(tzinfo=UTC) < datetime.now(UTC):

@@ -41,6 +41,9 @@ async def _upsert_ban_for_fingerprint(
     category: BanCategory,
     severity: BanSeverity,
     channel_id: int,
+    device_token_hash: str | None = None,
+    username_snapshot: str | None = None,
+    display_name_snapshot: str | None = None,
 ) -> Ban:
     """Create or reactivate a single ban record for one fingerprint hash."""
     policy = await get_effective_channel_policy(session, channel_id)
@@ -57,12 +60,33 @@ async def _upsert_ban_for_fingerprint(
             existing.ip_hash = ip_hash
             existing.channel_id = channel_id
             existing.shared = policy.share_bans_to_network
+            existing.username_snapshot = username_snapshot
+            existing.display_name_snapshot = display_name_snapshot
+            if device_token_hash:
+                existing.device_token_hash = device_token_hash
             await session.commit()
+        else:
+            changed = False
+            if device_token_hash and not existing.device_token_hash:
+                existing.device_token_hash = device_token_hash
+                changed = True
+            if username_snapshot and existing.username_snapshot != username_snapshot:
+                existing.username_snapshot = username_snapshot
+                changed = True
+            if (
+                display_name_snapshot
+                and existing.display_name_snapshot != display_name_snapshot
+            ):
+                existing.display_name_snapshot = display_name_snapshot
+                changed = True
+            if changed:
+                await session.commit()
         return existing
 
     ban = Ban(
         telegram_user_id=telegram_user_id,
         fingerprint_hash=fingerprint_hash,
+        device_token_hash=device_token_hash,
         stylometry_hash=stylo_hash,
         ip_hash=ip_hash,
         reason=reason,
@@ -70,6 +94,8 @@ async def _upsert_ban_for_fingerprint(
         severity=severity.value,
         channel_id=channel_id,
         shared=policy.share_bans_to_network,
+        username_snapshot=username_snapshot,
+        display_name_snapshot=display_name_snapshot,
     )
     session.add(ban)
     await session.commit()
@@ -97,11 +123,20 @@ async def record_ban(
     reason: str = "admin_ban",
     category: BanCategory = BanCategory.OTHER,
     severity: BanSeverity = BanSeverity.MEDIUM,
+    fingerprint_hash: str | None = None,
+    ip_hash: str | None = None,
+    device_token_hash: str | None = None,
+    username_snapshot: str | None = None,
+    display_name_snapshot: str | None = None,
 ) -> str:
     """Persist bans for ALL known device fingerprints; returns primary fingerprint hash.
 
     Cross-device coverage: if the user verified on both mobile and desktop, a ban
     record is created for each fingerprint so rejoining on either device is blocked.
+
+    When no Profile exists yet (verify-flow auto-BLOCK), pass the submit-time
+    ``fingerprint_hash`` / ``ip_hash`` / ``device_token_hash`` so the device itself
+    is banned — not a synthetic hash of the Telegram user id.
     """
     profiles = (
         await session.scalars(select(Profile).where(Profile.telegram_user_id == telegram_user_id))
@@ -126,19 +161,22 @@ async def record_ban(
     stylo_hash = stylometry_hash(stylo.feature_vector) if stylo and stylo.feature_vector else None
 
     if not profiles:
-        fingerprint_hash = hash_fingerprint(str(telegram_user_id))
+        device_hash = fingerprint_hash or hash_fingerprint(str(telegram_user_id))
         await _upsert_ban_for_fingerprint(
             session,
             telegram_user_id=telegram_user_id,
-            fingerprint_hash=fingerprint_hash,
+            fingerprint_hash=device_hash,
             stylo_hash=stylo_hash,
-            ip_hash=None,
+            ip_hash=ip_hash,
             reason=reason,
             category=category,
             severity=severity,
             channel_id=channel_id,
+            device_token_hash=device_token_hash,
+            username_snapshot=username_snapshot,
+            display_name_snapshot=display_name_snapshot,
         )
-        return fingerprint_hash
+        return device_hash
 
     primary_hash = profiles[0].fingerprint_hash
     for profile in profiles:
@@ -152,6 +190,11 @@ async def record_ban(
             category=category,
             severity=severity,
             channel_id=channel_id,
+            device_token_hash=profile.device_token_hash or device_token_hash,
+            username_snapshot=profile.username_snapshot or username_snapshot,
+            display_name_snapshot=(
+                profile.display_name_snapshot or display_name_snapshot
+            ),
         )
         profile.status = "banned"
 

@@ -115,6 +115,8 @@ async def find_watcher_matches(
                         "ban_fingerprint": ban.fingerprint_hash,
                         "score": score,
                         "reason": "stylometry_match",
+                        "banned_username": ban.username_snapshot,
+                        "banned_display_name": ban.display_name_snapshot,
                     }
                 )
                 break

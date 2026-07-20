@@ -12,7 +12,7 @@ from telegram.constants import ChatType
 
 from singulr.bot.handlers import apply_verification_decision, on_channel_message, on_join_request, start_command
 from singulr.config import get_settings
-from singulr.models import MessageLog, StylometryProfile
+from singulr.models import MessageLog, Profile, StylometryProfile
 from singulr.services.tokens import TokenRateLimitError
 
 
@@ -139,17 +139,25 @@ async def test_on_join_request_restricts_and_dms_verify_link(
     update.chat_join_request = request
     context = MagicMock()
     context.application = _mock_app()
+    context.application.bot.get_user_profile_photos = AsyncMock(
+        return_value=MagicMock(total_count=0)
+    )
 
     with patch("singulr.bot.handlers.SessionLocal") as session_local:
         session = AsyncMock()
         session_local.return_value.__aenter__ = AsyncMock(return_value=session)
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
-        with patch("singulr.bot.handlers.create_token", new_callable=AsyncMock, return_value="join-tok"):
+        with patch(
+            "singulr.bot.handlers.create_token",
+            new_callable=AsyncMock,
+            return_value="join-tok",
+        ) as create:
             await on_join_request(update, context)
 
     mock_restrict.assert_awaited_once_with(context.application, -100200, 5004)
     mock_dm.assert_awaited_once()
     assert "join-tok" in mock_dm.await_args.args[2]
+    assert create.await_args.kwargs["join_has_profile_photo"] is False
 
 
 @pytest.mark.asyncio
@@ -195,6 +203,7 @@ async def test_on_channel_message_logs_stylometry_profile(
     user = User(id=8001, is_bot=False, first_name="Poster")
     chat = Chat(id=-100300, type=ChatType.CHANNEL)
     message = MagicMock()
+    message.message_id = 321
     message.text = "Hello this is a test message for the channel watcher today."
     update = MagicMock()
     update.effective_message = message
@@ -208,11 +217,75 @@ async def test_on_channel_message_logs_stylometry_profile(
         await on_channel_message(update, context)
 
     log_count = await db_session.scalar(select(func.count()).select_from(MessageLog))
+    log = await db_session.scalar(select(MessageLog))
     profile = await db_session.get(StylometryProfile, 8001)
     assert log_count == 1
+    assert log is not None
+    assert log.channel_id == -100300
+    assert log.message_id == 321
+    assert log.display_name_snapshot == "Poster"
     assert profile is not None
     assert profile.message_count == 1
     assert profile.feature_vector
+
+
+@pytest.mark.asyncio
+async def test_on_channel_message_logs_identity_change_once(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A changed username/display name is logged once and snapshots are updated."""
+    monkeypatch.setenv("CHANNEL_ID", "-100300")
+    get_settings.cache_clear()
+    db_session.add(
+        Profile(
+            telegram_user_id=8005,
+            channel_id=-100300,
+            fingerprint_hash="0x" + "ab" * 32,
+            keystroke_profile={},
+            device_type="mobile",
+            username_snapshot="old_name",
+            display_name_snapshot="Old Name",
+        )
+    )
+    await db_session.commit()
+
+    user = User(
+        id=8005,
+        is_bot=False,
+        first_name="New",
+        last_name="Name",
+        username="new_name",
+    )
+    chat = Chat(id=-100300, type=ChatType.CHANNEL)
+    message = MagicMock(text="This message is long enough to build a style profile.")
+    update = MagicMock(
+        effective_message=message,
+        effective_user=user,
+        effective_chat=chat,
+    )
+    context = MagicMock()
+    context.application = _mock_app()
+    log_change = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_change)
+
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_channel_message(update, context)
+        await on_channel_message(update, context)
+
+    log_change.assert_awaited_once()
+    assert log_change.await_args.args[1] == "IDENTITY_CHANGE"
+    body = log_change.await_args.kwargs["body"]
+    assert "@old_name" in body
+    assert "@new_name" in body
+    profile = await db_session.scalar(
+        select(Profile).where(Profile.telegram_user_id == 8005)
+    )
+    assert profile is not None
+    assert profile.username_snapshot == "new_name"
+    assert profile.display_name_snapshot == "New Name"
 
 
 def _make_group_message_update(user_id: int, chat_id: int, text: str) -> MagicMock:

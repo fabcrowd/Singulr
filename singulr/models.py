@@ -26,6 +26,7 @@ class VerificationToken(Base):
     join_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     join_display_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     join_language_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    join_has_profile_photo: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     join_channel_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
     social_profile_cache: Mapped[dict[str, Any] | None] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=True
@@ -77,9 +78,13 @@ class Profile(Base):
     # Internal person cluster; NULL until first resolution/backfill.
     identity_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     fingerprint_hash: Mapped[str] = mapped_column(String(66), index=True)
+    device_token_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     keystroke_profile: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
     device_type: Mapped[str] = mapped_column(String(16))
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
+    fingerprint_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="approved")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -97,8 +102,11 @@ class Ban(Base):
     # channel's sharing setting at ban time). Legacy rows default to shared.
     shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     fingerprint_hash: Mapped[str] = mapped_column(String(66), unique=True, index=True)
+    device_token_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     stylometry_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
+    username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     reason: Mapped[str] = mapped_column(Text, default="")
     category: Mapped[str] = mapped_column(
         String(32), default=BanCategory.OTHER.value, server_default=BanCategory.OTHER.value
@@ -147,6 +155,10 @@ class MessageLog(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     message_features: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -25,23 +25,21 @@ async def resolve_identity(
     *,
     telegram_user_id: int,
     fingerprint_hash: str,
+    device_token_hash: str | None = None,
 ) -> str:
     """Return the identity for this account+device, minting or merging as needed.
 
-    Any profile sharing the account or the fingerprint is hard evidence of the
-    same person. A verification that bridges two existing identities merges
-    them (oldest identity id wins) with an audit log entry.
+    Any profile sharing the account, fingerprint, or durable device token is
+    hard evidence of the same person. A verification that bridges two existing
+    identities merges them (oldest identity id wins) with an audit log entry.
     """
-    related = (
-        await session.scalars(
-            select(Profile).where(
-                or_(
-                    Profile.telegram_user_id == telegram_user_id,
-                    Profile.fingerprint_hash == fingerprint_hash,
-                )
-            )
-        )
-    ).all()
+    clauses = [
+        Profile.telegram_user_id == telegram_user_id,
+        Profile.fingerprint_hash == fingerprint_hash,
+    ]
+    if device_token_hash:
+        clauses.append(Profile.device_token_hash == device_token_hash)
+    related = (await session.scalars(select(Profile).where(or_(*clauses)))).all()
     existing_ids = sorted({p.identity_id for p in related if p.identity_id})
 
     if not existing_ids:

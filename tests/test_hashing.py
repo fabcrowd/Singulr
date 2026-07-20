@@ -20,12 +20,20 @@ def test_hash_ip_prefixes_and_hides_raw_address() -> None:
     assert hash_ip(raw) == hash_ip(raw)
 
 
-def test_hash_fingerprint_includes_request_id_when_present() -> None:
-    """Fingerprint hash changes when request_id is provided."""
+def test_hash_device_token_is_stable_and_namespaced() -> None:
+    """Device tokens hash stably and differently from raw visitor fingerprints."""
+    from singulr.services.hashing import hash_device_token
+
+    assert hash_device_token("abc1234567890123") == hash_device_token("abc1234567890123")
+    assert hash_device_token("abc1234567890123") != hash_fingerprint("abc1234567890123")
+
+
+def test_hash_fingerprint_ignores_request_id() -> None:
+    """Fingerprint hash is stable across FingerprintJS request sessions."""
     base = hash_fingerprint("visitor-1")
     with_request = hash_fingerprint("visitor-1", "req-abc")
-    assert base != with_request
-    assert hash_fingerprint("visitor-1", "req-abc") == with_request
+    assert base == with_request
+    assert hash_fingerprint("visitor-1", "req-abc") == hash_fingerprint("visitor-1", "req-xyz")
 
 
 def test_hash_payload_is_stable_for_key_order() -> None:

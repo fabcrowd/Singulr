@@ -124,7 +124,7 @@ async def test_wizard_state_transitions_to_confirm() -> None:
     assert state == WizardState.OPS_CHAT
 
     context.user_data[WIZARD_EVASION_KEY] = "flag_medium"
-    ops_update = _callback_update("sec_ops_skip")
+    ops_update = _callback_update("sec_ops_log")
     with patch("singulr.bot.security_wizard.get_settings") as mock_settings:
         mock_settings.return_value.admin_ops_chat_id = 0
         mock_settings.return_value.log_channel_id = 0

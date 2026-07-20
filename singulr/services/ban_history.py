@@ -18,7 +18,14 @@ def format_ban_history_list(bans: list[Ban]) -> str:
         reason = ban.reason.strip() or ban.category
         status_note = f" [{ban.status}]" if ban.status != "active" else ""
         origin = f" in channel {ban.channel_id}" if ban.channel_id else ""
+        identity_parts = [
+            f"@{ban.username_snapshot}" if ban.username_snapshot else None,
+            ban.display_name_snapshot,
+        ]
+        known_identity = " / ".join(part for part in identity_parts if part)
+        identity_note = f" — {known_identity}" if known_identity else ""
         lines.append(
-            f"• Banned on {date_label}{origin} for {reason} ({ban.category}){status_note}"
+            f"• Banned on {date_label}{origin} for {reason} "
+            f"({ban.category}){status_note}{identity_note}"
         )
     return "\n".join(lines)

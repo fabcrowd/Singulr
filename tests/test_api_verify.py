@@ -397,7 +397,9 @@ async def test_submit_rejects_reused_token(
         json=_submit_body(token, challenge_proof=proof),
     )
     assert second.status_code == 410
-    assert second.json()["detail"] == "link_expired"
+    detail = second.json()["detail"]
+    assert detail["code"] == "link_expired"
+    assert "channel_url" in detail
 
 
 @pytest.mark.asyncio
@@ -441,7 +443,40 @@ async def test_precheck_returns_410_for_expired_token(
     )
 
     assert response.status_code == 410
-    assert response.json()["detail"] == "link_expired"
+    detail = response.json()["detail"]
+    assert detail["code"] == "link_expired"
+    assert "channel_url" in detail
+
+
+@pytest.mark.asyncio
+async def test_precheck_returns_channel_context_for_used_token(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Used tokens return expired payload with channel title and deep link."""
+    token = await create_token(
+        db_session,
+        telegram_user_id=226,
+        channel_id=-1004328894858,
+        join_channel_title="Singulr-test-main",
+    )
+    row = await db_session.scalar(
+        select(VerificationToken).where(VerificationToken.token == token)
+    )
+    assert row is not None
+    row.used = True
+    await db_session.commit()
+
+    response = await api_client.post(
+        "/api/verify/precheck",
+        json={"token": token, "visitor_id": _VISITOR_ID, "request_id": "req-used"},
+    )
+
+    assert response.status_code == 410
+    detail = response.json()["detail"]
+    assert detail["code"] == "link_expired"
+    assert detail["channel_title"] == "Singulr-test-main"
+    assert detail["channel_url"] == "https://t.me/c/4328894858"
 
 
 @pytest.mark.asyncio
@@ -527,12 +562,20 @@ async def test_submit_stamps_profile_with_token_channel(
     db_session: AsyncSession,
 ) -> None:
     """Approved verification records which channel the profile was verified for."""
-    token = await create_token(db_session, telegram_user_id=334, channel_id=-1002000000111)
+    token = await create_token(
+        db_session,
+        telegram_user_id=334,
+        channel_id=-1002000000111,
+        join_username="known_handle",
+        join_display_name="Known Person",
+    )
     proof = await challenge_proof_for(api_client, token)
+    body = _submit_body(token, challenge_proof=proof)
+    body["fingerprint_confidence"] = 0.83
 
     response = await api_client.post(
         "/api/verify/submit",
-        json=_submit_body(token, challenge_proof=proof),
+        json=body,
     )
 
     assert response.status_code == 200
@@ -542,6 +585,9 @@ async def test_submit_stamps_profile_with_token_channel(
     )
     assert profile is not None
     assert profile.channel_id == -1002000000111
+    assert profile.username_snapshot == "known_handle"
+    assert profile.display_name_snapshot == "Known Person"
+    assert profile.fingerprint_confidence == pytest.approx(0.83)
 
 
 @pytest.mark.asyncio

@@ -11,9 +11,19 @@ def sha256_hex(value: str) -> str:
 
 
 def hash_fingerprint(visitor_id: str, request_id: str | None = None) -> str:
-    """Normalize FingerprintJS visitor id to a stored hash."""
-    raw = f"{visitor_id}:{request_id or ''}"
-    return f"0x{sha256_hex(raw)}"
+    """Normalize FingerprintJS visitor id to a stored device hash.
+
+    ``request_id`` is accepted for call-site compatibility but intentionally
+    ignored: FingerprintJS request IDs change every session, so mixing them
+    into the hash would break ban-evasion and multi-account matching.
+    """
+    _ = request_id
+    return f"0x{sha256_hex(visitor_id)}"
+
+
+def hash_device_token(device_token: str) -> str:
+    """Hash a first-party localStorage device token for durable rejoin detection."""
+    return f"0x{sha256_hex(f'singulr-dt:{device_token.strip()}')}"
 
 
 def hash_ip(ip_address: str) -> str:

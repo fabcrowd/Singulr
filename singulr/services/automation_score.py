@@ -26,30 +26,44 @@ class AutomationOutcome:
     reason: str
 
 
-def compute_automation_score(env_flags: dict | None, factors: list[str]) -> int:
-    """Sum weighted automation signals from env flags and keystroke risk labels."""
-    score = 0
+def compute_automation_signals(
+    env_flags: dict | None, factors: list[str]
+) -> list[tuple[str, int]]:
+    """Return named automation signals with their point weights.
+
+    Zero plugins and a single configured language are normal on phones
+    (mobile browsers report no plugins; most phones ship one language),
+    so those two signals only score on desktop devices.
+    """
+    signals: list[tuple[str, int]] = []
     if env_flags:
+        is_mobile = env_flags.get("device_type") == "mobile"
         if env_flags.get("webdriver"):
-            score += WEBDRIVER_SCORE
+            signals.append(("webdriver", WEBDRIVER_SCORE))
         if env_flags.get("headless_ua"):
-            score += HEADLESS_UA_SCORE
-        plugins = env_flags.get("plugins_count")
-        if plugins is not None and int(plugins) == 0:
-            score += ZERO_PLUGINS_SCORE
-        languages = env_flags.get("languages_count")
-        if languages is not None and int(languages) <= 1:
-            score += LOW_LANGUAGES_SCORE
+            signals.append(("headless_ua", HEADLESS_UA_SCORE))
+        if not is_mobile:
+            plugins = env_flags.get("plugins_count")
+            if plugins is not None and int(plugins) == 0:
+                signals.append(("zero_plugins", ZERO_PLUGINS_SCORE))
+            languages = env_flags.get("languages_count")
+            if languages is not None and int(languages) <= 1:
+                signals.append(("single_language", LOW_LANGUAGES_SCORE))
         if env_flags.get("outer_dims_zero"):
-            score += OUTER_DIMS_ZERO_SCORE
+            signals.append(("outer_dims_zero", OUTER_DIMS_ZERO_SCORE))
         renderer = str(env_flags.get("webgl_renderer") or "").lower()
         if renderer and any(token in renderer for token in _SOFTWARE_RENDERERS):
-            score += SOFTWARE_RENDERER_SCORE
+            signals.append(("software_renderer", SOFTWARE_RENDERER_SCORE))
     if "synthetic_keystroke" in factors:
-        score += SYNTHETIC_KEYSTROKE_SCORE
+        signals.append(("synthetic_keystroke", SYNTHETIC_KEYSTROKE_SCORE))
     if "too_fast_verify" in factors:
-        score += TOO_FAST_VERIFY_SCORE
-    return score
+        signals.append(("too_fast_verify", TOO_FAST_VERIFY_SCORE))
+    return signals
+
+
+def compute_automation_score(env_flags: dict | None, factors: list[str]) -> int:
+    """Sum weighted automation signals from env flags and keystroke risk labels."""
+    return sum(points for _, points in compute_automation_signals(env_flags, factors))
 
 
 def resolve_automation_outcome(

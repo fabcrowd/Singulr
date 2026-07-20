@@ -38,6 +38,18 @@ def test_keystroke_similarity_requires_matching_device_type() -> None:
     assert keystroke_similarity(desktop_a, mobile) == 0.0
 
 
+def test_keystroke_similarity_requires_matching_capture_method() -> None:
+    """Virtual-keyboard input timing is not compared to physical key events."""
+    key_events = build_keystroke_profile(
+        _DESKTOP_KEYSTROKES, "mobile", capture_method="key_events"
+    )
+    input_timing = build_keystroke_profile(
+        _DESKTOP_KEYSTROKES, "mobile", capture_method="input_timing"
+    )
+
+    assert keystroke_similarity(key_events, input_timing) == 0.0
+
+
 def test_build_keystroke_profile_includes_rhythm_hash() -> None:
     """Profiles package rhythm stats and a stable rhythm hash."""
     profile = build_keystroke_profile(_DESKTOP_KEYSTROKES, "desktop", wpm=42.0, error_count=1)

@@ -212,6 +212,15 @@ async def upsert_channel_security_settings(
     return row
 
 
+def format_policy_short_summary(row: ChannelSecuritySettings) -> str:
+    """One-line policy summary for /setup status."""
+    preset = (row.security_preset or "balanced").title()
+    network = (row.network_registry_mode or "read").replace("_", "+")
+    social = "social on" if row.social_profiling_enabled else "social off"
+    automation = row.automation_flag_mode or get_settings().default_automation_flag_mode
+    return f"{preset} · network {network} · {social} · automation {automation}"
+
+
 def format_policy_summary(row: ChannelSecuritySettings) -> str:
     """Human-readable summary for wizard confirmation."""
     ops = row.admin_ops_chat_id if row.admin_ops_chat_id else "(not set)"

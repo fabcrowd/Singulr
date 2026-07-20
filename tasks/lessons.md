@@ -59,4 +59,31 @@ Failures and patterns the agent must not repeat. Updated automatically on `orche
 - **Fix:** `tasks/HANDOFF_SUMMARY.md` read on wake, overwritten on sleep; tick prompt requires ≥2 slices per turn when backlog exists.
 - **Guard:** IT_LOOP_PROMPT.md build session rules; REPO_LEAD points at handoff file.
 
+### 2026-07-19 — local-dev — PUBLIC_BASE_URL LAN override for phone testing
+- **Symptom:** Verify links used `http://localhost:8000`; phone on same Wi‑Fi could not load the page.
+- **Fix:** Set `.env` `PUBLIC_BASE_URL=http://<PC-LAN-IP>:8000` for LAN testing (check with `ipconfig`; was `192.168.1.242`, currently `192.168.1.22`); restart uvicorn. Allow TCP 8000 inbound in Windows Firewall (Private network) if phone still cannot connect.
+- **Guard:** **Revert when done:** `PUBLIC_BASE_URL=http://localhost:8000` in `.env` + restart uvicorn. Comment in `.env` marks the temp override.
+
+### 2026-07-19 — verify — localStorage device token for ban evasion
+- **Goal:** Catch banned users rejoining with a new Telegram number on the same browser (most never clear site data).
+- **Fix:** Client stores `singulr_device_token` in localStorage; server hashes it, stores on Profile/Ban, blocks on `exact_device_token_match`, holds multi-account on matching approved token.
+- **Guard:** Complements FingerprintJS visitor id; lost only if site data cleared or different browser/device.
+
+---
+- **Symptom:** Same phone / FingerprintJS visitorId produced a new `fingerprint_hash` every session when `request_id` was included; auto-BLOCK without a Profile banned `hash(telegram_user_id)` instead of the device; second TG account on an already-approved device could APPROVE.
+- **Fix:** `hash_fingerprint` hashes visitor_id only; verify BLOCK passes real `fingerprint_hash`+`ip_hash` into `record_ban`; matching holds PENDING on `multi_account_fingerprint` when another approved Profile shares the device hash.
+- **Guard:** Regression suite `tests/test_fingerprint_stability.py`. Same-WiFi alone still only FLAGS via `ip_velocity` (by design — shared NAT).
+
+---
+- **Symptom:** Phone loads `http://192.168.x.x:8000/verify?...`, user types sentence + accepts TOS, taps Continue → button disables, nothing happens. Server logs show precheck 200s but **no** `/api/verify/submit`.
+- **Cause:** (1) Mobile browsers / Telegram WebView on non-HTTPS may expose a broken `crypto.subtle` that hangs or throws before fallback. (2) Phone cached an older `verify.js` (second open often skips re-fetching `/static/verify.js`).
+- **Fix:** Skip SubtleCrypto unless `isSecureContext`; always fall back to pure-JS HMAC; cache-bust `verify.js?v=…`; `Cache-Control: no-store` on `/verify`; show "Submitting…" while in flight.
+- **Guard:** Hard-refresh or use a fresh join link after JS changes; check uvicorn for `POST /api/verify/submit` to confirm the click reached the server.
+
+---
+- **Symptom:** Admin risk card said "Bot/automation probability: 1000%" for a normal phone, with no explanation of why.
+- **Cause:** (1) `automation_score` is 0–100 but the humanizer formatted it with `:.0%` (×100 → 10 became 1000%). (2) Score of 10 came from `languages_count <= 1`, and phones also report `plugins_count == 0` — both phone-normal, yet any factor triggers FLAG. (3) No per-signal breakdown was ever emitted.
+- **Fix:** Render `N/100 (low/moderate/high)`; emit `automation_signal:<name>:+<pts>` factors with human labels; skip zero-plugins / single-language signals when `device_type == "mobile"` (verify.py now injects device_type into env_flags).
+- **Guard:** `tests/test_automation_explain.py`. When adding scored signals, always add a named signal + label — never a bare number in admin output. Watch the 0–1 vs 0–100 scale mismatch when formatting percentages.
+
 ---

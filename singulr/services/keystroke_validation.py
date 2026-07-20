@@ -76,7 +76,10 @@ def keystroke_risk_factors(keystrokes: list[dict[str, Any]]) -> list[str]:
 def keystroke_risk_factors_from_profile(profile: dict[str, Any]) -> list[str]:
     """Derive keystroke risk labels from a built keystroke profile."""
     factors: list[str] = []
-    if profile.get("keystroke_count", 0) >= 4:
+    if (
+        profile.get("capture_method", "key_events") == "key_events"
+        and profile.get("keystroke_count", 0) >= 4
+    ):
         cv = profile.get("flight_cv")
         if cv is not None and cv < MIN_FLIGHT_CV:
             factors.append("synthetic_keystroke")

@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     stylometry_similarity_threshold: float = 0.80
     ban_evasion_auto_deny_threshold: float = 0.92
     local_similarity_flag_threshold: float = 0.85
+    evasion_pending_threshold: int = 70
+    evasion_flag_threshold: int = 40
     default_security_preset: str = "balanced"
     default_network_registry_mode: str = "read_write"
     # Cross-channel attempt intelligence: how far back caught attempts count,

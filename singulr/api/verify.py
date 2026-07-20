@@ -20,13 +20,14 @@ from singulr.services.bans import record_ban as persist_ban
 from singulr.services.client_ip import resolve_client_ip
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
-from singulr.services.hashing import hash_fingerprint, hash_ip
+from singulr.services.hashing import hash_device_token, hash_fingerprint, hash_ip
 from singulr.services.identity import resolve_identity
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
 from singulr.services.reverification import STATUS_APPROVED, get_profile, is_reverification_required
 from singulr.services.rate_limit import allow_precheck_for_token, allow_verify_request
-from singulr.services.tokens import validate_token, claim_verification_token
+from singulr.services.tokens import lookup_token, validate_token, claim_verification_token
+from singulr.services.telegram_actions import channel_open_link
 from singulr.services.keystroke_validation import submit_body_too_large
 from singulr.services.verify_ban import block_ban_taxonomy
 from singulr.services.verify_session import (
@@ -45,6 +46,8 @@ class PrecheckBody(BaseModel):
     token: str
     visitor_id: str
     request_id: str | None = None
+    fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    device_token: str | None = Field(default=None, max_length=128)
 
 
 class EnvFlags(BaseModel):
@@ -64,7 +67,12 @@ class SubmitBody(BaseModel):
     token: str
     visitor_id: str
     request_id: str | None = None
+    fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    device_token: str | None = Field(default=None, max_length=128)
     device_type: str = Field(pattern="^(mobile|desktop)$")
+    capture_method: str = Field(
+        default="key_events", pattern="^(key_events|input_timing)$"
+    )
     typed_text: str = Field(max_length=2048)
     keystrokes: list[dict[str, Any]] = Field(max_length=500)
     wpm: float | None = None
@@ -72,6 +80,25 @@ class SubmitBody(BaseModel):
     privacy_accepted: bool = False
     env_flags: EnvFlags | None = None
     challenge_proof: str = ""
+
+
+def _normalize_device_token(raw: str | None) -> str | None:
+    """Accept durable localStorage tokens; reject empty/garbage values."""
+    if not raw:
+        return None
+    token = raw.strip()
+    if len(token) < 16 or len(token) > 128:
+        return None
+    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+    if any(ch not in allowed for ch in token):
+        return None
+    return token
+
+
+def _device_token_hash(raw: str | None) -> str | None:
+    """Hash a validated device token, or None when absent."""
+    token = _normalize_device_token(raw)
+    return hash_device_token(token) if token else None
 
 
 class InternalBanBody(BaseModel):
@@ -101,6 +128,40 @@ def _enforce_verify_rate_limit(request: Request) -> None:
 def _allow_visitor_id_rebind(bound: str, visitor_id: str) -> bool:
     """Allow upgrading from fallback fingerprint visitor id to FingerprintJS id."""
     return bound.startswith("fb_") and not visitor_id.startswith("fb_")
+
+
+def _channel_link_fallback(channel_id: int) -> str:
+    """Build a t.me deep link from a Telegram chat id when bot metadata is unavailable."""
+    cid = str(channel_id)
+    if cid.startswith("-100"):
+        return f"https://t.me/c/{cid[4:]}"
+    if cid.startswith("-"):
+        return f"https://t.me/c/{cid[1:]}"
+    return f"https://t.me/c/{cid}"
+
+
+async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str]:
+    """Payload for expired or already-used verification links."""
+    row = await lookup_token(session, token)
+    detail: dict[str, str] = {
+        "code": "link_expired",
+        "message": "This verification link is no longer valid.",
+    }
+    if row is None:
+        return detail
+    channel_title = (row.join_channel_title or "").strip() or "the channel"
+    detail["channel_title"] = channel_title
+    channel_url: str | None = None
+    app = get_application()
+    if app is not None:
+        channel_url = await channel_open_link(app, row.channel_id)
+    detail["channel_url"] = channel_url or _channel_link_fallback(row.channel_id)
+    return detail
+
+
+async def _raise_link_expired(session: AsyncSession, token: str) -> None:
+    """Raise HTTP 410 with channel context so the verify page can guide the user."""
+    raise HTTPException(status_code=410, detail=await _stale_link_detail(session, token))
 
 
 def _bind_precheck_visitor_id(token_row: Any, visitor_id: str) -> None:
@@ -216,12 +277,13 @@ async def precheck(
     _enforce_precheck_token_rate_limit(body.token)
     token_row = await validate_token(session, body.token)
     if not token_row:
-        raise HTTPException(status_code=410, detail="link_expired")
+        await _raise_link_expired(session, body.token)
 
     _bind_precheck_visitor_id(token_row, body.visitor_id)
 
     fingerprint_hash = hash_fingerprint(body.visitor_id, body.request_id)
     ip_hash = hash_ip(_client_ip(request))
+    device_token_hash = _device_token_hash(body.device_token)
 
     policy = await get_effective_channel_policy(session, token_row.channel_id)
     session.add(
@@ -240,10 +302,12 @@ async def precheck(
         _chain,
         telegram_user_id=token_row.telegram_user_id,
         fingerprint_hash=fingerprint_hash,
+        fingerprint_confidence=body.fingerprint_confidence,
         ip_hash=ip_hash,
         channel_id=token_row.channel_id,
         policy=policy,
         token_row=token_row,
+        device_token_hash=device_token_hash,
     )
 
     if result.decision == Decision.BLOCK:
@@ -279,7 +343,7 @@ async def submit(
 
     token_row = await validate_token(session, body.token)
     if not token_row:
-        raise HTTPException(status_code=410, detail="link_expired")
+        await _raise_link_expired(session, body.token)
 
     if not verify_challenge_proof(
         token_row.verify_challenge_secret,
@@ -299,17 +363,23 @@ async def submit(
 
     token_row = await claim_verification_token(session, body.token)
     if not token_row:
-        raise HTTPException(status_code=410, detail="link_expired")
+        await _raise_link_expired(session, body.token)
 
     fingerprint_hash = hash_fingerprint(body.visitor_id, body.request_id)
     ip_hash = hash_ip(_client_ip(request))
+    device_token_hash = _device_token_hash(body.device_token)
     keystroke_profile = build_keystroke_profile(
         body.keystrokes,
         body.device_type,
         wpm=body.wpm,
         error_count=body.error_count,
+        capture_method=body.capture_method,
     )
     env_flags = body.env_flags.model_dump() if body.env_flags else None
+    if env_flags is not None:
+        # Automation scoring discounts phone-normal signals (zero plugins,
+        # single language), so it needs to know the device class.
+        env_flags["device_type"] = body.device_type
 
     if visitor_mismatch:
         result = MatchResult(
@@ -323,12 +393,14 @@ async def submit(
             _chain,
             telegram_user_id=token_row.telegram_user_id,
             fingerprint_hash=fingerprint_hash,
+            fingerprint_confidence=body.fingerprint_confidence,
             ip_hash=ip_hash,
             keystroke_profile=keystroke_profile,
             env_flags=env_flags,
             channel_id=token_row.channel_id,
             policy=policy,
             token_row=token_row,
+            device_token_hash=device_token_hash,
         )
 
     session.add(
@@ -361,6 +433,11 @@ async def submit(
             reason=ban_reason,
             category=category,
             severity=severity,
+            fingerprint_hash=fingerprint_hash,
+            ip_hash=ip_hash,
+            device_token_hash=device_token_hash,
+            username_snapshot=token_row.join_username,
+            display_name_snapshot=token_row.join_display_name,
         )
         payload = _decision_payload(
             decision="block",
@@ -392,6 +469,11 @@ async def submit(
         existing_profile.keystroke_profile = keystroke_profile
         existing_profile.ip_hash = ip_hash
         existing_profile.channel_id = token_row.channel_id
+        existing_profile.fingerprint_confidence = body.fingerprint_confidence
+        existing_profile.username_snapshot = token_row.join_username
+        existing_profile.display_name_snapshot = token_row.join_display_name
+        if device_token_hash:
+            existing_profile.device_token_hash = device_token_hash
         if is_reverification_required(existing_profile):
             existing_profile.status = STATUS_APPROVED
     else:
@@ -400,9 +482,13 @@ async def submit(
                 telegram_user_id=token_row.telegram_user_id,
                 channel_id=token_row.channel_id,
                 fingerprint_hash=fingerprint_hash,
+                device_token_hash=device_token_hash,
                 keystroke_profile=keystroke_profile,
                 device_type=body.device_type,
                 ip_hash=ip_hash,
+                fingerprint_confidence=body.fingerprint_confidence,
+                username_snapshot=token_row.join_username,
+                display_name_snapshot=token_row.join_display_name,
                 status=STATUS_APPROVED,
             )
         )
@@ -412,6 +498,7 @@ async def submit(
         session,
         telegram_user_id=token_row.telegram_user_id,
         fingerprint_hash=fingerprint_hash,
+        device_token_hash=device_token_hash,
     )
 
     if policy.network_registry_mode != "off":

@@ -14,7 +14,7 @@ const token = params.get("token");
 
 const $ = (id) => document.getElementById(id);
 
-const states = ["loading", "blocked", "pending", "form", "success", "error"];
+const states = ["loading", "blocked", "expired", "pending", "form", "success", "error"];
 
 
 
@@ -22,6 +22,75 @@ function show(id) {
 
   states.forEach((s) => $(s).classList.toggle("hidden", s !== id));
 
+}
+
+
+
+async function readErrorDetail(res) {
+  try {
+    const body = await res.json();
+    return body.detail ?? null;
+  } catch (err) {
+    console.warn("verify error body unreadable", err);
+    return null;
+  }
+}
+
+
+
+function isLinkExpiredDetail(detail, status) {
+  if (status === 410) return true;
+  if (typeof detail === "string") return detail === "link_expired";
+  if (detail && typeof detail === "object") return detail.code === "link_expired";
+  return false;
+}
+
+
+
+function showExpiredLink(detail) {
+  const channelTitle =
+    detail && typeof detail === "object" && detail.channel_title
+      ? detail.channel_title
+      : null;
+  const channelUrl =
+    detail && typeof detail === "object" && detail.channel_url
+      ? detail.channel_url
+      : null;
+
+  $("expired-text").textContent =
+    (detail && typeof detail === "object" && detail.message) ||
+    "This verification link is no longer valid.";
+
+  if (channelTitle) {
+    $("expired-instructions").textContent =
+      `Return to ${channelTitle} in Telegram and request to join again. The bot will send a new verification link to your DMs.`;
+  } else {
+    $("expired-instructions").textContent =
+      "Return to the channel in Telegram and request to join again. The bot will send a new verification link to your DMs.";
+  }
+
+  const link = $("channel-link");
+  if (channelUrl) {
+    link.href = channelUrl;
+    link.textContent = channelTitle ? `Open ${channelTitle}` : "Open channel in Telegram";
+    link.classList.remove("hidden");
+  } else {
+    link.classList.add("hidden");
+  }
+
+  show("expired");
+}
+
+
+
+async function handlePrecheckFailure(res) {
+  const detail = await readErrorDetail(res);
+  if (isLinkExpiredDetail(detail, res.status)) {
+    showExpiredLink(detail);
+    return true;
+  }
+  show("blocked");
+  return true;
 }
 
 
@@ -90,6 +159,30 @@ function collectEnvFlags() {
 
 
 
+/** Durable first-party device id (most users never clear site data). */
+const DEVICE_TOKEN_KEY = "singulr_device_token";
+
+function getOrCreateDeviceToken() {
+  try {
+    const existing = localStorage.getItem(DEVICE_TOKEN_KEY);
+    if (existing && /^[A-Za-z0-9_-]{16,128}$/.test(existing)) {
+      return existing;
+    }
+    const created =
+      (globalThis.crypto && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : null) ||
+      `dt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(DEVICE_TOKEN_KEY, created);
+    return created;
+  } catch (err) {
+    console.warn("device token unavailable", err);
+    return null;
+  }
+}
+
+
+
 /** Fallback visitor id when FingerprintJS is not configured. */
 
 function fallbackVisitorId() {
@@ -126,47 +219,168 @@ function fallbackVisitorId() {
 
 
 
+/** True when SubtleCrypto is safe to use (HTTPS or localhost). */
+function canUseSubtleCrypto() {
+  return Boolean(globalThis.isSecureContext && globalThis.crypto?.subtle);
+}
+
+/** HMAC-SHA256 hex digest; SubtleCrypto on secure contexts, pure JS otherwise. */
+async function hmacSha256Hex(key, message) {
+  if (!key) {
+    throw new Error("challenge_secret_missing");
+  }
+  if (canUseSubtleCrypto()) {
+    try {
+      const enc = new TextEncoder();
+      const cryptoKey = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(key),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      );
+      const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(message));
+      return Array.from(new Uint8Array(sig))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    } catch (err) {
+      console.warn("SubtleCrypto HMAC failed, using pure JS", err);
+    }
+  }
+  return pureHmacSha256Hex(key, message);
+}
+
 /** HMAC proof binding token + visitor_id to the precheck-issued secret. */
-
 async function computeChallengeProof(secret, verifyToken, visitorId) {
+  return hmacSha256Hex(secret, `${verifyToken}:${visitorId}`);
+}
 
+/** Pure-JS HMAC-SHA256 for LAN HTTP dev (no secure context / no crypto.subtle). */
+function pureHmacSha256Hex(key, message) {
   const enc = new TextEncoder();
+  let keyBytes = enc.encode(key);
+  const msgBytes = enc.encode(message);
+  if (keyBytes.length > 64) {
+    keyBytes = sha256Bytes(keyBytes);
+  }
+  if (keyBytes.length < 64) {
+    const padded = new Uint8Array(64);
+    padded.set(keyBytes);
+    keyBytes = padded;
+  }
+  const outerKeyPad = new Uint8Array(64);
+  const innerKeyPad = new Uint8Array(64);
+  for (let i = 0; i < 64; i += 1) {
+    outerKeyPad[i] = keyBytes[i] ^ 0x5c;
+    innerKeyPad[i] = keyBytes[i] ^ 0x36;
+  }
+  const inner = sha256Bytes(concatBytes(innerKeyPad, msgBytes));
+  return bytesToHex(sha256Bytes(concatBytes(outerKeyPad, inner)));
+}
 
-  const key = await crypto.subtle.importKey(
+function concatBytes(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
 
-    "raw",
-
-    enc.encode(secret),
-
-    { name: "HMAC", hash: "SHA-256" },
-
-    false,
-
-    ["sign"],
-
-  );
-
-  const sig = await crypto.subtle.sign(
-
-    "HMAC",
-
-    key,
-
-    enc.encode(`${verifyToken}:${visitorId}`),
-
-  );
-
-  return Array.from(new Uint8Array(sig))
-
+function bytesToHex(bytes) {
+  return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, "0"))
-
     .join("");
+}
 
+function sha256Bytes(data) {
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const withLength = new Uint8Array(((data.length + 9 + 63) >> 6) << 6);
+  withLength.set(data);
+  withLength[data.length] = 0x80;
+  const bitLen = data.length * 8;
+  const view = new DataView(withLength.buffer);
+  view.setUint32(withLength.length - 4, bitLen >>> 0, false);
+  view.setUint32(withLength.length - 8, Math.floor(bitLen / 0x100000000), false);
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < withLength.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 =
+        rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false);
+  outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false);
+  outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false);
+  outView.setUint32(20, h5, false);
+  outView.setUint32(24, h6, false);
+  outView.setUint32(28, h7, false);
+  return out;
+}
+
+function rotr(x, n) {
+  return (x >>> n) | (x << (32 - n));
 }
 
 
-
 async function loadFingerprint() {
+  const deviceToken = getOrCreateDeviceToken();
 
   const pre = await fetch("/api/verify/precheck", {
 
@@ -174,18 +388,19 @@ async function loadFingerprint() {
 
     headers: { "Content-Type": "application/json" },
 
-    body: JSON.stringify({ token, visitor_id: fallbackVisitorId() }),
+    body: JSON.stringify({
+      token,
+      visitor_id: fallbackVisitorId(),
+      device_token: deviceToken,
+    }),
 
   });
 
 
 
   if (!pre.ok) {
-
-    show("blocked");
-
+    await handlePrecheckFailure(pre);
     return null;
-
   }
 
 
@@ -205,6 +420,7 @@ async function loadFingerprint() {
   let visitorId = fallbackVisitorId();
 
   let requestId = null;
+  let fingerprintConfidence = null;
 
 
 
@@ -221,6 +437,7 @@ async function loadFingerprint() {
         visitorId = result.visitorId;
 
         requestId = result.requestId;
+        fingerprintConfidence = result.confidence?.score ?? null;
 
       }
 
@@ -241,6 +458,7 @@ async function loadFingerprint() {
       visitorId = result.visitorId;
 
       requestId = result.requestId;
+      fingerprintConfidence = result.confidence?.score ?? null;
 
     } catch (err) {
 
@@ -258,9 +476,20 @@ async function loadFingerprint() {
 
     headers: { "Content-Type": "application/json" },
 
-    body: JSON.stringify({ token, visitor_id: visitorId, request_id: requestId }),
+    body: JSON.stringify({
+      token,
+      visitor_id: visitorId,
+      request_id: requestId,
+      fingerprint_confidence: fingerprintConfidence,
+      device_token: deviceToken,
+    }),
 
   });
+
+  if (!pre2.ok) {
+    await handlePrecheckFailure(pre2);
+    return null;
+  }
 
   const finalCheck = await pre2.json();
 
@@ -279,6 +508,9 @@ async function loadFingerprint() {
     visitorId,
 
     requestId,
+    fingerprintConfidence,
+
+    deviceToken,
 
     sentence: finalCheck.sentence,
 
@@ -291,6 +523,8 @@ async function loadFingerprint() {
 
 
 const keystrokes = [];
+const inputTimings = [];
+const MIN_KEY_EVENTS_FOR_RHYTHM = 8;
 
 let startTime = null;
 
@@ -301,6 +535,7 @@ let errorCount = 0;
 function attachKeystrokeCapture(input) {
 
   let lastUp = null;
+  let lastInput = null;
 
 
 
@@ -354,6 +589,18 @@ function attachKeystrokeCapture(input) {
 
   });
 
+  input.addEventListener("input", () => {
+    const now = performance.now();
+    if (!startTime) startTime = now;
+    inputTimings.push({
+      key: "input",
+      down: now - startTime,
+      up: now - startTime,
+      flight: lastInput === null ? 0 : now - lastInput,
+    });
+    lastInput = now;
+  });
+
 
 
   input.addEventListener("paste", (e) => {
@@ -370,6 +617,16 @@ function attachKeystrokeCapture(input) {
 
   });
 
+}
+
+function selectedKeystrokeCapture() {
+  const usableKeyEvents = keystrokes.filter(
+    (event) => event.up !== null && Number.isFinite(event.flight),
+  );
+  if (usableKeyEvents.length >= MIN_KEY_EVENTS_FOR_RHYTHM) {
+    return { events: usableKeyEvents, method: "key_events" };
+  }
+  return { events: inputTimings, method: "input_timing" };
 }
 
 
@@ -423,109 +680,90 @@ function calcWpm(text, durationMs) {
 
 
 async function submit(session) {
-
   const input = $("typed");
-
   const privacy = $("privacy");
-
   const sentence = session.sentence;
-
-
 
   if (!validateTyping(input, sentence) || !privacy.checked) return;
 
-
-
   $("submit").disabled = true;
+  $("match-hint").textContent = "Submitting…";
+  $("match-hint").className = "hint";
 
+  try {
+    const capture = selectedKeystrokeCapture();
+    const durationMs =
+      capture.events.length > 0
+        ? capture.events[capture.events.length - 1].down + 500
+        : 0;
 
+    if (!session.challengeSecret) {
+      throw new Error("challenge_secret_missing");
+    }
 
-  const durationMs =
-
-    keystrokes.length > 0 ? keystrokes[keystrokes.length - 1].down + 500 : 0;
-
-
-
-  const challengeProof = await computeChallengeProof(
-
-    session.challengeSecret,
-
-    token,
-
-    session.visitorId,
-
-  );
-
-
-
-  const res = await fetch("/api/verify/submit", {
-
-    method: "POST",
-
-    headers: { "Content-Type": "application/json" },
-
-    body: JSON.stringify({
-
+    const challengeProof = await computeChallengeProof(
+      session.challengeSecret,
       token,
+      session.visitorId,
+    );
 
-      visitor_id: session.visitorId,
+    const res = await fetch("/api/verify/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token,
+        visitor_id: session.visitorId,
+        request_id: session.requestId,
+        fingerprint_confidence: session.fingerprintConfidence,
+        device_token: session.deviceToken,
+        device_type: deviceType(),
+        capture_method: capture.method,
+        typed_text: input.value.trim(),
+        keystrokes: capture.events,
+        wpm: calcWpm(input.value, durationMs),
+        error_count: errorCount,
+        privacy_accepted: true,
+        env_flags: collectEnvFlags(),
+        challenge_proof: challengeProof,
+      }),
+    });
 
-      request_id: session.requestId,
+    if (!res.ok) {
+      const detail = await readErrorDetail(res);
+      if (isLinkExpiredDetail(detail, res.status)) {
+        showExpiredLink(detail);
+        return;
+      }
+      let msg = "Verification failed. Please try again.";
+      if (typeof detail === "string") {
+        msg = detail;
+      } else if (detail && typeof detail === "object" && detail.message) {
+        msg = String(detail.message);
+      }
+      $("match-hint").textContent = msg;
+      $("match-hint").className = "hint match-bad";
+      $("submit").disabled = false;
+      return;
+    }
 
-      device_type: deviceType(),
-
-      typed_text: input.value.trim(),
-
-      keystrokes,
-
-      wpm: calcWpm(input.value, durationMs),
-
-      error_count: errorCount,
-
-      privacy_accepted: true,
-
-      env_flags: collectEnvFlags(),
-
-      challenge_proof: challengeProof,
-
-    }),
-
-  });
-
-
-
-  if (!res.ok) {
-
-    show("error");
-
-    return;
-
+    const result = await res.json();
+    if (result.decision === "approve") {
+      show("success");
+      setTimeout(() => {
+        window.location.href = "tg://";
+      }, 1200);
+    } else if (result.decision === "pending" || result.decision === "flag") {
+      show("pending");
+    } else {
+      show("blocked");
+    }
+  } catch (err) {
+    console.error("verify submit failed", err);
+    $("match-hint").textContent =
+      "Could not submit verification. Refresh the page and try again.";
+    $("match-hint").className = "hint match-bad";
+    $("submit").disabled = false;
   }
-
-
-
-  const result = await res.json();
-
-  if (result.decision === "approve") {
-
-    show("success");
-
-    setTimeout(() => {
-
-      window.location.href = "tg://";
-
-    }, 1200);
-
-  } else if (result.decision === "pending" || result.decision === "flag") {
-
-    show("pending");
-
-  } else {
-
-    show("blocked");
-
-  }
-
 }
 
 

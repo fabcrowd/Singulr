@@ -129,3 +129,19 @@ button:disabled {
 .match-bad {
   color: var(--bad);
 }
+
+.channel-link {
+  display: inline-block;
+  margin-top: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  background: var(--accent);
+  color: white;
+  font-weight: 600;
+  text-decoration: none;
+  text-align: center;
+}
+
+.channel-link.hidden {
+  display: none;
+}

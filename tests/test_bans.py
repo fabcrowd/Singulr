@@ -28,6 +28,8 @@ async def test_ban_stamped_with_channel_and_shared(db_session: AsyncSession) -> 
             fingerprint_hash="0x" + "71" * 32,
             keystroke_profile={},
             device_type="desktop",
+            username_snapshot="remember_me",
+            display_name_snapshot="Remember Me",
         )
     )
     await db_session.commit()
@@ -38,6 +40,8 @@ async def test_ban_stamped_with_channel_and_shared(db_session: AsyncSession) -> 
     assert ban is not None
     assert ban.channel_id == 71
     assert ban.shared is True
+    assert ban.username_snapshot == "remember_me"
+    assert ban.display_name_snapshot == "Remember Me"
 
 
 @pytest.mark.asyncio

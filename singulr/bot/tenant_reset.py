@@ -1,0 +1,221 @@
+"""Remove Singulr from all channels owned by an admin (/reset)."""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy import delete, select
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatType
+from telegram.ext import ContextTypes
+
+from singulr.bot.chat_setup import ROLE_CHANNEL, _user_administers_chat, user_can_remove_channel_install
+from singulr.db import SessionLocal
+from singulr.models import ChannelSecuritySettings, ChatRole
+
+logger = logging.getLogger(__name__)
+
+
+def _confirm_keyboard() -> InlineKeyboardMarkup:
+    """Yes / cancel buttons for tenant reset."""
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("⚠️ Yes, remove everything", callback_data="reset_confirm")],
+            [InlineKeyboardButton("Cancel", callback_data="reset_cancel")],
+        ]
+    )
+
+
+async def _owned_protected_channels(bot, user_id: int) -> list[ChatRole]:
+    """Protected channels this user currently administers."""
+    async with SessionLocal() as session:
+        rows = (
+            await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))
+        ).all()
+    owned: list[ChatRole] = []
+    for row in rows:
+        if await _user_administers_chat(bot, row.chat_id, user_id):
+            owned.append(row)
+    return owned
+
+
+async def _collect_tenant_rows(user_id: int, channel_ids: list[int]) -> list[ChatRole]:
+    """All chat-role rows belonging to the user's tenant bundle."""
+    channel_set = set(channel_ids)
+    async with SessionLocal() as session:
+        rows = (await session.scalars(select(ChatRole))).all()
+    selected: list[ChatRole] = []
+    seen: set[int] = set()
+    for row in rows:
+        include = (row.role == ROLE_CHANNEL and row.chat_id in channel_set) or (
+            row.attached_channel_id is not None and row.attached_channel_id in channel_set
+        )
+        if include and row.chat_id not in seen:
+            selected.append(row)
+            seen.add(row.chat_id)
+    return selected
+
+
+def _reset_warning_text(channels: list[ChatRole]) -> str:
+    """Warning copy before clearing installs."""
+    names = "\n".join(f"• {ch.title or ch.chat_id}" for ch in channels)
+    return (
+        "⚠️ Reset Singulr for ALL of your channels?\n\n"
+        f"This will remove Singulr configuration for:\n{names}\n\n"
+        "What happens:\n"
+        "• I will delete your install settings and try to leave each linked chat\n"
+        "• Verification will stop until you add me again and run /setup\n"
+        "• Historical ban records already shared to the network are NOT erased\n\n"
+        "Are you sure?"
+    )
+
+
+def _reset_complete_text(
+    channels: list[ChatRole], *, left: list[str], manual: list[str]
+) -> str:
+    """Summary after a confirmed reset."""
+    names = "\n".join(f"• {ch.title or ch.chat_id}" for ch in channels)
+    lines = [
+        "✅ Singulr reset complete for:",
+        names,
+        "",
+    ]
+    if left:
+        lines.append("I left these chats automatically:")
+        lines.extend(f"• {name}" for name in left)
+        lines.append("")
+    if manual:
+        lines.append("Remove me manually from these chats (Settings → Administrators):")
+        lines.extend(f"• {name}" for name in manual)
+        lines.append("")
+    lines.append("To use Singulr again, add me to a channel and send /setup in DM.")
+    return "\n".join(lines)
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """List common DM commands for admins and members."""
+    message = update.message
+    chat = update.effective_chat
+    if not message or not chat or chat.type != ChatType.PRIVATE:
+        return
+    await message.reply_text(
+        "Singulr commands (private chat):\n\n"
+        "Channel admins:\n"
+        "• /setup — link chats and check install status\n"
+        "• /security — configure verification policy\n"
+        "• /reset — remove Singulr from all your channels (asks for confirmation)\n"
+        "• /cancel — exit the /security wizard\n"
+        "• /help — show this command list\n\n"
+        "Members:\n"
+        "• /start — get a verification link\n\n"
+        "In a channel, @mention me for setup help for that chat."
+    )
+
+
+async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Start tenant reset flow with a confirmation prompt."""
+    message = update.message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not message or not chat or not user or chat.type != ChatType.PRIVATE:
+        if message:
+            await message.reply_text("Open a private chat with me and send /reset again.")
+        return
+
+    channels = await _owned_protected_channels(context.bot, user.id)
+    if not channels:
+        await message.reply_text(
+            "You don't have any Singulr channel installs to reset.\n\n"
+            "If you only added me to a log or admin group, remove me manually from "
+            "that chat's administrator list."
+        )
+        return
+
+    await message.reply_text(
+        _reset_warning_text(channels),
+        reply_markup=_confirm_keyboard(),
+    )
+
+
+async def clear_single_tenant(
+    bot,
+    user_id: int,
+    channel_id: int,
+) -> tuple[ChatRole | None, list[str], list[str], str | None]:
+    """Delete one tenant bundle. Returns (channel, left, manual, error)."""
+    async with SessionLocal() as session:
+        channel = await session.get(ChatRole, channel_id)
+    if not channel or channel.role != ROLE_CHANNEL:
+        return None, [], [], "That protected channel install was not found."
+    allowed, denial = await user_can_remove_channel_install(bot, user_id, channel)
+    if not allowed:
+        return None, [], [], denial or "Only an administrator of that channel can remove its install."
+
+    rows = await _collect_tenant_rows(user_id, [channel_id])
+    chat_ids = {row.chat_id for row in rows}
+
+    async with SessionLocal() as session:
+        await session.execute(
+            delete(ChannelSecuritySettings).where(ChannelSecuritySettings.channel_id == channel_id)
+        )
+        if chat_ids:
+            await session.execute(delete(ChatRole).where(ChatRole.chat_id.in_(chat_ids)))
+        await session.commit()
+
+    left: list[str] = []
+    manual: list[str] = []
+    title_by_id = {row.chat_id: row.title or str(row.chat_id) for row in rows}
+    for chat_id in sorted(chat_ids):
+        name = title_by_id.get(chat_id, str(chat_id))
+        try:
+            await bot.leave_chat(chat_id)
+            left.append(name)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("leave_chat(%s) failed: %s", chat_id, exc)
+            manual.append(name)
+    return channel, left, manual, None
+
+
+async def clear_user_tenants(
+    bot,
+    user_id: int,
+) -> tuple[list[ChatRole], list[str], list[str]]:
+    """Delete tenant rows and attempt to leave linked chats."""
+    channels = await _owned_protected_channels(bot, user_id)
+    if not channels:
+        return [], [], []
+
+    all_left: list[str] = []
+    all_manual: list[str] = []
+    for channel in channels:
+        _, left, manual, error = await clear_single_tenant(bot, user_id, channel.chat_id)
+        if error:
+            logger.warning("clear_single_tenant(%s): %s", channel.chat_id, error)
+            continue
+        all_left.extend(left)
+        all_manual.extend(manual)
+    return channels, all_left, all_manual
+
+
+async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle reset confirmation or cancel."""
+    query = update.callback_query
+    if not query or not query.data or not query.from_user:
+        return
+    await query.answer()
+    if not query.message or query.message.chat.type != ChatType.PRIVATE:
+        return
+
+    if query.data == "reset_cancel":
+        await query.edit_message_text("Reset cancelled - nothing was changed.")
+        return
+
+    if query.data != "reset_confirm":
+        return
+
+    channels, left, manual = await clear_user_tenants(context.bot, query.from_user.id)
+    if not channels:
+        await query.edit_message_text("Nothing to reset — your installs were already cleared.")
+        return
+
+    await query.edit_message_text(_reset_complete_text(channels, left=left, manual=manual))

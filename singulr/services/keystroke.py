@@ -47,6 +47,7 @@ def build_keystroke_profile(
     device_type: str,
     wpm: float | None = None,
     error_count: int = 0,
+    capture_method: str = "key_events",
 ) -> dict[str, Any]:
     """Package keystroke session into a storable profile."""
     flights = extract_flight_times(keystrokes)
@@ -57,6 +58,7 @@ def build_keystroke_profile(
     ]
     profile = {
         "device_type": device_type,
+        "capture_method": capture_method,
         "rhythm": rhythm_vector(keystrokes),
         "wpm": wpm,
         "error_count": error_count,
@@ -66,13 +68,23 @@ def build_keystroke_profile(
         "duration_ms": typing_duration_ms(keystrokes),
         "keystroke_count": len(keystrokes),
     }
-    profile["rhythm_hash"] = hash_payload({"rhythm": profile["rhythm"], "device_type": device_type})
+    profile["rhythm_hash"] = hash_payload(
+        {
+            "rhythm": profile["rhythm"],
+            "device_type": device_type,
+            "capture_method": capture_method,
+        }
+    )
     return profile
 
 
 def keystroke_similarity(profile_a: dict[str, Any], profile_b: dict[str, Any]) -> float:
     """Compare two keystroke profiles; device types must match for fair comparison."""
     if profile_a.get("device_type") != profile_b.get("device_type"):
+        return 0.0
+    if profile_a.get("capture_method", "key_events") != profile_b.get(
+        "capture_method", "key_events"
+    ):
         return 0.0
     vec_a = profile_a.get("rhythm") or []
     vec_b = profile_b.get("rhythm") or []

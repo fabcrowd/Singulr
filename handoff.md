@@ -1,10 +1,10 @@
 # Singulr — Handoff
 
-**Date:** 2026-07-05 (updated end of day — see §9 for latest state)
-**Author:** Cursor agent session (resumed from a Claude Code session that hit its usage limit); §8–9 by the 2026-07-05 Claude Code session
-**Branch:** `master`, **fully pushed to origin** (`ee4b8a7`), working tree clean
-**Verify gate:** `powershell -File scripts\verify.ps1` → **316 pytest passed, ruff clean, 5 Hardhat contract tests passed**
-**Live process:** a bot server from an earlier session is still running locally; `GET /health` → `{"status":"ok","db_ok":true,"bot_configured":true,"chain_enabled":false}`
+**Date:** 2026-07-20 (§11 added — verify hardening + mobile evasion scoring session)
+**Author:** Cursor agent sessions (Jul 4–5 chain/trust model; Jul 18 deploy review; Jul 19–20 verify/evasion work)
+**Branch:** `master` — **uncommitted work in this session**; push after §11 lands
+**Verify gate:** `powershell -File scripts\verify.ps1` → **418 pytest passed, ruff clean, 6 Hardhat contract tests passed** (re-verified 2026-07-19)
+**Live process:** local uvicorn on port 8000 during LAN testing; **revert `PUBLIC_BASE_URL` to production HTTPS before cloud deploy**; stop local bot once Oracle VM is live
 
 ---
 
@@ -43,7 +43,10 @@ Core loop:
 | Stylometry / keystroke scoring | `singulr/services/stylometry.py`, `keystroke.py`, `keystroke_validation.py` |
 | Social profile signals | `singulr/services/social_profile.py`, `social_blocklist.py`, `social_external.py` |
 | Orchestrator / autopilot CLI | `orchestrator/` (`python -m orchestrator autopilot ...`) |
-| Test suite | `tests/` (316 tests) |
+| Combined evasion evidence score | `singulr/services/evasion_score.py` |
+| Automation signal breakdown | `singulr/services/automation_score.py` |
+| Tenant reset (`/reset`) | `singulr/bot/tenant_reset.py` |
+| Test suite | `tests/` (418 tests) |
 | Verify gate script | `scripts/verify.ps1` (compileall → pytest → ruff → hardhat compile/test) |
 
 **Agent workflow docs** (repo-specific, not product code): `AGENTS.md`, `CLAUDE.md`, `docs/AGENT_RUNTIME.md`, `docs/PRODUCTION_READINESS.md`, `docs/autopilot/*`, `.cursor/skills/senior-singulr-dev/SKILL.md`. These define how autonomous coding sessions ("autopilot", "repo lead / it", overnight loops) operate on this repo — read them if you're an agent picking this up, otherwise ignore.
@@ -197,3 +200,164 @@ Detailed rationale per phase: Lead-decision entries in `docs/autopilot/network-t
 - P1-9 shared rate limiter (needed only for multi-worker deploys); P1-11 token-count race (over-issue only).
 - Fingerprint Pro server-side validation (`FINGERPRINT_SECRET_KEY` unused).
 - Contract ordinals freeze at first deployment — any further enum changes must happen **before** `scripts/deploy.js` is run for real, or be strictly appended after.
+
+---
+
+## 10. Session 2026-07-18 (Cursor) — deploy readiness review
+
+**Question:** Are we ready to begin deploying? **Answer: yes — start infrastructure deploy now; do not call it production-ready until the owner checklist below is done.**
+
+### 10a. What this session did
+
+- Re-read `handoff.md` §8–9, `docs/PRODUCTION_READINESS.md`, `docs/DEPLOY.md`, and the 2026-07-05 production readiness review in `network-trust-registry-notes.md`.
+- Cross-checked the last Claude Code conversation ([multi-tenant + chain + trust model v2 transcript](3ad975cd-5382-4a3e-8603-84a1f344cb41)): owner locked distribution model (one central deployment), Oracle Always Free + DuckDNS + Caddy, chain as canonical shared ledger, sharing default ON with `/security` opt-out, chain reads **fail open** with admin warning (reversal of earlier fail-closed design).
+- Re-ran `scripts\verify.ps1` on current `master` @ `f290c6b`: **ALL CHECKS PASSED** (363 pytest, ruff, 6 Hardhat).
+- Confirmed git: clean, synced with `origin/master`; no unpushed work.
+- No product code changes this session — review only.
+
+### 10b. Production checklist (2026-07-18 refresh)
+
+| # | Gate | Status | Notes |
+|---|---|---|---|
+| 1 | Green suite | **PASS** | 363 pytest + ruff + 6 Hardhat (2026-07-18) |
+| 2 | PRD shipped | **PASS** | `network-trust-registry` 14/14 |
+| 3 | Improvement backlog | **PASS** | `overnight-improve` 7/7 |
+| 4 | Core flows (code) | **PASS** | Trust model v2 adds channel-scoped bans, identity clustering, attempt intel, origin-story cards — all test-guarded |
+| 4b | Core flows (live) | **BLOCKED — you** | Live Telegram walkthrough never confirmed (see §9c step 5) |
+| 5 | Ops path | **PASS** | Permit/Deny, tenant-scoped approve/ban buttons, denial DMs |
+| 6 | Security pass | **PASS** | F1–F4 (2026-07-04) + Profile→channel + Referer leak fix; no open critical findings |
+| 7 | Correctness pass | **PASS** | Trust model v2 phases TDD'd; reconciliation job shipped |
+| 8 | Deploy path | **PASS** | `docs/DEPLOY.md` matches shipped reality |
+
+**Verdict:** still **`REPO_LEAD_BLOCKED`** for *production launch*, but **`READY TO BEGIN DEPLOY`** for staging — all engineering gates pass; remaining blockers are owner/ops actions, not code.
+
+### 10c. Recommended deploy sequence (start here)
+
+**Phase A — staging (no chain required, do first)**
+
+1. **Telegram:** BotFather `/revoke` + fresh token → `.env`; `/setprivacy` Disable; set description/about; get your numeric ID → `ADMIN_TELEGRAM_ID`; create test channel (invite link with **Request admin approval**), admin group, log channel.
+2. **Hosting:** Oracle Always Free ARM VM (Ubuntu) + DuckDNS subdomain + open 80/443; SSH in.
+3. **Server:** clone repo, copy `.env` (`BOT_TOKEN`, `PUBLIC_BASE_URL=https://your.duckdns.org`, `ADMIN_API_KEY`, `ADMIN_TELEGRAM_ID`, `LOG_JSON=true`, `DATABASE_URL` via compose prod); Caddy reverse proxy → `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`.
+4. **Health:** `curl https://your.duckdns.org/health` → `db_ok: true`, `bot_configured: true`, `chain_enabled: false` (expected).
+5. **Onboarding walkthrough:** add bot to channel/group/log channel → answer role prompts → `/security` → join with test account → verify → confirm alert in *your* ops chat → ban → retry same device → confirm block. **This is the last code-confidence gate.**
+
+**Phase B — chain (optional at launch, do before relying on cross-channel intel)**
+
+Follow `docs/DEPLOY.md` §25–30. **Deploy the contract only once** — `ban_evasion` enum shifted ordinals; no redeploy after real records exist without a migration plan. Two wallets (deployer + throwaway registrar), faucet TEL, `npx hardhat run scripts/deploy.js --network adiri`, `setRegistrar`, set `CONTRACT_ADDRESS` + `WALLET_PRIVATE_KEY`, restart → `chain_enabled: true`.
+
+**Phase C — before inviting strangers**
+
+- Legal review of `static/terms.html` / `docs/TERMS.md` (template, not lawyer-reviewed).
+- Nightly `pg_dump` off-VM.
+- Rotate `BOT_TOKEN` if it was ever used in dev chats.
+
+### 10d. What NOT to wait on
+
+- Chain deployment — local-only mode is fully functional; sharing defaults ON locally even without chain (chain adds cross-deployment intel).
+- Fingerprint Pro — open-source FingerprintJS works without signup.
+- P1-9 / P1-11 — only matter at multi-worker scale.
+
+### 10e. Next session should pick up at
+
+1. Owner completes Phase A steps 1–5 (or reports blockers).
+2. If walkthrough passes → Phase B chain deploy (if desired) → Phase C legal/backup.
+3. After live confirmation → update production readiness review to **`SINGULR_PRODUCTION_READY`** (or document residual risks).
+
+---
+
+## 11. Session 2026-07-19/20 (Cursor) — verify hardening, mobile evasion, identity audit
+
+**Focus:** Fix broken LAN/mobile verify flow, strengthen ban-evasion detection for fake/second-number rejoins (mobile-first), improve admin explainability, retain identity after account deletion, prepare for cloud deploy.
+
+### 11a. Verify page + fingerprint stability (critical bugs fixed)
+
+| Issue | Fix | Guard |
+|---|---|---|
+| Continue button greyed out on phone over LAN HTTP | Pure-JS HMAC fallback when `crypto.subtle` unavailable; cache-bust `verify.js?v=20260719d`; `Cache-Control: no-store` on `/verify`; submit UI feedback | `tests/test_verify_ui.py`, `tasks/lessons.md` |
+| Stale link showed "Account restricted" | Dedicated expired-link UI + structured API 410 with channel URL | `tests/test_api_verify.py`, `tests/test_verify_ui.py` |
+| `request_id` made device hash unstable → weak multi-account defense | `hash_fingerprint` ignores `request_id`; auto-BLOCK stores real device fingerprint on ban | `tests/test_fingerprint_stability.py`, `tests/test_hashing.py` |
+| Auto-ban used `hash(telegram_user_id)` when no Profile existed | `record_ban` receives submit-time `fingerprint_hash` + `device_token_hash` | `tests/test_fingerprint_stability.py` |
+| Second account on same approved device could APPROVE | `multi_account_fingerprint` → PENDING | `tests/test_fingerprint_stability.py` |
+
+**New durable client ID:** `localStorage` device token (`singulr_device_token`) hashed server-side; blocks rejoin after ban even when visitor_id changes. Lost only if user clears site data.
+
+### 11b. Automation scoring explainability
+
+| Issue | Fix |
+|---|---|
+| Admin card showed "Bot/automation: 1000%" | Score is 0–100; formatter was treating it as 0–1 fraction |
+| Normal phones falsely flagged | Skip `zero_plugins` / `single_language` signals when `device_type == mobile` |
+| No breakdown in admin cards | Emit `automation_signal:<name>:+<pts>` factors; human labels in `telegram_actions.py` |
+
+Regression suite: `tests/test_automation_explain.py`.
+
+### 11c. Mobile-first ban-evasion scoring (new)
+
+**Threat:** same person rejoins with a fake/second phone number on mobile (primary use case).
+
+| Feature | Implementation |
+|---|---|
+| Mobile keyboard timing | `input` event fallback when keydown data sparse; `capture_method: key_events \| input_timing` |
+| FingerprintJS confidence | Stored on Profile; low confidence (<0.70) → PENDING not auto-BLOCK on fingerprint match |
+| Dual-device matching | Ban keystroke checks walk all Profiles on banned identity (mobile + desktop rows) |
+| Combined evasion score | `singulr/services/evasion_score.py` — IP ban match + moderate rhythm + velocity + prior blocks + no username/photo; ≥70 PENDING, ≥40 FLAG; never auto-BLOCK alone |
+| Account newness | `join_has_profile_photo` captured at join; **no** user-id magnitude age heuristic (unreliable via Bot API) |
+
+New tests: `tests/test_evasion_score.py`, `tests/test_matching.py` (combined evidence + dual-device).
+
+**Live test (2026-07-19):** Friend on phone over Wi-Fi → clean **APPROVE** (was false FLAG before fix). Fingerprint confidence 0.30 stored; 167 keystrokes, human-like rhythm. Evasion paths not yet exercised (no bans in DB).
+
+### 11d. Identity retention + username change audit
+
+| Feature | Where |
+|---|---|
+| `username_snapshot` / `display_name_snapshot` on Profile, Ban, MessageLog | Survives Telegram "Deleted Account" in admin cards |
+| `IDENTITY_CHANGE` log event | Username/display name change detected on next watched-chat message |
+| Ban history shows retained names | `singulr/services/ban_history.py` |
+| Watcher match includes banned identity labels | `singulr/services/watcher.py`, `handlers.py` |
+
+Tests: `tests/test_bot_handlers.py`, `tests/test_bans.py`, `tests/test_log_format.py`.
+
+### 11e. Bot UX / setup (same session)
+
+- **Log chat** can be a group or channel (not channel-only).
+- **@mention** in a group sends full setup help via DM, short ack in group.
+- **`/setup`** empty state explains how to re-register chats after DB reset.
+- **`/reset`** tenant wipe command (`singulr/bot/tenant_reset.py`) — tests in `tests/test_tenant_reset.py`.
+- Security wizard and chat_setup expanded (large diff in `chat_setup.py`, `security_wizard.py`).
+
+### 11f. Local dev notes
+
+- For phone testing over Wi-Fi: set `PUBLIC_BASE_URL=http://<PC-LAN-IP>:8000` in `.env`, open Windows Firewall port 8000, restart uvicorn.
+- **Before cloud deploy:** revert to `PUBLIC_BASE_URL=https://your.duckdns.org` (or production domain).
+- Dev DB is SQLite (`singulr.db`); production uses Postgres via `docker-compose.prod.yml`.
+- Do **not** commit `.env` (secrets).
+
+### 11g. Cloud deploy — next owner action
+
+Engineering is ready; **hosting not deployed yet**. Agreed plan (§9–10, unchanged):
+
+1. **Oracle Cloud Always Free** ARM Ubuntu VM (always-on — bot polls, cannot sleep).
+2. **DuckDNS** subdomain + **Caddy** HTTPS.
+3. `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`.
+4. Smoke test: `/health` → onboard via `/setup` → join/verify/ban/rejoin.
+
+Chain deploy remains **optional Phase B** (`docs/DEPLOY.md` §25–30).
+
+### 11h. Tests not yet run in production
+
+| Test | Status |
+|---|---|
+| Ban friend → rejoin same phone/browser | Not done (no ban in DB yet) |
+| Second Telegram account same Wi-Fi | Not done |
+| Username change → `IDENTITY_CHANGE` log | Not done |
+| Cloud HTTPS verify on real phone | Blocked on deploy |
+
+### 11i. Next session picks up at
+
+1. **Push this commit** → deploy Oracle VM (§10c Phase A).
+2. **Ban-evasion Wi-Fi test** on production URL: ban → same device BLOCK → second account scored PENDING/FLAG with readable breakdown.
+3. Optional: username change + post message → confirm log channel alert.
+4. After live walkthrough passes → consider `SINGULR_PRODUCTION_READY` or document residual risks.
+
+**Key files changed this session:** `static/verify.js`, `singulr/api/verify.py`, `singulr/services/matching.py`, `singulr/services/evasion_score.py`, `singulr/services/automation_score.py`, `singulr/services/hashing.py`, `singulr/bot/handlers.py`, `singulr/bot/chat_setup.py`, `singulr/models.py`, `singulr/db.py`, + new/updated tests across 8 test modules.

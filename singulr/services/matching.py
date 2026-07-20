@@ -11,8 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.models import Ban, IPSession, Profile, VerificationToken
-from singulr.services.automation_score import compute_automation_score, resolve_automation_outcome
+from singulr.services.automation_score import (
+    compute_automation_signals,
+    resolve_automation_outcome,
+)
 from singulr.services.blockchain import ChainClient, ChainUnavailableError
+from singulr.services.evasion_score import compute_evasion_signals
 from singulr.services.channel_policy import (
     DEFAULT_INSTANT_BAN_CATEGORIES,
     DEFAULT_NETWORK_AUTO_REJECT,
@@ -215,6 +219,7 @@ async def check_known_bad(
     *,
     telegram_user_id: int,
     fingerprint_hash: str,
+    fingerprint_confidence: float | None = None,
     ip_hash: str | None,
     keystroke_profile: dict | None = None,
     stylometry_vector: dict | None = None,
@@ -223,12 +228,16 @@ async def check_known_bad(
     policy: EffectivePolicy | None = None,
     token_row: VerificationToken | None = None,
     social_context: SocialProfileContext | None = None,
+    device_token_hash: str | None = None,
 ) -> MatchResult:
-    """Run tiered checks: exact bans, chain, IP flag, env anomaly, keystroke/stylometry."""
+    """Run tiered checks: exact bans, fingerprint, device token, IP, keystroke/stylometry."""
     effective_policy = await _resolve_effective_policy(
         session, channel_id=channel_id, policy=policy
     )
     factors: list[str] = []
+    attempt_count = 0
+    ip_ban: Ban | None = None
+    ip_velocity = False
 
     if channel_id is not None:
         burst_factor = join_burst_risk_factor(peek_join_velocity(channel_id))
@@ -260,11 +269,59 @@ async def check_known_bad(
         )
     )
     if ban_by_fp:
+        if (
+            fingerprint_confidence is not None
+            and fingerprint_confidence < 0.70
+        ):
+            return MatchResult(
+                Decision.PENDING,
+                "Low-confidence device fingerprint matches a ban",
+                ["low_confidence_fingerprint_match"],
+                matched_ban_id=ban_by_fp.id,
+            )
         return MatchResult(
             Decision.BLOCK,
             "Known banned device fingerprint",
             ["exact_fingerprint_match"],
             matched_ban_id=ban_by_fp.id,
+        )
+
+    if device_token_hash:
+        ban_by_token = await session.scalar(
+            select(Ban).where(
+                Ban.device_token_hash == device_token_hash,
+                Ban.status == "active",
+                *visibility,
+            )
+        )
+        if ban_by_token:
+            return MatchResult(
+                Decision.BLOCK,
+                "Known banned browser device token",
+                ["exact_device_token_match"],
+                matched_ban_id=ban_by_token.id,
+            )
+
+    approved_other = await session.scalar(
+        select(Profile).where(
+            Profile.status == "approved",
+            Profile.telegram_user_id != telegram_user_id,
+            or_(
+                Profile.fingerprint_hash == fingerprint_hash,
+                *(
+                    [Profile.device_token_hash == device_token_hash]
+                    if device_token_hash
+                    else []
+                ),
+            ),
+        )
+    )
+    if approved_other:
+        factors.append("multi_account_fingerprint")
+        return MatchResult(
+            Decision.PENDING,
+            "Device already linked to another approved account",
+            factors,
         )
 
     chain_down = False
@@ -339,7 +396,8 @@ async def check_known_bad(
         )
         if ip_ban:
             factors.append("ip_hash_match")
-        if await check_ip_velocity(session, ip_hash):
+        ip_velocity = await check_ip_velocity(session, ip_hash)
+        if ip_velocity:
             factors.append("ip_velocity")
 
     if _env_anomaly_detected(env_flags):
@@ -348,8 +406,12 @@ async def check_known_bad(
     if keystroke_profile:
         factors.extend(keystroke_risk_factors_from_profile(keystroke_profile))
 
-    automation_score = compute_automation_score(env_flags, factors)
+    automation_signals = compute_automation_signals(env_flags, factors)
+    automation_score = sum(points for _, points in automation_signals)
     if automation_score > 0:
+        factors.extend(
+            f"automation_signal:{name}:+{points}" for name, points in automation_signals
+        )
         factors.append(f"automation_score:{automation_score}")
     automation_outcome = resolve_automation_outcome(
         automation_score,
@@ -370,9 +432,28 @@ async def check_known_bad(
 
     if keystroke_profile:
         for ban in bans:
+            profile_filters = [Profile.fingerprint_hash == ban.fingerprint_hash]
+            if ban.telegram_user_id is not None:
+                banned_profiles = (
+                    await session.scalars(
+                        select(Profile).where(
+                            Profile.telegram_user_id == ban.telegram_user_id
+                        )
+                    )
+                ).all()
+                identity_ids = {
+                    profile.identity_id
+                    for profile in banned_profiles
+                    if profile.identity_id is not None
+                }
+                profile_filters.append(
+                    Profile.telegram_user_id == ban.telegram_user_id
+                )
+                if identity_ids:
+                    profile_filters.append(Profile.identity_id.in_(identity_ids))
             profiles = (
                 await session.scalars(
-                    select(Profile).where(Profile.fingerprint_hash == ban.fingerprint_hash)
+                    select(Profile).where(or_(*profile_filters))
                 )
             ).all()
             for profile in profiles:
@@ -418,6 +499,36 @@ async def check_known_bad(
         )
         if evasion is not None:
             return evasion
+
+    evasion_signals = compute_evasion_signals(
+        ip_ban_match=ip_ban is not None,
+        ip_velocity=ip_velocity,
+        prior_blocks=attempt_count,
+        keystroke_similarity=best_keystroke
+        if _is_ban_evasion_match(keystroke_matched_ban, telegram_user_id)
+        else 0.0,
+        no_username=bool(token_row and not token_row.join_username),
+        no_profile_photo=bool(
+            token_row and token_row.join_has_profile_photo is False
+        ),
+    )
+    evasion_score = sum(points for _, points in evasion_signals)
+    settings = get_settings()
+    if evasion_score >= settings.evasion_flag_threshold:
+        factors.extend(
+            f"evasion_signal:{name}:+{points}"
+            for name, points in evasion_signals
+        )
+        factors.append(f"evasion_score:{evasion_score}")
+    if evasion_score >= settings.evasion_pending_threshold:
+        matched_ban = keystroke_matched_ban or ip_ban
+        return MatchResult(
+            Decision.PENDING,
+            "Combined ban-evasion evidence requires review",
+            factors,
+            matched_ban_id=matched_ban.id if matched_ban else None,
+            keystroke_score=best_keystroke or None,
+        )
 
     if token_row:
         ctx = SocialProfileContext(

@@ -95,7 +95,13 @@ async def verify_page(token: str = "") -> FileResponse | HTMLResponse:
     """Serve verification webpage."""
     index = STATIC_DIR / "verify.html"
     if index.exists():
-        return FileResponse(index)
+        return FileResponse(
+            index,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+            },
+        )
     return HTMLResponse("<h1>verify.html missing</h1>", status_code=500)
 
 

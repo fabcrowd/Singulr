@@ -16,7 +16,9 @@ from singulr.services.reinstatement import BAN_STATUS_ACTIVE, BAN_STATUS_OVERTUR
 async def test_admin_routes_return_503_when_api_key_unset(api_client: httpx.AsyncClient) -> None:
     """Admin routes are disabled when ADMIN_API_KEY is not configured."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.delenv("ADMIN_API_KEY", raising=False)
+        # Empty env var overrides any ADMIN_API_KEY in a local .env file,
+        # which pydantic-settings would otherwise pick up.
+        mp.setenv("ADMIN_API_KEY", "")
         from singulr.config import get_settings
 
         get_settings.cache_clear()
