@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import and_, delete
+from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.models import MessageLog
@@ -13,6 +13,8 @@ ALERT_MARK = "watcher_alert_ban"
 PRIVATE_CARD_MARK = "private_card"
 # Marks a protected chat whose installer was promised the invite link and has none yet.
 LINK_OWED_MARK = "link_owed"
+# Beside LINK_OWED_MARK: the id of the admin who was given that promise.
+LINK_OWED_TO = "link_owed_to"
 
 
 def is_logged_message():
@@ -25,12 +27,27 @@ def is_logged_message():
     )
 
 
-async def owe_link(session: AsyncSession, channel_id: int) -> None:
+async def owe_link(session: AsyncSession, channel_id: int, promised_to: int) -> None:
     # No account: the mark is about the chat.
-    session.add(
-        MessageLog(telegram_user_id=0, channel_id=channel_id, message_features={LINK_OWED_MARK: "1"})
-    )
+    features = {LINK_OWED_MARK: "1", LINK_OWED_TO: str(promised_to)}
+    session.add(MessageLog(telegram_user_id=0, channel_id=channel_id, message_features=features))
     await session.commit()
+
+
+async def owed_link_recipient(session: AsyncSession, channel_id: int, default: int) -> int | None:
+    """Who the chat's link is owed to; None when none is owed."""
+    features = await session.scalar(
+        select(MessageLog.message_features)
+        .where(
+            MessageLog.channel_id == channel_id,
+            MessageLog.message_features[LINK_OWED_MARK].as_string().is_not(None),
+        )
+        .limit(1)
+    )
+    if features is None:
+        return None
+    # A mark stored without a name goes to the chat's installer.
+    return int(features.get(LINK_OWED_TO, default))
 
 
 async def take_owed_link(session: AsyncSession, channel_id: int) -> bool:

@@ -87,7 +87,7 @@ An install needs one chat. The admin must have started the bot in private once, 
 25. The bot answers with the invite link (it already requires approval). Share it. Everyone who uses it is checked before they get in. Anything that needs a decision comes to the installing admin in private.
 26. Optional: add the bot to a staff group and pick **Alerts group** so decisions go there instead; add it to a **log group or channel** and pick **Log chat** to keep a record of every decision. Each attaches to one protected chat (a picker appears if you own several).
 27. Send `/setup` in private at any time to see each chat's status or get the invite link again; `/security` changes the level; `/held` lists everyone who is waiting for a decision; a banned person can send `/appeal` to the bot. Join with a spare account through the link to try the flow end to end.
-28. **Single-tenant env fallback:** `CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`, and `LOG_CHANNEL_ID` in `.env` seed the first protected chat when set. Chats added through the bot never inherit these: they use their own alerts and log chats, or the installing admin's private chat.
+28. **Single-tenant env fallback:** `CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`, and `LOG_CHANNEL_ID` in `.env` seed the first protected chat when set. Chats added through the bot never inherit these: they use their own alerts and log chats, or the installing admin's private chat. If Telegram upgrades a group named here to a supergroup, its id changes: the bot logs an error that names the variable and the new id, and you must set the new id in `.env`.
 
 ## On-chain ban registry (optional)
 

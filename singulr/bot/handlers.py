@@ -1018,14 +1018,19 @@ async def no_record_text(channel_id: int) -> str:
 
 async def _remove_banned(query, app: Application, channel_id: int, user_id: int) -> bool:
     """Remove someone whose ban is recorded; when Telegram refuses, say so to the admin."""
-    refused = await _removal_refusal(app, channel_id, user_id)
+    refused = await _removal_refusal(app, channel_id, user_id, tap_again=True)
     if refused and query.message:
         await query.message.reply_text(refused)
     return refused is None
 
 
-async def _removal_refusal(app: Application, channel_id: int, user_id: int) -> str | None:
-    """Remove a banned person; what to tell an admin when Telegram refused."""
+async def _removal_refusal(
+    app: Application, channel_id: int, user_id: int, *, tap_again: bool = False
+) -> str | None:
+    """Remove a banned person; what to tell an admin when Telegram refused.
+
+    tap_again is True when the admin has a button whose second tap removes the person.
+    """
     try:
         await ban_member(app, channel_id, user_id)
         return None
@@ -1034,10 +1039,15 @@ async def _removal_refusal(app: Application, channel_id: int, user_id: int) -> s
         if isinstance(exc, BadRequest) and "not enough rights" in str(exc).lower():
             title = await _known_title(app, channel_id)
             where = f'"{title}"' if title else "the chat"
+            fix = (
+                "Turn it on (open the chat, tap its name, tap Administrators, tap me) and "
+                "tap the button again, or remove them by hand."
+                if tap_again
+                else "Remove them by hand."
+            )
             return (
                 f"Ban recorded. I could not remove them from {where} because Ban Users is "
-                "turned off for me. Turn it on (open the chat, tap its name, tap "
-                "Administrators, tap me), or remove them by hand."
+                f"turned off for me. {fix}"
             )
         return (
             f"Ban recorded. I could not remove them from the chat: {exc}. Remove them by hand."

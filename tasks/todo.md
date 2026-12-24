@@ -60,10 +60,17 @@ Done since the fifth review:
 - [x] Postgres: the constraint swap runs only when the old constraint exists (read-checked; the upgrade test ran on the commit before this guard and is rerun on the final code).
 - [x] `docs/BALANCE.md`, README, "Where things live" map in `CLAUDE.md`.
 
+- Cycle 7 (past the six-cycle bound, because a live run found defects the fake server could not): one-chat install (`0f4f5d2`). Then an admin-side walkthrough against real Telegram, in Telegram Web, with three test groups. It found that promoting a bot upgrades a basic group to a supergroup with a new id, which left the install stuck; the bot now follows the move (`cf3eee3`, `cbd21ba`). Also from the live run: a second chat can be protected (`0d63264`), the rights steps name each switch once (`53db0cb`). Eighth review: ACCEPT; its medium and low items fixed (`91dd970`), together with a browser-suite finding (a ban with Ban Users turned off recorded nothing and told the admin nothing). Last install polish (`253980b`): "protected" is said only when the invite link exists, the link is sent by itself once the right is turned on, and no role question is asked while a group is being upgraded. Confirmed live on `253980b`: one message with one working join-request link after the promotion.
+
+Done in cycle 7:
+- [x] One-chat install: the guide asks for one chat; alerts group and log chat are optional.
+- [x] Postgres upgrade test rerun on `53db0cb`: old schema upgrades without error, twice, rows kept, upgraded equals fresh, app boots with `db_ok: true`.
+- [x] Balance simulator on the final code: unchanged from `docs/BALANCE.md` (64 of 72 with no admin action at the default level, 2 with a note, 6 held, none refused).
+
 Still open:
-- [ ] One-chat install (the guide said "You need three chats" and held the invite link back until three chats were attached). In work.
 - [ ] Browser suite on the final code: three passing runs in a row (the suite takes about ten minutes on eight shards), then its branch merged here.
-- [ ] Postgres upgrade test rerun on the final code; `scripts\verify.ps1`; pull request with the review verdicts; CI including the new `e2e` job; merge; final image on the VPS.
+- [ ] `scripts\verify.ps1`; pull request with the review verdicts; CI including the new `e2e` job; merge; final image on the VPS.
+- [ ] Owner: joiner-side live walkthrough with a second Telegram account (`docs/PHASE_A_CHECKLIST.md` section 7). It needs the public address and the bot token on the VPS.
 
 Known limits after the sign-off review (not fixed, by decision):
 - A banned person on a new device and a new network is not recognised (rung E5), nor a scripted client with invented telemetry (E11).
@@ -71,6 +78,8 @@ Known limits after the sign-off review (not fixed, by decision):
 - A flood wait from Telegram can delay one chat's alerts by up to five minutes per message; the stored waiting list and the reminder cover a lost alert.
 - A retry after a network timeout can deliver an alert twice; the buttons answer "already done".
 - Whether Telegram lets a current member send a join request, and the exact error text for a vanished join request, rest on field knowledge, not documentation.
+- After a group upgrade: a chat id set in the environment (`CHANNEL_ID` and the like) must be changed by hand (the bot logs which variable); old alert cards work until the next restart, after which the admin is pointed to `/held`; on-chain ban records keep the old chat id.
+- The chat-move code uses two private hooks of python-telegram-bot, so the dependency is held below version 23.
 
 ## Audit findings to verify (each gets a failing test first; none is confirmed until then)
 
