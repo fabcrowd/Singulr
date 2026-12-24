@@ -41,7 +41,8 @@ You need the bot running somewhere (next section). Then, in Telegram:
    Add Users, a channel calls it Add Subscribers) and, in a group, **Ban Users**. The bot tells you in plain words if
    a switch is missing. If Telegram upgrades an ordinary group to a supergroup when you do this, the bot follows
    the chat to its new id and sends you the link again.
-3. The bot messages you in private. Tap **Protect this chat**. It answers with your invite link.
+3. The bot messages you in private. Tap **Protect this chat**. It answers with your invite link. If a switch is
+   still off, it says which one and sends the link by itself once you turn it on.
 4. Share that link. Everyone who uses it is checked before they get in.
 
 That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private. Optional,
