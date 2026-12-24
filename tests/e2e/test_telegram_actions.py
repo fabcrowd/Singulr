@@ -156,6 +156,46 @@ def test_no_alerts_chat_alerts_go_to_the_installer(app, fake):
     assert fake.member(community.protected, held)["status"] == "member"
 
 
+def _lists_held(community) -> str:
+    """What /held answers this community's admin in private."""
+    fake = community.fake
+    a.settle(fake)
+    before = len(fake.messages(community.admin))
+    fake.send(community.admin, "/held")
+    a.wait_new(fake, community.admin, before)
+    a.settle(fake)
+    return "\n".join(
+        " ".join([m.text, *m.buttons]) for m in fake.messages(community.admin)[before:]
+    )
+
+
+def test_held_person_whose_request_is_gone_leaves_held(app, fake):
+    community = a.install(fake)
+    held = _held(community)
+    assert str(held) in _lists_held(community)
+    fake.decline_in_telegram(community.protected, held)
+    a.press_and_wait(
+        fake, community.admin, f"permit_{community.protected}_{held}",
+        "This person is no longer waiting. They can ask to join again.",
+        chat_id=community.alerts,
+    )
+    after = _lists_held(community)
+    assert str(held) not in after, after
+
+
+@pytest.mark.parametrize("how", ["leaves", "unbanned"])
+def test_held_person_gone_in_telegram_leaves_held(how, app, fake):
+    community = a.install(fake)
+    held = _held(community)
+    assert str(held) in _lists_held(community)
+    first = "member" if how == "leaves" else "kicked"
+    by = held if how == "leaves" else community.admin
+    fake.set_member(community.protected, held, by_user_id=community.admin, status=first)
+    fake.set_member(community.protected, held, by_user_id=by, status="left")
+    after = _lists_held(community)
+    assert str(held) not in after, f"/held still lists the person: {after}"
+
+
 @pytest.mark.parametrize("decision", ["would-admit", "would-hold"])
 def test_other_community_removes_the_bot_while_a_check_is_pending(decision, start_app, fake):
     # The first chats the fake makes are A's; A is the primary chat of the deployment,

@@ -201,6 +201,7 @@ def test_ban_lists_accounts_sharing_the_device(community, fake):
         chat_id=community.alerts,
     )
     assert fake.member(community.protected, member)["status"] == "member", "R: never automatic"
+    a.settle(fake)
     new = fake.messages(community.alerts)[before:]
     listed = [m for m in new if f"ban_{community.protected}_{member}" in m.buttons]
     assert listed, (

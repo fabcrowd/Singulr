@@ -348,7 +348,7 @@ def test_x18_hostile_titles_and_names(chat_type, app, fake):
     assert not injected, injected
 
 
-LOSSES = ["invite", "restrict", "bot-removed"]
+LOSSES = ["invite", "restrict"]
 
 
 def _lose(community, what: str) -> None:
@@ -376,10 +376,17 @@ def test_x19_bot_loses_a_right_mid_flow(what, when, app, fake, row_name):
         answer = a.api_verify(link)
     else:
         answer = a.api_verify(link, between=lambda: _lose(community, what))
+    a.settle(fake)
     a.observe(row_name, f"{what} {when}: page decision {answer.decision!r}, DMs "
               f"{a.dms(fake, user)[1:]!r}, alerts "
               f"{[m.text for m in a.alerts_about(community, user)]!r}")
     state = a.describe(community, user)
+    member = fake.member(community.protected, user)
+    can_take_part = member["status"] == "member" or (
+        member["status"] == "restricted" and member.get("can_send_messages") is True
+    )
+    told_in = [t for t in a.dms(fake, user) if "you're in" in t.lower() or "you are in" in t.lower()]
+    assert can_take_part or not told_in, f"X19: told {told_in} while unable to take part. {state}"
     assert answer.decision == "pending", f"X19: the page was told {answer}. {state}"
     assert "under review" in a.dms(fake, user)[-1].lower(), f"X19: {state}"
     cards = [m for m in a.alerts_about(community, user)
@@ -392,6 +399,43 @@ def test_x19_bot_loses_a_right_mid_flow(what, when, app, fake, row_name):
         chat_id=community.alerts,
     )
     assert fake.member(community.protected, user)["status"] == "member", state
+
+
+@pytest.mark.parametrize("when", ["before-the-page", "while-typing"])
+def test_x19b_bot_removed_mid_flow(when, app, fake, row_name):
+    other = a.install(fake, title="Cedar Club", admin_name="Robin", short="Cedar")
+    community = a.install(fake)
+    user = a.new_user(fake)
+    link = a.ask_to_join(community, user)
+    a.settle(fake)
+    theirs = (other.alerts, other.log, other.admin)
+    their_count = [len(fake.messages(chat)) for chat in theirs]
+    installer = len(fake.messages(community.admin))
+
+    def remove() -> None:
+        _lose(community, "bot-removed")
+
+    if when == "before-the-page":
+        remove()
+        answer = a.api_verify(link)
+    else:
+        answer = a.api_verify(link, between=remove)
+    a.settle(fake)
+    told = [m.text for m in fake.messages(community.admin)[installer:]]
+    a.observe(row_name, f"page decision {answer.decision!r}, DMs {a.dms(fake, user)[1:]!r}, "
+              f"installer reads {told!r}")
+    state = a.describe(community, user)
+    assert answer.decision != "approve", f"X19b: {answer}. {state}"
+    assert "could not be completed" in a.dms(fake, user)[-1].lower(), f"X19b: {a.dms(fake, user)}"
+    assert len(told) == 1 and "removed" in told[0].lower(), (
+        f"X19b: the installer should be told once, in private, that the bot was removed: {told}"
+    )
+    assert "joiners" in told[0].lower() or "no longer" in told[0].lower(), f"X19b: {told[0]!r}"
+    elsewhere = [
+        [m.text for m in fake.messages(chat)[count:]]
+        for chat, count in zip(theirs, their_count, strict=True)
+    ]
+    assert elsewhere == [[], [], []], f"X19b: reached the other community: {elsewhere}"
 
 
 def test_x19_right_lost_before_admin_approves(app, fake, row_name):

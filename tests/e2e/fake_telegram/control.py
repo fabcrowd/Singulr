@@ -170,11 +170,12 @@ def control_router(state: State) -> APIRouter:
 
     @router.put("/chats/{chat_id}/members/{user_id}")
     async def set_member(chat_id: int, user_id: int, body: ChatMemberBody) -> dict:
-        """An administrator acts in Telegram's own interface: add, remove, ban or promote."""
+        """An administrator adds, removes, bans or promotes; anyone may leave by themselves."""
         chat = chat_or_404(chat_id)
         user_or_404(user_id)
         user_or_404(body.by_user_id)
-        if chat["members"].get(body.by_user_id, {}).get("status") not in (
+        leaving = body.by_user_id == user_id and body.status == "left"
+        if not leaving and chat["members"].get(body.by_user_id, {}).get("status") not in (
             "creator", "administrator",
         ):
             raise HTTPException(400, "only an administrator can change members")

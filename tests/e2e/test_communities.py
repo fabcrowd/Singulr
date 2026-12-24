@@ -76,6 +76,7 @@ def test_x13_forged_callbacks_for_the_other_community(app, fake):
         not any(word in line for word in refusals) for line in t)}
     assert not answered, f"X13: A's admin got something for B: {answered}"
     a.assert_outcome(two.b, theirs, "HOLD", "X13: B's joiner is untouched")
+    a.settle(fake)
     assert b_messages == (len(fake.messages(two.b.alerts)), len(fake.messages(two.b.log)))
     assert _held(two.b), "B's install stopped working"
 
@@ -93,8 +94,10 @@ def test_x15_attach_the_other_communitys_chat(app, fake):
         said[data] = _forge(two.a, data, chat_id=two.a.admin)
     taken = {d: t for d, t in said.items() if any("set as" in x for x in t)}
     user = a.new_user(fake)
+    a.settle(fake)
     before = len(fake.messages(two.b.log))
     _, answer = a.join_by_api(two.b, user=user)
+    a.settle(fake)
     assert not taken, (
         f"X15: A's admin, who is no admin of B's chats, attached them to A: {taken}. B's next "
         f"admission wrote {len(fake.messages(two.b.log)) - before} message(s) to B's log."
@@ -123,6 +126,23 @@ def test_forged_user_id_of_another_communitys_person(button, app, fake):
     a.assert_outcome(two.a, theirs, "ADMIT", f"no ban was written in A ({answer})")
 
 
+def test_ban_in_one_community_changes_nothing_in_the_other(app, fake):
+    two = _two(fake)
+    held = _held(two.b)
+    member, _ = a.join_by_api(two.b, a.Device(), first_name="Kim")
+    for user in (held, member):
+        fake.set_member(two.a.protected, user, by_user_id=two.a.admin, status="kicked")
+    a.settle(fake)
+    assert fake.member(two.b.protected, member)["status"] == "member"
+    assert held in fake.pending_requests(two.b.protected)
+    before = len(fake.messages(two.b.admin))
+    fake.send(two.b.admin, "/held")
+    a.wait_new(fake, two.b.admin, before)
+    a.settle(fake)
+    listed = [b for m in fake.messages(two.b.admin)[before:] for b in m.buttons]
+    assert f"permit_{two.b.protected}_{held}" in listed, f"B no longer lists its held joiner: {listed}"
+
+
 def test_alerts_stay_in_their_community(app, fake):
     two = _two(fake)
     b_chats = (two.b.alerts, two.b.log, two.b.admin)
@@ -133,6 +153,7 @@ def test_alerts_stay_in_their_community(app, fake):
         chat_id=two.a.alerts,
     )
     a.banned_by_api(two.a)
+    a.settle(fake)
     assert before == [len(fake.messages(c)) for c in b_chats], (
         [m.text for m in fake.messages(two.b.alerts)]
     )
