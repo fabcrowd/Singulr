@@ -27,7 +27,7 @@ from tests.test_chat_setup import (  # noqa: F401 — fixtures
 
 PLAIN_STEPS = (
     'Open "Harbor", tap its name, tap Edit, tap Administrators, tap Add Admin and pick me. '
-    f"Turn on {INVITE_RIGHT} and Ban Users and save."
+    "Turn on what is named above and save."
 )
 
 
