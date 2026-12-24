@@ -46,6 +46,8 @@ class Telegram:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.upgraded: dict[int, int] = {}
+        # Calls naming an upgraded chat that still get an answer before the refusals start.
+        self.answered_first = 0
         self.rights = True
 
     def sent(self, chat_id: int) -> list[str]:
@@ -60,7 +62,9 @@ class Telegram:
         data = dict(request_data.parameters) if request_data else {}
         self.calls.append((name, data))
         chat = data.get("chat_id")
-        if chat in self.upgraded:
+        if chat in self.upgraded and self.answered_first > 0:
+            self.answered_first -= 1
+        elif chat in self.upgraded:
             return 400, json.dumps(
                 {
                     "ok": False,
@@ -424,3 +428,37 @@ async def test_nothing_kept_in_memory_keeps_the_old_id(bot_app) -> None:
     assert OLD not in app.bot_data["watcher_linked_chats"]
     assert app.user_data[ADMIN]["security_wizard_channel_id"] == NEW
     assert get_settings().channel_id == NEW
+
+
+@pytest.mark.parametrize("answered_first", [0, 1])
+async def test_setup_after_a_missed_upgrade_shows_the_status_and_asks_nothing(
+    bot_app, answered_first
+) -> None:
+    """Seen live: the bot was restarted after the upgrade, so no service message came.
+
+    The refusal that reveals the move can come at any call /setup makes, also after it
+    has read its rows.
+    """
+    app, telegram = bot_app
+    await _add(_role(OLD), _role(NEW, "pending", chat_type="supergroup"))
+    telegram.upgraded[OLD] = NEW
+    telegram.answered_first = answered_first
+    command = {
+        "message_id": 5,
+        "date": int(time.time()),
+        "chat": {"id": ADMIN, "type": "private"},
+        "from": _user(ADMIN),
+        "text": "/setup",
+        "entities": [{"type": "bot_command", "offset": 0, "length": 6}],
+    }
+
+    await app.process_update(Update.de_json({"update_id": 40, "message": command}, app.bot))
+    await drain_alerts()
+
+    [row] = await _all(ChatRole)
+    assert (row.chat_id, row.role) == (NEW, "channel")
+    texts = telegram.sent(ADMIN)
+    assert not [text for text in texts if "What is this chat for?" in text]
+    assert not [text for text in texts if "What role should" in text]
+    [status] = [text for text in texts if text.startswith("Current setup:")]
+    assert TITLE in status

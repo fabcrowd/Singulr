@@ -100,6 +100,8 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
 _LOG_LINE = "📋 Log chat: I keep a record of every decision here"
+# An admin who already protects one chat may want this one protected as well.
+_PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
 
 
 def _prompt_text(title: str) -> str:
@@ -145,6 +147,11 @@ async def _join_setup_reply(
     skip_row = [
         InlineKeyboardButton("Skip — not one of these", callback_data=f"chatsetup_skip_{chat_id}")
     ]
+    protect_row = [
+        InlineKeyboardButton(
+            "🛡 Protect this chat too", callback_data=f"chatsetup_channel_{chat_id}"
+        )
+    ]
 
     if len(owned_channels) == 1:
         channel = owned_channels[0]
@@ -158,7 +165,8 @@ async def _join_setup_reply(
             return (
                 f'What role should "{title}" play for "{channel_name}"?\n\n'
                 f"{_ALERTS_LINE}\n"
-                f"{_LOG_LINE}",
+                f"{_LOG_LINE}\n"
+                f"{_PROTECT_TOO_LINE}",
                 InlineKeyboardMarkup(
                     [
                         [
@@ -173,6 +181,7 @@ async def _join_setup_reply(
                                 callback_data=f"chatsetup_log_{chat_id}",
                             )
                         ],
+                        protect_row,
                         skip_row,
                     ]
                 ),
@@ -180,7 +189,8 @@ async def _join_setup_reply(
         if can_be_ops:
             return (
                 f'Use "{title}" as the alerts group for "{channel_name}"?\n\n'
-                f"{_ALERTS_LINE}",
+                f"{_ALERTS_LINE}\n"
+                f"{_PROTECT_TOO_LINE}",
                 InlineKeyboardMarkup(
                     [
                         [
@@ -189,6 +199,7 @@ async def _join_setup_reply(
                                 callback_data=f"chatsetup_ops_{chat_id}",
                             )
                         ],
+                        protect_row,
                         skip_row,
                     ]
                 ),
@@ -196,7 +207,8 @@ async def _join_setup_reply(
         if can_be_log:
             return (
                 f'Use "{title}" as the log chat for "{channel_name}"?\n\n'
-                f"{_LOG_LINE}",
+                f"{_LOG_LINE}\n"
+                f"{_PROTECT_TOO_LINE}",
                 InlineKeyboardMarkup(
                     [
                         [
@@ -205,6 +217,7 @@ async def _join_setup_reply(
                                 callback_data=f"chatsetup_log_{chat_id}",
                             )
                         ],
+                        protect_row,
                         skip_row,
                     ]
                 ),
@@ -473,29 +486,39 @@ async def user_can_remove_channel_install(
 async def setup_rows_for_user(bot, user_id: int) -> tuple[list[ChatRole], list[str]]:
     """ChatRole rows visible in this user's /setup status."""
     purged_titles = await reconcile_stale_installs(bot)
-    async with SessionLocal() as session:
-        rows = (await session.scalars(select(ChatRole))).all()
+    # A membership check can be the call that reveals a group's upgrade to a supergroup.
+    # The rows read before it then name a chat id that no longer exists, so read again.
+    for _attempt in range(2):
+        async with SessionLocal() as session:
+            rows = (await session.scalars(select(ChatRole))).all()
 
-    visible_channel_ids: set[int] = set()
-    selected: list[ChatRole] = []
+        visible_channel_ids: set[int] = set()
+        selected: list[ChatRole] = []
 
-    for row in rows:
-        if row.role == ROLE_PENDING and row.assigned_by == user_id:
-            selected.append(row)
-            continue
-        if row.role != ROLE_CHANNEL:
-            continue
-        if await _user_administers_chat(bot, row.chat_id, user_id):
-            selected.append(row)
-            visible_channel_ids.add(row.chat_id)
+        for row in rows:
+            if row.role == ROLE_PENDING and row.assigned_by == user_id:
+                selected.append(row)
+                continue
+            if row.role != ROLE_CHANNEL:
+                continue
+            if await _user_administers_chat(bot, row.chat_id, user_id):
+                selected.append(row)
+                visible_channel_ids.add(row.chat_id)
 
-    for row in rows:
-        if (
-            row.role in (ROLE_OPS, ROLE_LOG)
-            and row.attached_channel_id in visible_channel_ids
-            and row not in selected
-        ):
-            selected.append(row)
+        for row in rows:
+            if (
+                row.role in (ROLE_OPS, ROLE_LOG)
+                and row.attached_channel_id in visible_channel_ids
+                and row not in selected
+            ):
+                selected.append(row)
+
+        async with SessionLocal() as session:
+            current = {
+                (row.chat_id, row.role) for row in (await session.scalars(select(ChatRole))).all()
+            }
+        if all((row.chat_id, row.role) in current for row in rows):
+            break
 
     return selected, purged_titles
 

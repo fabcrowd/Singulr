@@ -51,7 +51,7 @@ def rights_text(
         # A plain member is not in the Administrators list, so it has to be added there.
         steps = (
             f'Open "{title}", tap its name, tap Edit, tap Administrators, tap Add Admin '
-            f"and pick me. Turn on {rights} and save."
+            "and pick me. Turn on what is named above and save."
         )
     else:
         steps = (
