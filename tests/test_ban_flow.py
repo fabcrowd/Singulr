@@ -19,10 +19,10 @@ def test_ban_evasion_category_available_in_flow() -> None:
     assert parse_ban_category("ban_cat_ban_evasion") == BanCategory.BAN_EVASION
     callbacks = [
         button.callback_data
-        for row in category_keyboard().inline_keyboard
+        for row in category_keyboard(-100, 5).inline_keyboard
         for button in row
     ]
-    assert "ban_cat_ban_evasion" in callbacks
+    assert "ban_cat_ban_evasion_-100_5" in callbacks
 
 
 def test_parse_ban_category_rejects_malformed_callbacks() -> None:

@@ -121,6 +121,26 @@ def _own_ban(channel_id: int | None) -> list:
     ]
 
 
+async def active_account_ban(
+    session: AsyncSession, telegram_user_id: int, channel_id: int | None
+) -> Ban | None:
+    """R1: the active ban of this community on this account, if there is one."""
+    return await session.scalar(
+        select(Ban).where(
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.status == "active",
+            *_ban_visibility(channel_id),
+            *_own_ban(channel_id),
+        )
+    )
+
+
+async def is_own_ban(session: AsyncSession, ban_id: int, channel_id: int) -> bool:
+    """True when the ban record belongs to this community."""
+    found = await session.scalar(select(Ban.id).where(Ban.id == ban_id, *_own_ban(channel_id)))
+    return found is not None
+
+
 class Decision(str, Enum):
     """Verification outcome.
 
@@ -331,9 +351,7 @@ async def check_known_bad(
     active = [Ban.status == "active", *visibility]
 
     # R1
-    ban_by_user = await session.scalar(
-        select(Ban).where(Ban.telegram_user_id == telegram_user_id, *active, *own)
-    )
+    ban_by_user = await active_account_ban(session, telegram_user_id, channel_id)
     if ban_by_user:
         return MatchResult(
             Decision.BLOCK,
@@ -491,10 +509,11 @@ async def check_known_bad(
             related_bans = (
                 await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
             ).all()
+            # A community counts once, however many of its accounts share the fingerprint.
+            blocking = {ban.channel_id: ban for ban in related_bans if is_ban_blocking(ban)}
             active_meta = [
                 {"category": ban.category, "severity": ban.severity}
-                for ban in related_bans
-                if is_ban_blocking(ban)
+                for ban in blocking.values()
             ]
             network_score = reputation["score"]
             if active_meta:

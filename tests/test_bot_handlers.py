@@ -123,7 +123,9 @@ async def test_apply_verification_decision_flag_admits_without_ban(
 @patch("singulr.bot.handlers.send_verification_dm", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.restrict_member", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.get_channel_title", new_callable=AsyncMock, return_value="Singulr")
+@patch("singulr.bot.handlers.active_account_ban", new_callable=AsyncMock, return_value=None)
 async def test_on_join_request_restricts_and_dms_verify_link(
+    mock_ban: AsyncMock,
     mock_title: AsyncMock,
     mock_restrict: AsyncMock,
     mock_dm: AsyncMock,

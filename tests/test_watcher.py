@@ -482,9 +482,9 @@ async def test_stylometry_match_carries_member_channel(db_session: AsyncSession)
 async def test_run_watcher_job_forwards_channel_to_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Watcher job passes the match's channel through to log_to_channel routing."""
-    log_to_channel = AsyncMock()
-    monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_to_channel)
+    """Watcher job passes the match's channel through to the alert routing."""
+    alert = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.log_to_ops_channel", alert)
     monkeypatch.setattr(
         "singulr.bot.handlers.find_watcher_matches",
         AsyncMock(
@@ -509,17 +509,17 @@ async def test_run_watcher_job_forwards_channel_to_log(
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await run_watcher_job(context)
 
-    log_to_channel.assert_awaited_once()
-    assert log_to_channel.await_args.kwargs["channel_id"] == -1002000000789
+    alert.assert_awaited_once()
+    assert alert.await_args.kwargs["channel_id"] == -1002000000789
 
 
 @pytest.mark.asyncio
 async def test_run_watcher_job_posts_matches_to_log_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Periodic watcher job posts stylometry hits to the admin log channel."""
-    log_to_channel = AsyncMock()
-    monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_to_channel)
+    """Periodic watcher job sends stylometry hits to the admins, in plain words."""
+    alert = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.log_to_ops_channel", alert)
     monkeypatch.setattr(
         "singulr.bot.handlers.find_watcher_matches",
         AsyncMock(
@@ -543,9 +543,9 @@ async def test_run_watcher_job_posts_matches_to_log_channel(
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await run_watcher_job(context)
 
-    log_to_channel.assert_awaited_once()
-    call = log_to_channel.await_args
+    alert.assert_awaited_once()
+    call = alert.await_args
     assert call.args[1] == "WATCHER_MATCH"
     assert call.kwargs["user_id"] == 5000
-    assert call.kwargs["reason"] == "stylometry_match"
+    assert call.kwargs["reason"].startswith("Their writing reads like that of a banned person")
     assert call.kwargs["match_score"] == 0.95

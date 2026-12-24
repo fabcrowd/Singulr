@@ -106,10 +106,6 @@ async def test_admin_ban_sev_blocks_same_fingerprint_rejoin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Manual ban flow stores Profile fingerprint used by matching."""
-    from singulr.bot.ban_flow import (
-        PENDING_BAN_CATEGORY_KEY,
-        PENDING_BAN_USER_KEY,
-    )
     from singulr.domain.ban_taxonomy import BanCategory
 
     monkeypatch.setenv("CHANNEL_ID", "100")
@@ -129,13 +125,10 @@ async def test_admin_ban_sev_blocks_same_fingerprint_rejoin(
     await db_session.commit()
 
     update = MagicMock()
-    update.callback_query = _ops_admin_query("ban_sev_high")
+    scam = list(BanCategory).index(BanCategory.SCAM_FRAUD)
+    update.callback_query = _ops_admin_query(f"ban_sev_high_{scam}_100_8901")
     context = MagicMock()
     context.application = _mock_app()
-    context.user_data = {
-        PENDING_BAN_USER_KEY: 8901,
-        PENDING_BAN_CATEGORY_KEY: BanCategory.SCAM_FRAUD.value,
-    }
 
     ban_member = AsyncMock()
     notify = AsyncMock()

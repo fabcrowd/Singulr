@@ -93,9 +93,16 @@ class Ban(Base):
     """Local ban registry mirrored to chain when configured."""
 
     __tablename__ = "bans"
-    # Each community holds its own record for a fingerprint.
+    # Each community holds its own record for a fingerprint and account: identical
+    # phones share a fingerprint, and each banned account keeps its own evidence.
     __table_args__ = (
-        Index("uq_bans_fingerprint_channel", "fingerprint_hash", "channel_id", unique=True),
+        Index(
+            "uq_bans_fingerprint_channel_user",
+            "fingerprint_hash",
+            "channel_id",
+            "telegram_user_id",
+            unique=True,
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

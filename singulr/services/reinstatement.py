@@ -11,6 +11,7 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import AppealRecord, Ban, Profile
 from singulr.services.blockchain import ChainClient
+from singulr.services.reverification import STATUS_HELD
 
 BAN_STATUS_ACTIVE = "active"
 BAN_STATUS_OVERTURNED = "overturned"
@@ -100,20 +101,44 @@ async def local_unban(
         ban.status = BAN_STATUS_OVERTURNED
         ban.overturned_at = datetime.now(UTC)
 
-        if ban.telegram_user_id is not None:
-            profiles = await session.scalars(
-                select(Profile).where(
-                    Profile.telegram_user_id == ban.telegram_user_id,
-                    Profile.status == "banned",
-                )
-            )
-            for profile in profiles:
-                profile.status = "approved"
-
         if ban.chain_tx:
-            tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
-            if tx:
-                ban.chain_tx = tx
+            # Another account's ban of the same device keeps the chain entry.
+            sibling = await session.scalar(
+                select(Ban)
+                .where(
+                    Ban.id != ban.id,
+                    Ban.fingerprint_hash == ban.fingerprint_hash,
+                    Ban.channel_id == ban.channel_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                    Ban.shared.is_(True),
+                )
+                .order_by(Ban.id)
+                .limit(1)
+            )
+            if sibling is not None and sibling.chain_tx is None:
+                sibling.chain_tx, sibling.chain_ban_index = ban.chain_tx, ban.chain_ban_index
+                ban.chain_tx = None
+            else:
+                tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+                if tx:
+                    ban.chain_tx = tx
+
+    # Nobody has been let back in yet, so the profile is held, not a member's.
+    for user_id in {b.telegram_user_id for b in bans if b.telegram_user_id is not None}:
+        still_banned = await session.scalar(
+            select(Ban.id)
+            .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+            .limit(1)
+        )
+        if still_banned is not None:
+            continue
+        profiles = await session.scalars(
+            select(Profile).where(
+                Profile.telegram_user_id == user_id, Profile.status == "banned"
+            )
+        )
+        for profile in profiles:
+            profile.status = STATUS_HELD
 
     await session.commit()
     await session.refresh(bans[0])

@@ -8,7 +8,7 @@ from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import TelegramError
+from telegram.error import Forbidden, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from singulr.bot.chat_setup import (
@@ -26,17 +26,15 @@ from singulr.bot.callbacks import answer_callback
 from singulr.bot.tenant_reset import help_command, on_reset_callback, reset_command
 from singulr.bot.security_wizard import build_security_wizard_handler, on_setup_policy_callback, security_cancel
 from singulr.bot.ban_flow import (
-    PENDING_BAN_CATEGORY_KEY,
-    PENDING_BAN_CHANNEL_KEY,
-    PENDING_BAN_USER_KEY,
     category_keyboard,
     is_ban_start,
-    parse_ban_category,
-    parse_ban_severity,
+    parse_category_step,
+    parse_severity_step,
     severity_keyboard,
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
+from singulr.copy.member import CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import (
     Ban,
@@ -79,6 +77,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from singulr.services.blockchain import ChainClient
 from singulr.services.chain_reconcile import reconcile_chain_writes
+from singulr.services.matching import active_account_ban, is_own_ban
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE, local_unban
 from singulr.services.watcher import find_watcher_matches, mark_watcher_alerted
 
@@ -86,6 +85,18 @@ logger = logging.getLogger(__name__)
 
 # How long after asking to join a person can still get a link with /start.
 VERIFY_RECENT_DAYS = 7
+NOT_ADMIN_TEXT = "Only channel administrators can use this action."
+# Telegram lets a bot message a join requester for 5 minutes (ChatJoinRequest.user_chat_id).
+STALE_JOIN_SECONDS = 300
+# Quiet time after the last queued request before the one alert about them goes out.
+STALE_ALERT_DELAY_SECONDS = 20
+MAX_STALE_LISTED = 50
+_STALE_KEY = "stale_join_requests"
+_STALE_JOB_KEY = "stale_join_jobs"
+_WATCHER_REASONS = {
+    "stylometry_match": "Their writing reads like that of a banned person",
+    "network_ban_match": "Their device is on the shared ban list",
+}
 NOTHING_WAITING_TEXT = (
     "Hi. I check new members before they join a Telegram chat.\n"
     "To join a chat, open its invite link and tap Request to join. I will then send "
@@ -317,6 +328,59 @@ async def reverify_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     )
 
 
+def _person(user) -> str:
+    """Name and username of a joiner, for admin alerts."""
+    who = " ".join(part for part in (user.first_name, user.last_name) if part) or "(no name)"
+    return f"{who} (@{user.username})" if user.username else who
+
+
+async def _has_active_ban(user_id: int, channel_id: int) -> bool:
+    """True when this community has an active ban on the account."""
+    async with SessionLocal() as session:
+        return await active_account_ban(session, user_id, channel_id) is not None
+
+
+async def _queue_stale_request(app: Application, channel_id: int, user) -> None:
+    """Collect requests too old to DM into one alert per chat."""
+    app.bot_data.setdefault(_STALE_KEY, {}).setdefault(channel_id, {})[user.id] = _person(user)
+    if not app.job_queue:
+        await _alert_stale_requests(app, channel_id)
+        return
+    jobs = app.bot_data.setdefault(_STALE_JOB_KEY, {})
+    if channel_id in jobs:
+        jobs[channel_id].schedule_removal()
+
+    async def _flush(_context) -> None:
+        await _alert_stale_requests(app, channel_id)
+
+    jobs[channel_id] = app.job_queue.run_once(_flush, STALE_ALERT_DELAY_SECONDS)
+
+
+async def _alert_stale_requests(app: Application, channel_id: int) -> None:
+    """Tell the admins who is still waiting after the bot was not running."""
+    app.bot_data.get(_STALE_JOB_KEY, {}).pop(channel_id, None)
+    waiting = app.bot_data.get(_STALE_KEY, {}).pop(channel_id, {})
+    if not waiting:
+        return
+    lines = [
+        "These people asked to join while I was not running, so I could not send them "
+        "a link:"
+    ]
+    lines.extend(
+        f"• {name}, user ID {user_id}"
+        for user_id, name in list(waiting.items())[:MAX_STALE_LISTED]
+    )
+    if len(waiting) > MAX_STALE_LISTED:
+        lines.append(f"and {len(waiting) - MAX_STALE_LISTED} more")
+    lines.append(
+        "They are still waiting in the chat's join requests. Tap Approve there to let "
+        "one in by hand, or tap Decline so they can ask again and get a link."
+    )
+    await log_to_ops_channel(
+        app, "STALE_JOIN_REQUESTS", channel_id=channel_id, body="\n".join(lines)
+    )
+
+
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Restrict joiner and send verification DM."""
     request = update.chat_join_request
@@ -332,6 +396,23 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
     except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
         logger.info("Could not check membership of %s: %s", user.id, exc)
+
+    if await _has_active_ban(user.id, channel_id):
+        logger.debug("Declined the join request of banned user %s in %s", user.id, channel_id)
+        try:
+            await context.application.bot.decline_chat_join_request(
+                chat_id=channel_id, user_id=user.id
+            )
+        except TelegramError as exc:
+            logger.warning("Could not decline banned user %s: %s", user.id, exc)
+        return
+
+    sent_at = getattr(request, "date", None)
+    if isinstance(sent_at, datetime) and (
+        datetime.now(UTC) - sent_at > timedelta(seconds=STALE_JOIN_SECONDS)
+    ):
+        await _queue_stale_request(context.application, channel_id, user)
+        return
 
     # The Bot API restricts users in supergroups only, never in broadcast channels.
     if request.chat.type != ChatType.CHANNEL:
@@ -384,6 +465,17 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
+            await log_to_ops_channel(
+                context.application,
+                "VERIFY_DM_FAILED",
+                channel_id=channel_id,
+                body=(
+                    f"{_person(user)}, user ID {user.id}, asked too many times today, "
+                    "so I sent no link and could not tell them.\n"
+                    "Their join request is waiting. You can approve or decline it in "
+                    "the chat's join requests."
+                ),
+            )
         return
 
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
@@ -391,9 +483,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await send_verification_dm(context.application, user.id, url, title)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not DM user %s: %s", user.id, exc)
-        who = display_name or "(no name)"
-        if user.username:
-            who = f"{who} (@{user.username})"
+        who = _person(user)
         await log_to_ops_channel(
             context.application,
             "VERIFY_DM_FAILED",
@@ -531,40 +621,58 @@ async def _require_ops_admin(query, channel_id: int) -> bool:
     return member.status in {"administrator", "creator"}
 
 
+async def _member_status(app: Application, channel_id: int, user_id: int) -> str | None:
+    """The account's status in the chat, or None when Telegram does not say."""
+    try:
+        member = await app.bot.get_chat_member(channel_id, user_id)
+    except Exception as exc:  # noqa: BLE001 — unknown status never stops an admin
+        logger.info("Could not check the status of %s: %s", user_id, exc)
+        return None
+    return member.status
+
+
+async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: int) -> bool:
+    """Answer "already done" when the ban is both recorded and in force in Telegram."""
+    if not await _has_active_ban(user_id, channel_id):
+        return False
+    if await _member_status(app, channel_id, user_id) != ChatMemberStatus.BANNED:
+        return False
+    if query.message:
+        await query.message.reply_text(f"Already done: user {user_id} is already banned.")
+    return True
+
+
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle inline approve/ban from log channel."""
     query = update.callback_query
     if not query or not query.data:
         return
     await answer_callback(query)
-    settings = get_settings()
     data = query.data
-    if data.startswith("approve_"):
-        channel_id, user_id = _parse_channel_user_callback(data.removeprefix("approve_"))
+    if data.startswith(("approve_", "permit_")):
+        channel_id, user_id = _parse_channel_user_callback(data.partition("_")[2])
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text(NOT_ADMIN_TEXT)
             return
-        try:
-            await _admit_and_tell(context.application, channel_id, user_id)
-        except TelegramError as exc:
-            logger.exception("Could not admit user %s to %s", user_id, channel_id)
+        status = await _member_status(context.application, channel_id, user_id)
+        if status == ChatMemberStatus.BANNED or await _has_active_ban(user_id, channel_id):
             if query.message:
                 await query.message.reply_text(
-                    f"Could not admit user {user_id}: {exc}. Check that I am an admin with "
-                    "the Invite Users and Restrict Members rights, then try again."
+                    f"User {user_id} is banned here. Unban them first in the chat's "
+                    "Removed users list, then tap Approve again."
                 )
             return
-        await _approve_held_profiles(channel_id, user_id)
-        if query.message:
-            await query.message.reply_text(
-                f"User {user_id} approved — they can now message the channel."
-            )
-    elif data.startswith("permit_"):
-        channel_id, user_id = _parse_channel_user_callback(data.removeprefix("permit_"))
-        if not await _require_ops_admin(query, channel_id):
+        if status in (
+            ChatMemberStatus.MEMBER,
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.OWNER,
+        ):
+            await _approve_held_profiles(channel_id, user_id)
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text(
+                    f"Already done: user {user_id} is already in the chat."
+                )
             return
         try:
             await _admit_and_tell(context.application, channel_id, user_id)
@@ -586,6 +694,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not await _require_ops_admin(query, channel_id):
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
+            return
+        if await _refuse_second_ban(query, context.application, channel_id, user_id):
             return
         async with SessionLocal() as session:
             await persist_ban(
@@ -675,24 +785,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if query.message:
             await query.message.reply_text(body)
     elif data.startswith("ban_sev_"):
-        channel_id = context.user_data.get(PENDING_BAN_CHANNEL_KEY) or settings.channel_id
-        if not await _require_ops_admin(query, channel_id):
-            if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
-            return
-        severity = parse_ban_severity(data)
-        user_id = context.user_data.pop(PENDING_BAN_USER_KEY, None)
-        category_value = context.user_data.pop(PENDING_BAN_CATEGORY_KEY, None)
-        context.user_data.pop(PENDING_BAN_CHANNEL_KEY, None)
-        if severity is None or user_id is None or category_value is None:
+        step = parse_severity_step(data)
+        if step is None:
             if query.message:
                 await query.message.reply_text("Ban flow expired — tap Ban again.")
             return
-        try:
-            category = BanCategory(category_value)
-        except ValueError:
+        severity, category, channel_id, user_id = step
+        if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Invalid ban category — start again.")
+                await query.message.reply_text(NOT_ADMIN_TEXT)
+            return
+        if await _refuse_second_ban(query, context.application, channel_id, user_id):
             return
         await ban_member(context.application, channel_id, user_id)
         async with SessionLocal() as session:
@@ -714,31 +817,30 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)
     elif data.startswith("ban_cat_"):
-        channel_id = context.user_data.get(PENDING_BAN_CHANNEL_KEY) or settings.channel_id
-        if not await _require_ops_admin(query, channel_id):
-            if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
-            return
-        category = parse_ban_category(data)
-        if category is None or PENDING_BAN_USER_KEY not in context.user_data:
+        step = parse_category_step(data)
+        if step is None:
             if query.message:
                 await query.message.reply_text("Ban flow expired — tap Ban again.")
             return
-        context.user_data[PENDING_BAN_CATEGORY_KEY] = category.value
+        category, channel_id, user_id = step
+        if not await _require_ops_admin(query, channel_id):
+            if query.message:
+                await query.message.reply_text(NOT_ADMIN_TEXT)
+            return
         if query.message:
             await query.message.reply_text(
-                f"Ban user {context.user_data[PENDING_BAN_USER_KEY]} — choose severity:",
-                reply_markup=severity_keyboard(),
+                f"Ban user {user_id} — choose severity:",
+                reply_markup=severity_keyboard(category, channel_id, user_id),
             )
-    elif data == "ban_cancel":
-        channel_id = context.user_data.get(PENDING_BAN_CHANNEL_KEY) or settings.channel_id
-        if channel_id and not await _require_ops_admin(query, channel_id):
-            if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+    elif data.startswith("ban_cancel_"):
+        try:
+            channel_id = int(data.removeprefix("ban_cancel_"))
+        except ValueError:
             return
-        context.user_data.pop(PENDING_BAN_USER_KEY, None)
-        context.user_data.pop(PENDING_BAN_CATEGORY_KEY, None)
-        context.user_data.pop(PENDING_BAN_CHANNEL_KEY, None)
+        if not await _require_ops_admin(query, channel_id):
+            if query.message:
+                await query.message.reply_text(NOT_ADMIN_TEXT)
+            return
         if query.message:
             await query.message.reply_text("Ban cancelled.")
     elif is_ban_start(data):
@@ -747,8 +849,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
-        context.user_data[PENDING_BAN_USER_KEY] = user_id
-        context.user_data[PENDING_BAN_CHANNEL_KEY] = channel_id
+        if await _refuse_second_ban(query, context.application, channel_id, user_id):
+            return
         identity_hint = ""
         async with SessionLocal() as session:
             profile = await session.scalar(
@@ -769,7 +871,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if query.message:
             await query.message.reply_text(
                 f"Ban user {user_id}{identity_hint} — choose category:",
-                reply_markup=category_keyboard(),
+                reply_markup=category_keyboard(channel_id, user_id),
             )
     elif data.startswith("sec_"):
         if query.message:
@@ -803,15 +905,29 @@ async def _stored_evidence(session, user_id: int) -> dict[str, str | None]:
     }
 
 
+def _banned_forever(member) -> bool:
+    """True for a ban with no end date (ChatMemberBanned.until_date 0)."""
+    if member.status != ChatMemberStatus.BANNED:
+        return False
+    until = getattr(member, "until_date", None)
+    return until is None or until.timestamp() == 0
+
+
 async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Learn bans and unbans made in Telegram's own interface."""
     change = update.chat_member
     if not change:
         return
-    was_banned = change.old_chat_member.status == ChatMemberStatus.BANNED
-    is_banned = change.new_chat_member.status == ChatMemberStatus.BANNED
+    # A temporary ban is Telegram's to lift, so only a permanent one is a ban record.
+    newly_banned = _banned_forever(change.new_chat_member) and not _banned_forever(
+        change.old_chat_member
+    )
+    unbanned = (
+        change.old_chat_member.status == ChatMemberStatus.BANNED
+        and change.new_chat_member.status != ChatMemberStatus.BANNED
+    )
     # The bot records its own bans where it makes them.
-    if was_banned == is_banned or change.from_user.id == context.bot.id:
+    if not (newly_banned or unbanned) or change.from_user.id == context.bot.id:
         return
     channel_id = change.chat.id
     user_id = change.new_chat_member.user.id
@@ -820,13 +936,15 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await get_registered_channel_ids(session)
         ):
             return
-        if is_banned:
+        if newly_banned:
             await persist_ban(
                 session,
                 telegram_user_id=user_id,
                 channel_id=channel_id,
                 reason="Banned in Telegram by an admin",
                 category=BanCategory.OTHER,
+                # No one chose a category, so it stays here: not shared, not on chain.
+                share=False,
                 **await _stored_evidence(session, user_id),
             )
             await notify_linked_accounts(context.application, session, channel_id, user_id)
@@ -850,7 +968,7 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     async with SessionLocal() as session:
         matches = await find_watcher_matches(session)
     for match in matches:
-        reason = match["reason"]
+        reason = _WATCHER_REASONS.get(match["reason"], match["reason"])
         banned_labels = [
             f"@{match['banned_username']}" if match.get("banned_username") else None,
             match.get("banned_display_name"),
@@ -858,18 +976,21 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         known_labels = [label for label in banned_labels if label]
         if known_labels:
             reason = f"{reason}; resembles banned identity {' / '.join(known_labels)}"
-        delivered = await log_to_channel(
+        delivered = await log_to_ops_channel(
             context.application,
             "WATCHER_MATCH",
-            channel_id=match.get("channel_id"),
+            channel_id=match.get("channel_id") or get_settings().channel_id,
             user_id=match["user_id"],
             reason=reason,
             match_score=match["score"],
             ban_fingerprint=match["ban_fingerprint"],
+            include_details_button=True,
         )
         if delivered and match.get("alert_key") is not None:
             async with SessionLocal() as session:
-                await mark_watcher_alerted(session, match["user_id"], match["alert_key"])
+                await mark_watcher_alerted(
+                    session, match["user_id"], match["alert_key"], match.get("channel_id")
+                )
 
 
 async def run_chain_reconcile_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -945,6 +1066,18 @@ def build_bot_application() -> Application:
     return app
 
 
+async def _bot_is_gone(app: Application, channel_id: int) -> bool:
+    """True only when Telegram says the bot is no longer in the chat."""
+    try:
+        member = await app.bot.get_chat_member(channel_id, app.bot.id)
+    except Forbidden:
+        return True
+    except Exception as exc:  # noqa: BLE001 — a passing error must not drop a decision
+        logger.info("Could not check my membership of %s: %s", channel_id, exc)
+        return False
+    return member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED)
+
+
 async def apply_verification_decision(
     app: Application,
     *,
@@ -958,6 +1091,18 @@ async def apply_verification_decision(
     matched_ban_id: int | None = None,
 ) -> str:
     """Execute bot action after verification API returns; return the decision that took effect."""
+    if await _bot_is_gone(app, channel_id):
+        # Nothing can be done in that chat: tell the joiner and nobody else.
+        try:
+            await app.bot.send_message(chat_id=telegram_user_id, text=CHAT_UNAVAILABLE_DM)
+        except TelegramError as exc:
+            logger.warning("Could not notify user %s: %s", telegram_user_id, exc)
+        return "unavailable"
+    if matched_ban_id is not None:
+        # Another community's ban number means nothing here.
+        async with SessionLocal() as session:
+            if not await is_own_ban(session, matched_ban_id, channel_id):
+                matched_ban_id = None
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
     if decision in ("approve", "flag"):
         try:

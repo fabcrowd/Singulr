@@ -199,7 +199,7 @@ async def test_old_unique_index_is_migrated() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             # The schema as it was: one row per fingerprint in the whole deployment.
-            await conn.execute(text("DROP INDEX IF EXISTS uq_bans_fingerprint_channel"))
+            await conn.execute(text("DROP INDEX IF EXISTS uq_bans_fingerprint_channel_user"))
             await conn.execute(text("DROP INDEX ix_bans_fingerprint_hash"))
             await conn.execute(
                 text("CREATE UNIQUE INDEX ix_bans_fingerprint_hash ON bans(fingerprint_hash)")
@@ -209,7 +209,7 @@ async def test_old_unique_index_is_migrated() -> None:
             rows = (await conn.execute(text("PRAGMA index_list(bans)"))).fetchall()
             unique = {row[1]: row[2] for row in rows}
         assert unique["ix_bans_fingerprint_hash"] == 0
-        assert unique["uq_bans_fingerprint_channel"] == 1
+        assert unique["uq_bans_fingerprint_channel_user"] == 1
         async with AsyncSession(engine) as session:
             await _add(
                 session,
@@ -395,24 +395,14 @@ async def test_linked_list_is_capped_at_ten(use_db: AsyncSession) -> None:
     assert "and 3 more" in message.kwargs["text"]
 
 
-@pytest.mark.parametrize("data", [f"deny_{CHANNEL_A}_{BANNED}", "ban_sev_high"])
+@pytest.mark.parametrize(
+    "data", [f"deny_{CHANNEL_A}_{BANNED}", f"ban_sev_high_0_{CHANNEL_A}_{BANNED}"]
+)
 async def test_admin_bans_list_linked_accounts(use_db: AsyncSession, data: str) -> None:
-    from singulr.bot.ban_flow import (
-        PENDING_BAN_CATEGORY_KEY,
-        PENDING_BAN_CHANNEL_KEY,
-        PENDING_BAN_USER_KEY,
-    )
     from singulr.bot.handlers import on_callback
 
     await _add(use_db, _profile(BANNED), _profile(OTHER))
     update, context = _callback(data)
-    context.user_data.update(
-        {
-            PENDING_BAN_USER_KEY: BANNED,
-            PENDING_BAN_CATEGORY_KEY: "spam",
-            PENDING_BAN_CHANNEL_KEY: CHANNEL_A,
-        }
-    )
 
     await on_callback(update, context)
 
@@ -506,7 +496,8 @@ async def test_telegram_unban_overturns_this_community_only(use_db: AsyncSession
     assert {b.status for b in await _bans(use_db, Ban.channel_id == CHANNEL_A)} == {"overturned"}
     assert {b.status for b in await _bans(use_db, Ban.channel_id == CHANNEL_B)} == {"active"}
     statuses = (await use_db.scalars(select(Profile.status))).all()
-    assert set(statuses) == {"approved"}
+    # The other community's ban is still active, so the account stays banned.
+    assert set(statuses) == {"banned"}
 
 
 def test_chat_member_handler_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -95,8 +95,15 @@ def _context() -> MagicMock:
     return context
 
 
-def _callback_update(data: str, *, clicker_id: int = ADDER_ID, chat_admin: bool = False) -> MagicMock:
-    """Build a mocked callback query update for chatsetup buttons."""
+def _callback_update(
+    data: str, *, clicker_id: int = ADDER_ID, chat_admin: bool | None = None
+) -> MagicMock:
+    """Build a mocked callback query update for chatsetup buttons.
+
+    Telegram lets only an administrator add a bot, so the adder is one by default.
+    """
+    if chat_admin is None:
+        chat_admin = clicker_id == ADDER_ID
     update = MagicMock()
     query = update.callback_query
     query.data = data
@@ -483,7 +490,9 @@ async def test_two_owners_can_each_register_a_channel(session_factory) -> None:
         session.add(ChatRole(chat_id=-1, role=ROLE_CHANNEL, assigned_by=ADDER_ID))
         session.add(ChatRole(chat_id=CHANNEL_CHAT_ID, role=ROLE_PENDING, assigned_by=999))
         await session.commit()
-    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}", clicker_id=999)
+    update = _callback_update(
+        f"chatsetup_channel_{CHANNEL_CHAT_ID}", clicker_id=999, chat_admin=True
+    )
     context = _context()
 
     await on_chat_setup_callback(update, context)
@@ -517,7 +526,7 @@ async def test_ops_assignment_without_channel_asks_to_register_first(session_fac
     async with session_factory() as session:
         session.add(ChatRole(chat_id=-20, role=ROLE_PENDING, assigned_by=ADDER_ID))
         await session.commit()
-    update = _callback_update("chatsetup_ops_-20", chat_admin=False)
+    update = _callback_update("chatsetup_ops_-20")
     context = _context()
 
     await on_chat_setup_callback(update, context)
@@ -608,9 +617,10 @@ async def test_skip_callback_removes_pending_row(session_factory) -> None:
 async def test_ops_alerts_route_to_tenant_attachment(
     session_factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Alerts for a channel go to its attached ops group; others use the env fallback."""
+    """Attached ops group first; the env fallback serves the primary channel."""
     from singulr.services.telegram_actions import resolve_admin_ops_chat_id
 
+    monkeypatch.setenv("CHANNEL_ID", "-99")
     monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-900")
     get_settings.cache_clear()
     async with session_factory() as session:
@@ -628,9 +638,10 @@ async def test_ops_alerts_route_to_tenant_attachment(
 async def test_log_routes_to_tenant_log_channel(
     session_factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Log events for a channel go to its attached log chat; others use the env fallback."""
+    """Attached log chat first; the env fallback serves the primary channel."""
     from singulr.services.telegram_actions import log_to_channel
 
+    monkeypatch.setenv("CHANNEL_ID", "-99")
     monkeypatch.setenv("LOG_CHANNEL_ID", "-901")
     get_settings.cache_clear()
     async with session_factory() as session:

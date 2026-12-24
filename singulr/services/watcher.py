@@ -37,12 +37,15 @@ def _alert_key(ban: Ban) -> int:
     return ban.telegram_user_id if ban.telegram_user_id is not None else -ban.id
 
 
-async def _already_alerted(session: AsyncSession, telegram_user_id: int, key: int) -> bool:
-    """True when this member and ban pair was reported before."""
+async def _already_alerted(
+    session: AsyncSession, telegram_user_id: int, key: int, channel_id: int | None
+) -> bool:
+    """True when this member and ban pair was reported to this community before."""
     mark = await session.scalar(
         select(MessageLog.id)
         .where(
             MessageLog.telegram_user_id == telegram_user_id,
+            MessageLog.channel_id == channel_id,
             MessageLog.message_features[_ALERT_MARK].as_string() == str(key),
         )
         .limit(1)
@@ -50,10 +53,16 @@ async def _already_alerted(session: AsyncSession, telegram_user_id: int, key: in
     return mark is not None
 
 
-async def mark_watcher_alerted(session: AsyncSession, telegram_user_id: int, key: int) -> None:
+async def mark_watcher_alerted(
+    session: AsyncSession, telegram_user_id: int, key: int, channel_id: int | None
+) -> None:
     """Remember across restarts that this pair was reported."""
     session.add(
-        MessageLog(telegram_user_id=telegram_user_id, message_features={_ALERT_MARK: str(key)})
+        MessageLog(
+            telegram_user_id=telegram_user_id,
+            channel_id=channel_id,
+            message_features={_ALERT_MARK: str(key)},
+        )
     )
     await session.commit()
 
@@ -111,7 +120,7 @@ async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> lis
         if banned:
             ban = await _corroborated_ban(session, profile)
             if ban is None or await _already_alerted(
-                session, profile.telegram_user_id, _alert_key(ban)
+                session, profile.telegram_user_id, _alert_key(ban), profile.channel_id
             ):
                 continue
             matches.append(
@@ -215,7 +224,9 @@ async def find_watcher_matches(
             if score >= settings.stylometry_similarity_threshold and _ban_is_nearest(
                 member, ban_stylo.feature_vector, score, members
             ):
-                if await _already_alerted(session, member.telegram_user_id, _alert_key(ban)):
+                if await _already_alerted(
+                    session, member.telegram_user_id, _alert_key(ban), member_channel
+                ):
                     continue
                 matches.append(
                     {

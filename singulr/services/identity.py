@@ -16,6 +16,7 @@ from uuid import uuid4
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from singulr.config import get_settings
 from singulr.models import Ban, Identity, IdentityMergeLog, IPSession, Profile
 from singulr.services.reverification import MEMBER_STATUSES
 
@@ -144,6 +145,10 @@ async def find_linked_members(
     banned_here = select(Ban.telegram_user_id).where(
         Ban.telegram_user_id.is_not(None), *own_bans
     )
+    # A profile with no chat predates channel scoping: it is the primary chat's.
+    unscoped = (
+        [Profile.channel_id.is_(None)] if channel_id == get_settings().channel_id else []
+    )
     members = await session.scalars(
         select(Profile)
         .where(
@@ -152,7 +157,7 @@ async def find_linked_members(
             Profile.telegram_user_id.not_in(banned_here),
             or_(
                 Profile.channel_id == channel_id,
-                Profile.channel_id.is_(None),
+                *unscoped,
                 Profile.telegram_user_id.in_(admitted_here),
             ),
             or_(*links),

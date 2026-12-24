@@ -669,24 +669,21 @@ async def _is_chat_admin(query, chat_id: int) -> bool:
     return await _user_administers_chat(query.get_bot(), chat_id, user.id)
 
 
-async def _is_authorized(query, row: ChatRole | None, chat_id: int) -> bool:
-    """Clicker must be the user who added the bot or an admin of the chat."""
-    if row and query.from_user and row.assigned_by == query.from_user.id:
-        return True
-    return await _is_chat_admin(query, chat_id)
-
-
 async def _owned_channels(session: AsyncSession, query, user_id: int) -> list[ChatRole]:
     """Protected channels this user may attach ops/log chats to."""
     rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
-    owned = [r for r in rows if r.assigned_by == user_id]
-    if owned:
-        return owned
     admined = []
     for row in rows:
         if await _is_chat_admin(query, row.chat_id):
             admined.append(row)
-    return admined
+    # The ones this user installed come first, when they still administer them.
+    return [r for r in admined if r.assigned_by == user_id] or admined
+
+
+_PROTECTED_STAYS_TEXT = (
+    "That chat is a protected channel. To change it, send /setup to me in private "
+    "and tap Remove."
+)
 
 
 _NO_ALERTS_NOTE = (
@@ -826,12 +823,16 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
 
     async with SessionLocal() as session:
         row = await session.get(ChatRole, chat_id)
-        if not await _is_authorized(query, row, chat_id):
+        if not await _is_chat_admin(query, chat_id):
             if query.message:
                 await query.message.reply_text(
-                    "Only the admin who added me (or an administrator of that chat) "
-                    "can assign roles."
+                    "Only an administrator of that chat can assign roles."
                 )
+            return
+
+        if row and row.role == ROLE_CHANNEL and role != ROLE_CHANNEL:
+            if query.message:
+                await query.message.reply_text(_PROTECTED_STAYS_TEXT)
             return
 
         if role == "skip":
@@ -946,14 +947,17 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
         channel = await session.get(ChatRole, channel_id)
         if not row or not channel or channel.role != ROLE_CHANNEL:
             return
-        authorized = (
-            query.from_user and channel.assigned_by == query.from_user.id
-        ) or await _is_chat_admin(query, channel_id)
-        if not authorized:
+        if not (
+            await _is_chat_admin(query, channel_id) and await _is_chat_admin(query, chat_id)
+        ):
             if query.message:
                 await query.message.reply_text(
-                    "Only an administrator of that channel can attach chats to it."
+                    "Only an administrator of both chats can attach one to the other."
                 )
+            return
+        if row.role == ROLE_CHANNEL:
+            if query.message:
+                await query.message.reply_text(_PROTECTED_STAYS_TEXT)
             return
         await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)

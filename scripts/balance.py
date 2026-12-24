@@ -630,8 +630,26 @@ class Sim:
         if not admitted:
             await self.press(f"deny_{who.channel}_{who.user_id}", {})
             return
+        # Press what the bot's own keyboards offer, so a change of button data is followed.
+        from singulr.bot.ban_flow import category_keyboard, severity_keyboard
+        from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+
+        def offered(markup, label: str) -> str:
+            buttons = [b for row in markup.inline_keyboard for b in row]
+            return next(b.callback_data for b in buttons if b.text == label)
+
+        category, severity = BanCategory.SCAM_FRAUD, BanSeverity.HIGH
         user_data: dict = {}
-        for data in (f"ban_{who.channel}_{who.user_id}", "ban_cat_scam_fraud", "ban_sev_high"):
+        for data in (
+            f"ban_{who.channel}_{who.user_id}",
+            offered(
+                category_keyboard(who.channel, who.user_id),
+                category.value.replace("_", " ").title(),
+            ),
+            offered(
+                severity_keyboard(category, who.channel, who.user_id), severity.value.title()
+            ),
+        ):
             await self.press(data, user_data)
 
     async def backdate(self, user_ids: list[int], days: int) -> None:

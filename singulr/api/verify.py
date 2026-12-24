@@ -433,7 +433,8 @@ async def _store_profile(
         if profile.status in MEMBER_STATUSES:
             return
         profile.status = STATUS_HELD
-    elif is_reverification_required(profile) or profile.status == STATUS_HELD:
+    elif is_reverification_required(profile) or profile.status in (STATUS_HELD, "banned"):
+        # "banned" here is left over from another community: the engine let them in.
         profile.status = STATUS_APPROVED
     profile.fingerprint_hash = fingerprint_hash
     profile.keystroke_profile = keystroke_profile
@@ -694,8 +695,8 @@ async def submit(
         result=result,
     )
     if held:
-        await _notify_bot(payload)
-        return {"decision": "pending"}
+        unavailable = await _notify_bot(payload) == "unavailable"
+        return {"decision": "unavailable" if unavailable else "pending"}
 
     await resolve_identity(
         session,
@@ -709,7 +710,7 @@ async def submit(
 
     # The engine admitted, but the user is only told so when Telegram admitted them.
     effective_decision = await _notify_bot(payload)
-    if effective_decision in ("pending", "block"):
+    if effective_decision in ("pending", "block", "unavailable"):
         await _withdraw_admission(
             session,
             token_row.telegram_user_id,

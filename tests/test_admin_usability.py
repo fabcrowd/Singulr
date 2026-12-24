@@ -671,15 +671,15 @@ async def test_style_alert_needs_the_nearest_of_twenty(factory, others, expected
 @pytest.mark.asyncio
 async def test_watcher_alerts_once_per_member_and_ban(factory, monkeypatch) -> None:
     await _watcher_world(factory, 25)
-    log_to_channel = AsyncMock(return_value=True)
-    monkeypatch.setattr(handlers, "log_to_channel", log_to_channel)
+    alert = AsyncMock(return_value=-100)
+    monkeypatch.setattr(handlers, "log_to_ops_channel", alert)
     context = MagicMock()
 
     await handlers.run_watcher_job(context)
-    first = log_to_channel.await_count
+    first = alert.await_count
     await handlers.run_watcher_job(context)
 
-    assert first >= 1 and log_to_channel.await_count == first
+    assert first >= 1 and alert.await_count == first
 
 
 @pytest.mark.asyncio

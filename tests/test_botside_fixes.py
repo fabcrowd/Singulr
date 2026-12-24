@@ -60,8 +60,14 @@ def _app(chat_type: str = ChatType.SUPERGROUP, title: str = "Test") -> MagicMock
     app.bot.get_chat = AsyncMock(
         return_value=MagicMock(type=chat_type, title=title, username="crypto_news")
     )
+    # The bot is in the chat; everyone else has not joined yet.
     app.bot.get_chat_member = AsyncMock(
-        return_value=MagicMock(status=ChatMemberStatus.LEFT, is_member=False)
+        side_effect=lambda chat_id, user_id: MagicMock(
+            status=ChatMemberStatus.ADMINISTRATOR
+            if user_id == app.bot.id
+            else ChatMemberStatus.LEFT,
+            is_member=False,
+        )
     )
     app.bot.get_user_profile_photos = AsyncMock(return_value=MagicMock(total_count=0))
     app.bot.approve_chat_join_request = AsyncMock()
