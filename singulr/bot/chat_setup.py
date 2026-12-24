@@ -473,29 +473,39 @@ async def user_can_remove_channel_install(
 async def setup_rows_for_user(bot, user_id: int) -> tuple[list[ChatRole], list[str]]:
     """ChatRole rows visible in this user's /setup status."""
     purged_titles = await reconcile_stale_installs(bot)
-    async with SessionLocal() as session:
-        rows = (await session.scalars(select(ChatRole))).all()
+    # A membership check can be the call that reveals a group's upgrade to a supergroup.
+    # The rows read before it then name a chat id that no longer exists, so read again.
+    for _attempt in range(2):
+        async with SessionLocal() as session:
+            rows = (await session.scalars(select(ChatRole))).all()
 
-    visible_channel_ids: set[int] = set()
-    selected: list[ChatRole] = []
+        visible_channel_ids: set[int] = set()
+        selected: list[ChatRole] = []
 
-    for row in rows:
-        if row.role == ROLE_PENDING and row.assigned_by == user_id:
-            selected.append(row)
-            continue
-        if row.role != ROLE_CHANNEL:
-            continue
-        if await _user_administers_chat(bot, row.chat_id, user_id):
-            selected.append(row)
-            visible_channel_ids.add(row.chat_id)
+        for row in rows:
+            if row.role == ROLE_PENDING and row.assigned_by == user_id:
+                selected.append(row)
+                continue
+            if row.role != ROLE_CHANNEL:
+                continue
+            if await _user_administers_chat(bot, row.chat_id, user_id):
+                selected.append(row)
+                visible_channel_ids.add(row.chat_id)
 
-    for row in rows:
-        if (
-            row.role in (ROLE_OPS, ROLE_LOG)
-            and row.attached_channel_id in visible_channel_ids
-            and row not in selected
-        ):
-            selected.append(row)
+        for row in rows:
+            if (
+                row.role in (ROLE_OPS, ROLE_LOG)
+                and row.attached_channel_id in visible_channel_ids
+                and row not in selected
+            ):
+                selected.append(row)
+
+        async with SessionLocal() as session:
+            current = {
+                (row.chat_id, row.role) for row in (await session.scalars(select(ChatRole))).all()
+            }
+        if all((row.chat_id, row.role) in current for row in rows):
+            break
 
     return selected, purged_titles
 
