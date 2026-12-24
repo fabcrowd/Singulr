@@ -233,6 +233,7 @@ def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", ["approve_", "permit_"])
 async def test_callback_reports_admission_failure_to_admin(

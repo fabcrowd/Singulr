@@ -76,6 +76,7 @@ def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
 async def test_approve_callback_grants_into_alert_channel(monkeypatch: pytest.MonkeyPatch, known_person: None) -> None:
     """F1: Approve acts on the channel encoded in the alert, not the global channel."""

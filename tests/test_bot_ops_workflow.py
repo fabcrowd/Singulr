@@ -221,6 +221,7 @@ async def test_auto_deny_block_posts_audit_without_permit(monkeypatch: pytest.Mo
     assert "BAN EVASION" in app.bot.send_message.await_args.kwargs["text"]
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
 async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.MonkeyPatch, known_person: None) -> None:
     """Permit callback grants channel access and notifies the user."""
