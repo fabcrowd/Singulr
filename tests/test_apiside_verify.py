@@ -658,7 +658,9 @@ async def test_join_burst_admits_a_clean_joiner_with_one_notice(
         return_value=MagicMock(type="channel", title="Readers", username=None)
     )
     bot_app.bot.get_chat_member = AsyncMock(
-        return_value=MagicMock(status="left", is_member=False)
+        side_effect=lambda chat_id, user_id: MagicMock(
+            status="administrator" if user_id == bot_app.bot.id else "left", is_member=False
+        )
     )
     bot_app.bot.get_user_profile_photos = AsyncMock(return_value=MagicMock(total_count=1))
     bot_app.bot.approve_chat_join_request = AsyncMock()

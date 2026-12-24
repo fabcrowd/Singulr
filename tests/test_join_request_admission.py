@@ -34,8 +34,12 @@ def _mock_app(
     chat_type: str = ChatType.SUPERGROUP,
 ) -> MagicMock:
     app = MagicMock()
+    # ``status`` is the joiner's; the bot itself is in the chat.
     app.bot.get_chat_member = AsyncMock(
-        return_value=MagicMock(status=status, is_member=is_member)
+        side_effect=lambda chat_id, user_id: MagicMock(
+            status=ChatMemberStatus.ADMINISTRATOR if user_id == app.bot.id else status,
+            is_member=is_member,
+        )
     )
     app.bot.get_chat = AsyncMock(return_value=MagicMock(type=chat_type))
     app.bot.approve_chat_join_request = AsyncMock()

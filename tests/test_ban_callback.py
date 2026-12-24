@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.bot.ban_flow import PENDING_BAN_CATEGORY_KEY, PENDING_BAN_USER_KEY
 from singulr.bot.handlers import on_callback
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
@@ -53,7 +52,6 @@ async def test_ban_start_shows_category_picker(
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await on_callback(update, context)
 
-    assert context.user_data[PENDING_BAN_USER_KEY] == 9001
     update.callback_query.message.reply_text.assert_awaited_once()
     markup = update.callback_query.message.reply_text.await_args.kwargs.get("reply_markup")
     assert markup is not None
@@ -64,42 +62,32 @@ async def test_ban_start_shows_category_picker(
 
 
 @pytest.mark.asyncio
-async def test_ban_cancel_clears_pending_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ban_cancel clears pending ban user_data without banning."""
-    from singulr.bot.ban_flow import PENDING_BAN_CHANNEL_KEY
-
-    monkeypatch.setenv("CHANNEL_ID", "100")
-    get_settings.cache_clear()
+async def test_ban_cancel_answers_without_banning() -> None:
+    """ban_cancel_<chat> only confirms the cancel."""
     update, context = _callback_context()
-    context.user_data[PENDING_BAN_USER_KEY] = 9001
-    context.user_data[PENDING_BAN_CATEGORY_KEY] = BanCategory.SPAM.value
-    context.user_data[PENDING_BAN_CHANNEL_KEY] = 100
-    update.callback_query.data = "ban_cancel"
+    update.callback_query.data = "ban_cancel_100"
 
     await on_callback(update, context)
 
-    assert PENDING_BAN_USER_KEY not in context.user_data
-    assert PENDING_BAN_CATEGORY_KEY not in context.user_data
     update.callback_query.message.reply_text.assert_awaited_once_with("Ban cancelled.")
 
 
 @pytest.mark.asyncio
 async def test_ban_cat_shows_severity_picker() -> None:
-    """ban_cat_<category> stores category and shows severity keyboard."""
+    """ban_cat_<category>_<chat>_<user> shows severity buttons that carry all three."""
     update, context = _callback_context()
-    context.user_data[PENDING_BAN_USER_KEY] = 9001
-    update.callback_query.data = "ban_cat_harassment"
+    update.callback_query.data = "ban_cat_harassment_100_9001"
 
     await on_callback(update, context)
 
-    assert context.user_data[PENDING_BAN_CATEGORY_KEY] == BanCategory.HARASSMENT.value
     update.callback_query.message.reply_text.assert_awaited_once()
     markup = update.callback_query.message.reply_text.await_args.kwargs.get("reply_markup")
     assert markup is not None
     callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
-    assert "ban_sev_low" in callbacks
-    assert "ban_sev_permanent" in callbacks
-    assert "ban_cancel" in callbacks
+    target = f"{list(BanCategory).index(BanCategory.HARASSMENT)}_100_9001"
+    assert f"ban_sev_low_{target}" in callbacks
+    assert f"ban_sev_permanent_{target}" in callbacks
+    assert "ban_cancel_100" in callbacks
 
 
 @pytest.mark.asyncio
@@ -121,9 +109,8 @@ async def test_ban_sev_records_ban_with_category_and_severity(
     await db_session.commit()
 
     update, context = _callback_context()
-    context.user_data[PENDING_BAN_USER_KEY] = 9001
-    context.user_data[PENDING_BAN_CATEGORY_KEY] = BanCategory.SCAM_FRAUD.value
-    update.callback_query.data = "ban_sev_high"
+    scam = list(BanCategory).index(BanCategory.SCAM_FRAUD)
+    update.callback_query.data = f"ban_sev_high_{scam}_100_9001"
 
     ban_member = AsyncMock()
     notify = AsyncMock()
@@ -141,5 +128,3 @@ async def test_ban_sev_records_ban_with_category_and_severity(
     assert ban is not None
     assert ban.category == BanCategory.SCAM_FRAUD.value
     assert ban.severity == BanSeverity.HIGH.value
-    assert PENDING_BAN_USER_KEY not in context.user_data
-    assert PENDING_BAN_CATEGORY_KEY not in context.user_data

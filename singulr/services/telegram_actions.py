@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from html import escape
 
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import TelegramError
 from telegram.ext import Application
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
-from singulr.services.identity import linked_accounts_for_user
+from singulr.services.identity import find_linked_members, linked_accounts_for_user
 from singulr.copy.member import (
     APPROVE_DM,
     PENDING_DM,
@@ -31,7 +33,7 @@ async def restrict_member(app: Application, channel_id: int, user_id: int) -> No
     )
 
 
-async def _is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
+async def is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
     """True when the user is currently in the chat."""
     member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
     if member.status in (
@@ -46,7 +48,7 @@ async def _is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
 async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
     """Admit the user (approve any join request unless a member, then unrestrict non-channels)."""
     chat = await app.bot.get_chat(channel_id)
-    if not await _is_in_chat(app, channel_id, user_id):
+    if not await is_in_chat(app, channel_id, user_id):
         await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
     if chat.type == ChatType.CHANNEL:
         return
@@ -442,6 +444,47 @@ def _build_log_body(
     return body or ""
 
 
+MAX_LINKED_ACCOUNTS = 10
+
+
+async def notify_linked_accounts(
+    app: Application,
+    session: AsyncSession,
+    channel_id: int,
+    user_id: int,
+    *,
+    admin_ops_chat_id: int | None = None,
+) -> None:
+    """List members linked to a banned account in the alerts chat, for the admins to judge."""
+    try:
+        linked = await find_linked_members(session, user_id, channel_id)
+        if not linked:
+            return
+        lines = [f"🔗 Linked accounts of banned user {user_id}. They are still members:"]
+        rows = []
+        for account, username, link in linked[:MAX_LINKED_ACCOUNTS]:
+            name = f" (@{username})" if username else ""
+            lines.append(f"• {account}{name}: {link}")
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"Ban {account}", callback_data=f"ban_{channel_id}_{account}"
+                    )
+                ]
+            )
+        if len(linked) > MAX_LINKED_ACCOUNTS:
+            lines.append(f"and {len(linked) - MAX_LINKED_ACCOUNTS} more")
+        await send_to_admins(
+            app,
+            channel_id,
+            "\n".join(lines),
+            admin_ops_chat_id=admin_ops_chat_id,
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+    except Exception as exc:  # noqa: BLE001 — the ban itself must never fail on this
+        logger.warning("Could not list accounts linked to %s: %s", user_id, exc)
+
+
 async def notify_user_denied(app: Application, user_id: int, reason: str) -> None:
     """Tell the user their join request was denied without detailed reasons."""
     _ = reason
@@ -451,26 +494,30 @@ async def notify_user_denied(app: Application, user_id: int, reason: str) -> Non
         logger.warning("Could not notify user %s: %s", user_id, exc)
 
 
-async def _is_secondary_tenant_channel(channel_id: int) -> bool:
-    """True when channel_id is a registered protected channel other than the primary.
+def _is_primary_channel(channel_id: int | None) -> bool:
+    """True for the chat configured in settings; only it may use the global chats.
 
-    In multi-tenant mode the process-global env fallback belongs to the primary
-    tenant, so a different registered tenant must never inherit it — otherwise
-    one community's moderation queue leaks into another's chats.
+    No channel at all means a record older than channel scoping: the primary's.
     """
-    settings = get_settings()
-    if channel_id == settings.channel_id:
+    return not channel_id or channel_id == get_settings().channel_id
+
+
+async def _serves_another_community(chat_id: int, channel_id: int | None) -> bool:
+    """True when this chat is, or is attached to, a different protected chat."""
+    if not channel_id:
         return False
     from singulr.db import SessionLocal
+    from singulr.models import ChatRole
 
     try:
-        from singulr.bot.chat_setup import get_registered_channel_ids
-
         async with SessionLocal() as session:
-            registered = await get_registered_channel_ids(session)
-    except Exception:  # noqa: BLE001 — DB unavailable; treat as single-tenant
+            row = await session.get(ChatRole, chat_id)
+    except Exception:  # noqa: BLE001 — DB unavailable; only the primary gets this far
         return False
-    return channel_id in registered
+    if row is None:
+        return False
+    owner = row.chat_id if row.role == "channel" else row.attached_channel_id
+    return owner is not None and owner != channel_id
 
 
 async def resolve_admin_ops_chat_id(
@@ -478,9 +525,7 @@ async def resolve_admin_ops_chat_id(
     *,
     override: int | None = None,
 ) -> int | None:
-    """Resolve ops chat from override, tenant attachment, env, or per-channel policy."""
-    if override:
-        return override
+    """Resolve ops chat from tenant attachment, override, env, or per-channel policy."""
     from singulr.db import SessionLocal
 
     try:
@@ -492,18 +537,174 @@ async def resolve_admin_ops_chat_id(
         ops = None
     if ops:
         return ops
-    # Multi-tenant: a secondary tenant's ops group comes only from its own
+    if override and not await _serves_another_community(override, channel_id):
+        return override
+    # Multi-tenant: any other chat's ops group comes only from its own
     # attachment — never the primary tenant's env/policy globals.
-    if await _is_secondary_tenant_channel(channel_id):
+    if not _is_primary_channel(channel_id):
         return None
-    settings = get_settings()
-    if settings.admin_ops_chat_id:
-        return settings.admin_ops_chat_id
-    from singulr.services.channel_policy import get_effective_channel_policy
+    ops = get_settings().admin_ops_chat_id
+    if not ops:
+        from singulr.services.channel_policy import get_effective_channel_policy
 
-    async with SessionLocal() as session:
-        policy = await get_effective_channel_policy(session, channel_id)
-        return policy.admin_ops_chat_id
+        async with SessionLocal() as session:
+            policy = await get_effective_channel_policy(session, channel_id)
+            ops = policy.admin_ops_chat_id
+    if ops and await _serves_another_community(ops, channel_id):
+        return None
+    return ops
+
+
+# Someone is waiting on these, or has to look: without an alerts chat they go to the
+# installer in private.
+_NEEDS_A_PERSON = frozenset(
+    {
+        "PENDING_REVIEW",
+        "ADMIT_FAILED",
+        "ELEVATED_RISK",
+        "VERIFY_DM_FAILED",
+        "STALE_JOIN_REQUESTS",
+        "WATCHER_MATCH",
+    }
+)
+# Nobody is waiting on these, so only a few an hour are sent to an admin in private.
+_INFORMATIONAL = frozenset(
+    {"ELEVATED_RISK", "VERIFY_DM_FAILED", "JOIN_BURST", "WATCHER_MATCH"}
+)
+PRIVATE_ALERTS_PER_HOUR = 3
+_ALERT_WINDOW_SECONDS = 3600
+MAX_ADMINS_TRIED = 5
+MAX_MESSAGE_LENGTH = 4096
+
+# Per protected chat: when private informational alerts went out, and how many did not.
+_private_sent: dict[int, list[float]] = {}
+_not_shown: dict[int, int] = {}
+
+
+def reset_private_alert_limits() -> None:
+    """Forget the private alert counts (tests)."""
+    _private_sent.clear()
+    _not_shown.clear()
+
+
+async def _send_not_shown_summary(app: Application, channel_id: int) -> None:
+    """Say once how many informational alerts were left out."""
+    count = _not_shown.pop(channel_id, 0)
+    if count:
+        await send_to_admins(
+            app,
+            channel_id,
+            f"{count} more alerts were not shown in the last hour.\n"
+            "To get all of them, add me to a group and pick Admin alerts group. "
+            "That removes the limit.",
+        )
+
+
+async def _private_alert_allowed(app: Application, channel_id: int) -> bool:
+    """False when this chat has had its few private informational alerts for the hour."""
+    now = time.monotonic()
+    recent = [t for t in _private_sent.get(channel_id, []) if now - t < _ALERT_WINDOW_SECONDS]
+    _private_sent[channel_id] = recent
+    if len(recent) < PRIVATE_ALERTS_PER_HOUR:
+        await _send_not_shown_summary(app, channel_id)
+        return True
+    if channel_id not in _not_shown and app.job_queue:
+
+        async def _summarize(_context) -> None:
+            await _send_not_shown_summary(app, channel_id)
+
+        app.job_queue.run_once(_summarize, recent[0] + _ALERT_WINDOW_SECONDS - now)
+    _not_shown[channel_id] = _not_shown.get(channel_id, 0) + 1
+    return False
+
+
+async def _is_no_longer_admin(app: Application, channel_id: int, user_id: int) -> bool:
+    """True only when Telegram says so; an unreadable status changes nothing."""
+    try:
+        member = await app.bot.get_chat_member(channel_id, user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Could not check whether %s still administers %s: %s", user_id, channel_id, exc)
+        return False
+    return member.status in ("member", "restricted", "left", "kicked")
+
+
+async def _private_recipients(app: Application, channel_id: int, installer: int) -> list[int]:
+    """The installer while still an admin, else the chat's current human admins."""
+    if not await _is_no_longer_admin(app, channel_id, installer):
+        return [installer]
+    try:
+        admins = await app.bot.get_chat_administrators(channel_id)
+        humans = [a.user.id for a in admins if not a.user.is_bot]
+    except Exception as exc:  # noqa: BLE001 — the log chat is still tried
+        logger.info("Could not list the administrators of %s: %s", channel_id, exc)
+        return []
+    return humans[:MAX_ADMINS_TRIED]
+
+
+async def _installer_of(channel_id: int) -> tuple[int | None, str]:
+    """The admin who set up this protected chat, and the chat's title."""
+    from singulr.db import SessionLocal
+    from singulr.models import ChatRole
+
+    try:
+        async with SessionLocal() as session:
+            row = await session.get(ChatRole, channel_id)
+    except Exception:  # noqa: BLE001 — DB unavailable; the log chat is still tried
+        return None, ""
+    if not row or row.role != "channel" or not row.assigned_by:
+        return None, ""
+    return row.assigned_by, row.title or str(channel_id)
+
+
+async def send_to_admins(
+    app: Application,
+    channel_id: int,
+    text: str,
+    *,
+    admin_ops_chat_id: int | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    dm_installer: bool = True,
+    informational: bool = False,
+) -> int | None:
+    """Send to the alerts chat, else an admin in private, else the log chat.
+
+    Returns the chat that received it, or None when it was not sent.
+    """
+
+    async def _send(chat_id: int, body: str) -> bool:
+        try:
+            await app.bot.send_message(
+                chat_id=chat_id, text=body[:MAX_MESSAGE_LENGTH], reply_markup=reply_markup
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to send an alert to %s: %s", chat_id, exc)
+            return False
+        return True
+
+    ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
+    if ops_chat and await _send(ops_chat, text):
+        return ops_chat
+    if dm_installer:
+        installer, title = await _installer_of(channel_id)
+        if installer:
+            if informational and not await _private_alert_allowed(app, channel_id):
+                return None
+            why = (
+                "I could not post in your alerts chat"
+                if ops_chat
+                else "there is no alerts chat"
+            )
+            note = f'For "{title}". You get this here because {why}.'
+            for admin in await _private_recipients(app, channel_id, installer):
+                if await _send(admin, f"{note}\n\n{text}"):
+                    if informational:
+                        _private_sent.setdefault(channel_id, []).append(time.monotonic())
+                    return admin
+    log_chat = await resolve_log_chat_id(channel_id)
+    if log_chat and log_chat != ops_chat and await _send(log_chat, text):
+        return log_chat
+    logger.error("Nobody could be told about an alert for chat %s", channel_id)
+    return None
 
 
 async def log_to_ops_channel(
@@ -520,11 +721,13 @@ async def log_to_ops_channel(
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
     include_details_button: bool = False,
-) -> None:
-    """Post structured alert to the admin ops channel with optional Permit/Deny actions."""
-    ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
-    if not ops_chat:
-        return
+    match_score: float | None = None,
+    ban_fingerprint: str | None = None,
+) -> int | None:
+    """Post a structured alert with optional Permit/Deny actions to the admins.
+
+    Returns the chat that received it.
+    """
     prefix = {
         "PENDING_REVIEW": "⏳ PENDING REVIEW — action required",
         "BAN_EVASION": "🚫 BAN EVASION DETECTED",
@@ -533,6 +736,8 @@ async def log_to_ops_channel(
         "ADMIT_FAILED": "⚠️ COULD NOT ADMIT — action required",
         "VERIFY_DM_FAILED": "⚠️ VERIFY LINK NOT SENT — action required",
         "JOIN_BURST": "📈 JOIN BURST",
+        "STALE_JOIN_REQUESTS": "⏳ JOIN REQUESTS WAITING — action required",
+        "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
     }.get(event_type, event_type)
     message_body = _build_log_body(
         event_type,
@@ -541,8 +746,8 @@ async def log_to_ops_channel(
         reason=reason,
         risk_factors=risk_factors,
         fingerprint_hash=fingerprint_hash,
-        match_score=None,
-        ban_fingerprint=None,
+        match_score=match_score,
+        ban_fingerprint=ban_fingerprint,
         matched_ban_id=matched_ban_id,
         ban_history=ban_history,
     )
@@ -560,7 +765,7 @@ async def log_to_ops_channel(
         rows.append(
             [InlineKeyboardButton("Approve (retry)", callback_data=f"permit_{channel_id}_{user_id}")]
         )
-    if user_id and event_type == "ELEVATED_RISK":
+    if user_id and event_type in {"ELEVATED_RISK", "WATCHER_MATCH"}:
         # The user is already in; the only action left is the existing ban flow.
         rows.append(
             [InlineKeyboardButton("Ban", callback_data=f"ban_{channel_id}_{user_id}")]
@@ -571,20 +776,21 @@ async def log_to_ops_channel(
         )
     if rows:
         keyboard = InlineKeyboardMarkup(rows)
-    try:
-        await app.bot.send_message(
-            chat_id=ops_chat,
-            text=message,
-            reply_markup=keyboard,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to log to ops channel: %s", exc)
+    return await send_to_admins(
+        app,
+        channel_id,
+        message,
+        admin_ops_chat_id=admin_ops_chat_id,
+        reply_markup=keyboard,
+        dm_installer=event_type in _NEEDS_A_PERSON,
+        informational=event_type in _INFORMATIONAL,
+    )
 
 
 async def resolve_log_chat_id(channel_id: int | None) -> int | None:
-    """The tenant's log chat, else the global one."""
+    """The tenant's log chat, else, for the primary chat only, the global one."""
     settings = get_settings()
-    log_chat = settings.log_channel_id
+    log_chat = settings.log_channel_id if _is_primary_channel(channel_id) else None
     if channel_id:
         tenant_log = None
         try:
@@ -597,9 +803,7 @@ async def resolve_log_chat_id(channel_id: int | None) -> int | None:
             tenant_log = None
         if tenant_log:
             log_chat = tenant_log
-        elif await _is_secondary_tenant_channel(channel_id):
-            # Multi-tenant: don't leak a secondary tenant's events into the
-            # primary tenant's global log channel.
+        elif log_chat and await _serves_another_community(log_chat, channel_id):
             log_chat = None
     return log_chat
 
@@ -616,15 +820,17 @@ async def log_to_channel(
     fingerprint_hash: str | None = None,
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
-) -> None:
-    """Post structured alert to the tenant's log channel, else the global one."""
+) -> bool:
+    """Post structured alert to the tenant's log channel, else the global one.
+
+    Returns True when the message was delivered.
+    """
     log_chat = await resolve_log_chat_id(channel_id)
     if not log_chat:
-        return
+        return False
     prefix = {
         "ELEVATED_RISK": "⚠️ ELEVATED RISK",
         "BAN_EVASION": "🚫 BAN EVASION",
-        "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
         "IDENTITY_CHANGE": "🔄 IDENTITY CHANGED",
         "APPROVED": "✅ VERIFIED",
         "BLOCKED": "🛑 BLOCKED",
@@ -641,7 +847,7 @@ async def log_to_channel(
     )
     message = f"{prefix}\n\n{message_body}"
     keyboard = None
-    if user_id and event_type in {"ELEVATED_RISK", "WATCHER_MATCH"}:
+    if user_id and event_type == "ELEVATED_RISK":
         if channel_id:
             approve_cb = f"approve_{channel_id}_{user_id}"
             ban_cb = f"ban_{channel_id}_{user_id}"
@@ -664,6 +870,8 @@ async def log_to_channel(
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to log to channel: %s", exc)
+        return False
+    return True
 
 
 async def format_admin_profile_details(

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import Ban
@@ -36,6 +37,14 @@ async def reconcile_chain_writes(
     if not client.writes_available:
         return 0
 
+    # The chain holds one entry per fingerprint and community.
+    other = aliased(Ban)
+    mirrored = exists().where(
+        other.fingerprint_hash == Ban.fingerprint_hash,
+        func.coalesce(other.channel_id, 0) == func.coalesce(Ban.channel_id, 0),
+        other.status == "active",
+        other.chain_tx.is_not(None),
+    )
     pending = (
         await session.scalars(
             select(Ban)
@@ -43,6 +52,7 @@ async def reconcile_chain_writes(
                 Ban.status == "active",
                 Ban.shared.is_(True),
                 Ban.chain_tx.is_(None),
+                ~mirrored,
             )
             .order_by(Ban.id)
             .limit(limit)
@@ -50,7 +60,11 @@ async def reconcile_chain_writes(
     ).all()
 
     pushed = 0
+    written: set[tuple[str, int]] = set()
     for ban in pending:
+        key = (ban.fingerprint_hash, ban.channel_id or 0)
+        if key in written:
+            continue
         result = await client.record_ban(
             ban.fingerprint_hash,
             ban.stylometry_hash,
@@ -63,6 +77,7 @@ async def reconcile_chain_writes(
             logger.warning("Chain reconciliation halted after %d pushes", pushed)
             break
         ban.chain_tx, ban.chain_ban_index = result
+        written.add(key)
         pushed += 1
 
     if pushed:

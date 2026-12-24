@@ -11,13 +11,13 @@ from singulr.bot.handlers import start_command
 from singulr.bot.tenant_reset import help_command
 
 
-def test_admin_install_guide_lists_three_chats_and_approval() -> None:
+def test_admin_install_guide_lists_three_chats_and_invite_link() -> None:
     """Install guide teaches the multi-tenant path any group admin can follow."""
     text = admin_install_guide_text(bot_username="singulr_bot")
     assert "Protected channel" in text
     assert "Admin alerts" in text
     assert "Log" in text
-    assert "Request admin approval" in text
+    assert "Get invite link" in text
     assert "/setup" in text
     assert "/security" in text
     assert "@singulr_bot" in text
@@ -42,7 +42,7 @@ async def test_help_includes_install_guide() -> None:
     text = message.reply_text.await_args.args[0]
     assert "How to install" in text or "Install Singulr" in text
     assert "Protected channel" in text
-    assert "Request admin approval" in text
+    assert "Get invite link" in text
 
 
 @pytest.mark.asyncio
@@ -79,5 +79,5 @@ async def test_start_with_no_channels_sends_install_guide(
     message.reply_text.assert_awaited_once()
     text = message.reply_text.await_args.args[0]
     assert "Protected channel" in text
-    assert "Request admin approval" in text
+    assert "Get invite link" in text
     assert "not fully configured" not in text.lower()

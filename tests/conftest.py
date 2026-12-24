@@ -14,6 +14,13 @@ from singulr.db import Base, get_session
 from singulr import models  # noqa: F401
 from singulr.services.rate_limit import reset_verify_limiter
 from singulr.services.join_velocity import reset_join_velocity_tracker
+from singulr.services.telegram_actions import reset_private_alert_limits
+
+
+@pytest.fixture(autouse=True)
+def _clear_private_alert_limits() -> None:
+    """Isolate the private alert limit between tests."""
+    reset_private_alert_limits()
 
 
 @pytest.fixture(autouse=True)

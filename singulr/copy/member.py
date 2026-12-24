@@ -12,4 +12,5 @@ PENDING_DM = (
 )
 APPROVE_DM = "You're in! Tap below to open the channel."
 RESTRICTED_DM = "This verification could not be completed."
+CHAT_UNAVAILABLE_DM = "Your request to join could not be completed."
 JOIN_DM_TEMPLATE = "Finish joining **{channel_name}**:\n\n[Complete verification]({verify_url})"

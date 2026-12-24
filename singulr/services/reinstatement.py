@@ -11,6 +11,7 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import AppealRecord, Ban, Profile
 from singulr.services.blockchain import ChainClient
+from singulr.services.reverification import STATUS_HELD
 
 BAN_STATUS_ACTIVE = "active"
 BAN_STATUS_OVERTURNED = "overturned"
@@ -71,43 +72,77 @@ async def local_unban(
     ban_id: int | None = None,
     telegram_user_id: int | None = None,
 ) -> Ban | None:
-    """Mark a ban overturned locally and on-chain when configured."""
+    """Mark bans overturned locally and on-chain when configured; returns the first.
+
+    ``ban_id`` names one community's record. ``telegram_user_id`` alone is the
+    operator, who has no community: every active ban of the account is overturned.
+    """
     if ban_id is not None:
         ban = await session.get(Ban, ban_id)
+        bans = [ban] if ban is not None and ban.status == BAN_STATUS_ACTIVE else []
     elif telegram_user_id is not None:
-        ban = await session.scalar(
-            select(Ban).where(
-                Ban.telegram_user_id == telegram_user_id,
-                Ban.status == BAN_STATUS_ACTIVE,
+        bans = list(
+            await session.scalars(
+                select(Ban)
+                .where(
+                    Ban.telegram_user_id == telegram_user_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                )
+                .order_by(Ban.id)
             )
         )
     else:
         return None
 
-    if ban is None:
+    if not bans:
         return None
 
-    if ban.status != BAN_STATUS_ACTIVE:
-        return None
+    for ban in bans:
+        ban.status = BAN_STATUS_OVERTURNED
+        ban.overturned_at = datetime.now(UTC)
 
-    ban.status = BAN_STATUS_OVERTURNED
-    ban.overturned_at = datetime.now(UTC)
+        if ban.chain_tx:
+            # Another account's ban of the same device keeps the chain entry.
+            sibling = await session.scalar(
+                select(Ban)
+                .where(
+                    Ban.id != ban.id,
+                    Ban.fingerprint_hash == ban.fingerprint_hash,
+                    Ban.channel_id == ban.channel_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                    Ban.shared.is_(True),
+                )
+                .order_by(Ban.id)
+                .limit(1)
+            )
+            if sibling is not None and sibling.chain_tx is None:
+                sibling.chain_tx, sibling.chain_ban_index = ban.chain_tx, ban.chain_ban_index
+                ban.chain_tx = None
+            else:
+                tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+                if tx:
+                    ban.chain_tx = tx
 
-    if ban.telegram_user_id is not None:
-        profile = await session.scalar(
-            select(Profile).where(Profile.telegram_user_id == ban.telegram_user_id)
+    # Nobody has been let back in yet, so the profile is held, not a member's.
+    for user_id in {b.telegram_user_id for b in bans if b.telegram_user_id is not None}:
+        still_banned = await session.scalar(
+            select(Ban.id)
+            .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+            .limit(1)
         )
-        if profile is not None and profile.status == "banned":
-            profile.status = "approved"
-
-    if ban.chain_tx:
-        tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
-        if tx:
-            ban.chain_tx = tx
+        if still_banned is not None:
+            continue
+        profiles = await session.scalars(
+            select(Profile).where(
+                Profile.telegram_user_id == user_id, Profile.status == "banned"
+            )
+        )
+        for profile in profiles:
+            profile.status = STATUS_HELD
 
     await session.commit()
-    await session.refresh(ban)
-    return ban
+    await session.refresh(bans[0])
+    return bans[0]
 
 
 async def apply_decay(

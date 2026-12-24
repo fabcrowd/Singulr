@@ -61,6 +61,13 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS overturned_at TIMESTAMPTZ",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
+            # bans: a fingerprint is unique per community and account
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = "
+            "to_regclass('ix_bans_fingerprint_hash') AND indisunique) THEN "
+            "DROP INDEX ix_bans_fingerprint_hash; END IF; END $$",
+            "CREATE INDEX IF NOT EXISTS ix_bans_fingerprint_hash ON bans(fingerprint_hash)",
+            "DROP INDEX IF EXISTS uq_bans_fingerprint_channel",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_bans_fingerprint_channel_user ON bans(fingerprint_hash, channel_id, telegram_user_id)",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS message_id BIGINT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
@@ -131,6 +138,21 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN username_snapshot VARCHAR(64)"))
     if ban_cols and "display_name_snapshot" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN display_name_snapshot VARCHAR(256)"))
+
+    # A fingerprint is unique per community and account: drop the older unique indexes.
+    ban_indexes = (await conn.execute(text("PRAGMA index_list(bans)"))).fetchall()
+    if any(row[1] == "ix_bans_fingerprint_hash" and row[2] for row in ban_indexes):
+        await conn.execute(text("DROP INDEX ix_bans_fingerprint_hash"))
+    await conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_bans_fingerprint_hash ON bans(fingerprint_hash)")
+    )
+    await conn.execute(text("DROP INDEX IF EXISTS uq_bans_fingerprint_channel"))
+    await conn.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_bans_fingerprint_channel_user "
+            "ON bans(fingerprint_hash, channel_id, telegram_user_id)"
+        )
+    )
 
     message_cols = await _sqlite_columns("messages")
     if message_cols and "channel_id" not in message_cols:

@@ -93,7 +93,7 @@ async def test_reactivated_ban_restamps_channel_and_shared(db_session: AsyncSess
             fingerprint_hash=fingerprint,
             reason="old",
             status="overturned",
-            channel_id=99,
+            channel_id=73,
             shared=True,
         )
     )
@@ -117,8 +117,8 @@ async def test_reactivated_ban_restamps_channel_and_shared(db_session: AsyncSess
 
 
 @pytest.mark.asyncio
-async def test_record_ban_covers_linked_identity_accounts(db_session: AsyncSession) -> None:
-    """Banning one account bans every device/account on the same identity."""
+async def test_record_ban_covers_one_account_only(db_session: AsyncSession) -> None:
+    """Banning one account bans its own devices and no other account."""
     from singulr.services.identity import resolve_identity
 
     shared_fp = "0x" + "74" * 32
@@ -153,16 +153,13 @@ async def test_record_ban_covers_linked_identity_accounts(db_session: AsyncSessi
 
     await record_ban(db_session, telegram_user_id=7401, channel_id=1)
 
-    banned_fps = {
-        b.fingerprint_hash
-        for b in (await db_session.scalars(select(Ban))).all()
-    }
-    assert {shared_fp, other_fp} <= banned_fps
-    linked_ban = await db_session.scalar(select(Ban).where(Ban.fingerprint_hash == other_fp))
-    assert linked_ban is not None
-    assert linked_ban.telegram_user_id == 7402
+    bans = (await db_session.scalars(select(Ban))).all()
+    assert [(b.telegram_user_id, b.fingerprint_hash) for b in bans] == [(7401, shared_fp)]
     profiles = (await db_session.scalars(select(Profile))).all()
-    assert all(p.status == "banned" for p in profiles)
+    assert {(p.telegram_user_id, p.status) for p in profiles} == {
+        (7401, "banned"),
+        (7402, "approved"),
+    }
 
 
 @pytest.mark.asyncio

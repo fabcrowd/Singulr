@@ -8,11 +8,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.bot.ban_flow import (
-    PENDING_BAN_CATEGORY_KEY,
-    PENDING_BAN_CHANNEL_KEY,
-    PENDING_BAN_USER_KEY,
-)
 from singulr.bot.handlers import on_callback
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
@@ -130,16 +125,14 @@ async def test_ban_flow_bans_in_alert_channel(
         session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await on_callback(start, context)
-    assert context.user_data[PENDING_BAN_USER_KEY] == 9001
-    assert context.user_data[PENDING_BAN_CHANNEL_KEY] == -1005
 
     category = MagicMock()
-    category.callback_query = _admin_query("ban_cat_scam_fraud")
+    category.callback_query = _admin_query("ban_cat_scam_fraud_-1005_9001")
     await on_callback(category, context)
-    assert context.user_data[PENDING_BAN_CATEGORY_KEY] == BanCategory.SCAM_FRAUD.value
 
+    scam = list(BanCategory).index(BanCategory.SCAM_FRAUD)
     severity = MagicMock()
-    severity.callback_query = _admin_query("ban_sev_high")
+    severity.callback_query = _admin_query(f"ban_sev_high_{scam}_-1005_9001")
     with patch("singulr.bot.handlers.SessionLocal") as session_local:
         session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -149,7 +142,7 @@ async def test_ban_flow_bans_in_alert_channel(
     ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 9001))
     assert ban is not None
     assert ban.severity == BanSeverity.HIGH.value
-    assert PENDING_BAN_CHANNEL_KEY not in context.user_data
+    assert ban.channel_id == -1005
 
 
 @pytest.mark.asyncio
@@ -159,6 +152,7 @@ async def test_log_channel_buttons_encode_tenant_channel(
     """F1: ELEVATED_RISK approve/ban buttons carry the channel so review is per-tenant."""
     from singulr.services.telegram_actions import log_to_channel
 
+    monkeypatch.setenv("CHANNEL_ID", "-1005")
     monkeypatch.setenv("LOG_CHANNEL_ID", "-901")
     get_settings.cache_clear()
     app = MagicMock()

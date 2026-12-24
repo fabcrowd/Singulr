@@ -207,7 +207,7 @@ async def test_r4b_score_reaches_hold_with_supporting_evidence(db_session: Async
 # --- R5 and the score -------------------------------------------------------
 
 
-@pytest.mark.parametrize(("preset", "expected"), _by_preset(ADMIT, ADMIT, HOLD))
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(ADMIT, NOTE, HOLD))
 async def test_r5_ip_of_a_ban_only(
     db_session: AsyncSession, preset: str, expected: Decision
 ) -> None:
@@ -601,9 +601,12 @@ async def test_l6_no_username_no_photo(db_session: AsyncSession) -> None:
     assert result.decision == ADMIT
 
 
-async def test_l13_same_ip_as_a_banned_person(db_session: AsyncSession) -> None:
-    await _add(db_session, _ban())
-    assert (await _check(db_session, ip_hash=IP)).decision == ADMIT
+@pytest.mark.parametrize(("age", "expected"), [(0, NOTE), (6, NOTE), (8, ADMIT)])
+async def test_l13_same_ip_as_a_banned_person(
+    db_session: AsyncSession, age: int, expected: Decision
+) -> None:
+    await _add(db_session, _ban(banned_at=datetime.now(UTC) - timedelta(days=age)))
+    assert (await _check(db_session, ip_hash=IP)).decision == expected
 
 
 async def test_l14_desktop_with_one_language(db_session: AsyncSession) -> None:
@@ -616,7 +619,7 @@ _EVADER_ROWS = {
     "e1": ({"device_token_hash": TOKEN, "fingerprint_hash": FP, "ip_hash": IP}, DENY),
     "e2": ({"fingerprint_hash": FP, "ip_hash": IP}, DENY),
     "e3": ({"fingerprint_hash": FP}, HOLD),
-    "e4": ({"ip_hash": IP}, ADMIT),
+    "e4": ({"ip_hash": IP}, NOTE),
     "e4_with_evidence": (
         {"ip_hash": IP, "token_row": _token_row(username=None, photo=False)},
         NOTE,
@@ -722,14 +725,21 @@ async def test_rhythm_adds_35_when_linked_and_ranked_first(
 
 
 async def test_rhythm_no_points_with_fewer_than_twenty_members(db_session: AsyncSession) -> None:
-    banned, _ = await _rhythm_world(db_session, members=19)
+    # 10 days old, so that the ban's IP address alone adds no note.
+    banned, _ = await _rhythm_world(
+        db_session,
+        members=19,
+        ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)},
+    )
     result = await _check(db_session, ip_hash=IP, keystroke_profile=_typing(banned))
     assert result.decision == ADMIT
     assert not any("rhythm" in factor for factor in result.risk_factors)
 
 
 async def test_rhythm_no_points_when_a_member_is_as_close(db_session: AsyncSession) -> None:
-    banned, _ = await _rhythm_world(db_session)
+    banned, _ = await _rhythm_world(
+        db_session, ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)}
+    )
     await _add(db_session, _member(4000, keystroke_profile=_typing(banned)))
     result = await _check(db_session, ip_hash=IP, keystroke_profile=_typing(banned))
     assert result.decision == ADMIT

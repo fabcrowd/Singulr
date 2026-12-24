@@ -36,6 +36,18 @@ def _profile_vector(messages: list[str]) -> dict[str, float]:
     return merge_feature_vectors([extract_features(message) for message in messages])
 
 
+def _other_members() -> list[StylometryProfile]:
+    """Twenty-five members who write less like the banned user than the member under test."""
+    return [
+        StylometryProfile(
+            telegram_user_id=20_000 + n,
+            feature_vector=_profile_vector(["word " * (60 + n)]),
+            message_count=6,
+        )
+        for n in range(25)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_find_watcher_matches_returns_stylometry_hit(db_session: AsyncSession) -> None:
     """Watcher flags a member whose writing style matches a banned user."""
@@ -72,6 +84,7 @@ async def test_find_watcher_matches_returns_stylometry_hit(db_session: AsyncSess
             message_count=6,
         )
     )
+    db_session.add_all(_other_members())
     await db_session.commit()
 
     matches = await find_watcher_matches(db_session)
@@ -211,9 +224,13 @@ async def test_watcher_flags_member_banned_on_network_registry(
         Profile(
             telegram_user_id=5100,
             fingerprint_hash=fingerprint,
+            ip_hash="shared-address",
             keystroke_profile={},
             device_type="desktop",
         )
+    )
+    db_session.add(
+        Ban(fingerprint_hash=fingerprint, ip_hash="shared-address", reason="banned")
     )
     await db_session.commit()
 
@@ -360,10 +377,14 @@ async def test_network_match_carries_profile_channel(db_session: AsyncSession) -
         Profile(
             telegram_user_id=5200,
             fingerprint_hash=fingerprint,
+            ip_hash="shared-address",
             keystroke_profile={},
             device_type="desktop",
             channel_id=-1002000000123,
         )
+    )
+    db_session.add(
+        Ban(fingerprint_hash=fingerprint, ip_hash="shared-address", reason="banned")
     )
     await db_session.commit()
 
@@ -384,9 +405,13 @@ async def test_legacy_profile_without_channel_yields_none_channel(
         Profile(
             telegram_user_id=5201,
             fingerprint_hash=fingerprint,
+            ip_hash="shared-address",
             keystroke_profile={},
             device_type="desktop",
         )
+    )
+    db_session.add(
+        Ban(fingerprint_hash=fingerprint, ip_hash="shared-address", reason="banned")
     )
     await db_session.commit()
 
@@ -442,6 +467,7 @@ async def test_stylometry_match_carries_member_channel(db_session: AsyncSession)
             message_count=6,
         )
     )
+    db_session.add_all(_other_members())
     await db_session.commit()
 
     matches = await find_watcher_matches(db_session)
@@ -456,9 +482,9 @@ async def test_stylometry_match_carries_member_channel(db_session: AsyncSession)
 async def test_run_watcher_job_forwards_channel_to_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Watcher job passes the match's channel through to log_to_channel routing."""
-    log_to_channel = AsyncMock()
-    monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_to_channel)
+    """Watcher job passes the match's channel through to the alert routing."""
+    alert = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.log_to_ops_channel", alert)
     monkeypatch.setattr(
         "singulr.bot.handlers.find_watcher_matches",
         AsyncMock(
@@ -483,17 +509,17 @@ async def test_run_watcher_job_forwards_channel_to_log(
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await run_watcher_job(context)
 
-    log_to_channel.assert_awaited_once()
-    assert log_to_channel.await_args.kwargs["channel_id"] == -1002000000789
+    alert.assert_awaited_once()
+    assert alert.await_args.kwargs["channel_id"] == -1002000000789
 
 
 @pytest.mark.asyncio
 async def test_run_watcher_job_posts_matches_to_log_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Periodic watcher job posts stylometry hits to the admin log channel."""
-    log_to_channel = AsyncMock()
-    monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_to_channel)
+    """Periodic watcher job sends stylometry hits to the admins, in plain words."""
+    alert = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.log_to_ops_channel", alert)
     monkeypatch.setattr(
         "singulr.bot.handlers.find_watcher_matches",
         AsyncMock(
@@ -517,9 +543,9 @@ async def test_run_watcher_job_posts_matches_to_log_channel(
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await run_watcher_job(context)
 
-    log_to_channel.assert_awaited_once()
-    call = log_to_channel.await_args
+    alert.assert_awaited_once()
+    call = alert.await_args
     assert call.args[1] == "WATCHER_MATCH"
     assert call.kwargs["user_id"] == 5000
-    assert call.kwargs["reason"] == "stylometry_match"
+    assert call.kwargs["reason"].startswith("Their writing reads like that of a banned person")
     assert call.kwargs["match_score"] == 0.95

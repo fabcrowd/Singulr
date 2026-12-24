@@ -775,6 +775,9 @@ async function submit(session) {
       }, 1200);
     } else if (result.decision === "pending" || result.decision === "flag") {
       show("pending");
+    } else if (result.decision === "unavailable") {
+      show("error");
+      $("error-text").textContent = "This verification could not be completed.";
     } else {
       show("blocked");
     }

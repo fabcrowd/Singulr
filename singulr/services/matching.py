@@ -46,7 +46,7 @@ CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
 
 # How long an IP match with a ban of this community counts.
 IP_BAN_SCORE_MAX_AGE_DAYS = 30
-STRICT_IP_BAN_HOLD_MAX_AGE_DAYS = 7
+RECENT_IP_BAN_MAX_AGE_DAYS = 7
 # Members needed, and compared at most, before typing rhythm can rank a ban first.
 RHYTHM_MIN_MEMBERS = 20
 RHYTHM_MAX_MEMBERS = 40
@@ -119,6 +119,26 @@ def _own_ban(channel_id: int | None) -> list:
             Ban.channel_id.in_([0, *trusted]),
         )
     ]
+
+
+async def active_account_ban(
+    session: AsyncSession, telegram_user_id: int, channel_id: int | None
+) -> Ban | None:
+    """R1: the active ban of this community on this account, if there is one."""
+    return await session.scalar(
+        select(Ban).where(
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.status == "active",
+            *_ban_visibility(channel_id),
+            *_own_ban(channel_id),
+        )
+    )
+
+
+async def is_own_ban(session: AsyncSession, ban_id: int, channel_id: int) -> bool:
+    """True when the ban record belongs to this community."""
+    found = await session.scalar(select(Ban.id).where(Ban.id == ban_id, *_own_ban(channel_id)))
+    return found is not None
 
 
 class Decision(str, Enum):
@@ -251,7 +271,7 @@ async def _rhythm_ranks_ban_first(
     members = await session.scalars(
         select(Profile)
         .where(
-            Profile.status == "approved",
+            Profile.status.in_(MEMBER_STATUSES),
             Profile.device_type == keystroke_profile.get("device_type"),
             Profile.telegram_user_id.not_in(excluded),
             func.coalesce(stored["capture_method"].as_string(), "key_events")
@@ -331,9 +351,7 @@ async def check_known_bad(
     active = [Ban.status == "active", *visibility]
 
     # R1
-    ban_by_user = await session.scalar(
-        select(Ban).where(Ban.telegram_user_id == telegram_user_id, *active, *own)
-    )
+    ban_by_user = await active_account_ban(session, telegram_user_id, channel_id)
     if ban_by_user:
         return MatchResult(
             Decision.BLOCK,
@@ -356,8 +374,18 @@ async def check_known_bad(
             )
 
     # R3
-    ban_by_fp = await session.scalar(
-        select(Ban).where(Ban.fingerprint_hash == fingerprint_hash, *active, *own)
+    # Several own rows can hold it (this chat, a trusted one, the operator); the one
+    # with the joiner's IP address is the one that counts.
+    bans_by_fp = (
+        await session.scalars(
+            select(Ban)
+            .where(Ban.fingerprint_hash == fingerprint_hash, *active, *own)
+            .order_by(Ban.id)
+        )
+    ).all()
+    ban_by_fp = next(
+        (ban for ban in bans_by_fp if ip_hash and ban.ip_hash == ip_hash),
+        bans_by_fp[0] if bans_by_fp else None,
     )
     same_ip = bool(ban_by_fp and ip_hash and ban_by_fp.ip_hash == ip_hash)
     if same_ip and not fingerprint_weak:
@@ -385,8 +413,9 @@ async def check_known_bad(
             Profile.fingerprint_hash == fingerprint_hash,
             Profile.telegram_user_id != telegram_user_id,
         ]
-        if ban_by_fp.telegram_user_id is not None:
-            member_filters.append(Profile.telegram_user_id != ban_by_fp.telegram_user_id)
+        banned_ids = [b.telegram_user_id for b in bans_by_fp if b.telegram_user_id is not None]
+        if banned_ids:
+            member_filters.append(Profile.telegram_user_id.not_in(banned_ids))
         member = await session.scalar(select(Profile.id).where(*member_filters).limit(1))
         shared_with_member = fingerprint_weak or member is not None
         if not shared_with_member:
@@ -450,7 +479,8 @@ async def check_known_bad(
     chain_down = False
     chain_hit = False
     try:
-        if await chain.is_banned(fingerprint_hash):
+        # Many people share the fallback id, so it is never looked up on chain.
+        if not fingerprint_weak and await chain.is_banned(fingerprint_hash):
             chain_hit = True
             factors.append("chain_blacklist")
             factors.extend(await _network_origin_factors(chain, fingerprint_hash))
@@ -463,7 +493,12 @@ async def check_known_bad(
         chain_down = True
         factors.append(CHAIN_UNAVAILABLE_FACTOR)
 
-    if not chain_down and not chain_hit and effective_policy.network_registry_mode != "off":
+    if (
+        not chain_down
+        and not chain_hit
+        and not fingerprint_weak
+        and effective_policy.network_registry_mode != "off"
+    ):
         try:
             reputation = await chain.get_reputation(fingerprint_hash)
         except ChainUnavailableError:
@@ -474,10 +509,11 @@ async def check_known_bad(
             related_bans = (
                 await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
             ).all()
+            # A community counts once, however many of its accounts share the fingerprint.
+            blocking = {ban.channel_id: ban for ban in related_bans if is_ban_blocking(ban)}
             active_meta = [
                 {"category": ban.category, "severity": ban.severity}
-                for ban in related_bans
-                if is_ban_blocking(ban)
+                for ban in blocking.values()
             ]
             network_score = reputation["score"]
             if active_meta:
@@ -493,7 +529,7 @@ async def check_known_bad(
                 if not ban_by_fp:
                     outcomes.append((foreign_decision, "Network reputation review", None))
 
-    if channel_id is not None:
+    if channel_id is not None and not fingerprint_weak:
         attempt_count, attempt_channels = await _prior_rejections(
             session,
             fingerprint_hash=fingerprint_hash,
@@ -526,8 +562,9 @@ async def check_known_bad(
             factors.append("ip_hash_match")
             if _banned_within(ip_ban, IP_BAN_SCORE_MAX_AGE_DAYS):
                 recent_ip_ban = ip_ban
-            if preset == "strict" and _banned_within(ip_ban, STRICT_IP_BAN_HOLD_MAX_AGE_DAYS):
-                outcomes.append((Decision.PENDING, "IP address matches a recent ban", ip_ban.id))
+            if preset != "open" and _banned_within(ip_ban, RECENT_IP_BAN_MAX_AGE_DAYS):
+                decision = Decision.PENDING if preset == "strict" else Decision.FLAG
+                outcomes.append((decision, "IP address matches a recent ban", ip_ban.id))
         ip_velocity = await check_ip_velocity(session, ip_hash)
         if ip_velocity:
             factors.append("ip_velocity")

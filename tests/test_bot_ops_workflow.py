@@ -16,6 +16,15 @@ from singulr.services.social_profile import SocialProfileResult
 from singulr.services.telegram_actions import log_to_ops_channel
 
 
+@pytest.fixture(autouse=True)
+def _primary_channel(monkeypatch: pytest.MonkeyPatch):
+    """Chat 42 is the one configured in settings, so it may use the global chats."""
+    monkeypatch.setenv("CHANNEL_ID", "42")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def _mock_app() -> MagicMock:
     """Build a mocked Telegram Application with async bot methods."""
     app = MagicMock()
