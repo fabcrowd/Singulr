@@ -120,7 +120,9 @@ class State:
 
         Seen live on promoting the bot: a new id, a service message in each chat and
         my_chat_member for the new one, in no promised order. `updates` names which of
-        "to", "from" and "member" are delivered, and in what order.
+        "to", "from", "member" and "plain" are delivered, and in what order. "plain" is the
+        my_chat_member seen live that still calls the bot a plain member, although its
+        rights already work.
         """
         old = self.chats[old_id]
         new_id = -1001000000000 - next(self._chat_ids)
@@ -154,6 +156,14 @@ class State:
                 service(old_id, migrate_to_chat_id=new_id)
             elif kind == "from":
                 service(new_id, migrate_from_chat_id=old_id)
+            elif kind == "plain":
+                self.push_update("my_chat_member", {
+                    "chat": self.chat_ref(new_id),
+                    "from": self.user(by_id),
+                    "date": int(time.time()),
+                    "old_chat_member": absent,
+                    "new_chat_member": {"status": "member", "user": self.user(self.bot_id)},
+                })
             else:
                 self.member_changed(new_id, self.bot_id, absent, by_id)
         return new_id

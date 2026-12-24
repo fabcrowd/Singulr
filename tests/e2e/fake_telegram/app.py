@@ -79,7 +79,11 @@ def create_app(token: str) -> FastAPI:
             return refuse(400, f"Bad Request: fake does not know parameters {unknown}", None)
         try:
             new_id = state.migrated.get(params.get("chat_id"))
-            if new_id is not None:
+            # Seen live: the bot can still look itself up under the old id.
+            about_itself = (
+                method_name == "getChatMember" and params.get("user_id") == state.bot_id
+            )
+            if new_id is not None and not about_itself:
                 raise Refusal("chat.upgraded", parameters={"migrate_to_chat_id": new_id})
             result = await handler(state, params)
         except Refusal as refusal:

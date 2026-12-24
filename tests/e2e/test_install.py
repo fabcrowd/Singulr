@@ -304,12 +304,71 @@ def test_right_turned_off_later_is_reported(app, fake, row_name):
         admin.write(row_name)
 
 
+def test_one_admin_protects_two_groups(app, fake, row_name):
+    admin = Admin(fake, "supergroup")
+    other = "Harbor Writers"
+    try:
+        first, _, first_link = admin.install(a.rights_for("supergroup"))
+        a.settle(fake)
+        before = admin.count()
+        second = admin.add_bot("supergroup", other, a.rights_for("supergroup"))
+        question = admin.says("Protect this chat too", after=before)
+        assert PROTECT_TOO in question, question
+        before = admin.tap("Protect this chat too")
+        done = admin.says("is now protected", after=before)
+        assert other in done, done
+        second_link = a.LINK_IN_TEXT.search(done).group()
+        assert second_link != first_link
+
+        chats = [
+            a.Community(fake, "supergroup", title, admin.user, chat, admin.user, invite=link)
+            for title, chat, link in ((TITLE, first, first_link), (other, second, second_link))
+        ]
+        # One person joins both, under a name that gets a note with a Ban button.
+        device = a.Device()
+        both = a.new_user(fake, a.NOTED_NAME)
+        for community in chats:
+            a.settle(fake)
+            since = len(fake.messages(admin.user))
+            _, answer = a.join_by_api(community, device, user=both)
+            a.assert_outcome(
+                community, both, "ADMIT+NOTE", f"join in {community.title} ({answer})",
+                since=since,
+            )
+        for community in chats:
+            phone = a.Device()
+            _, answer = a.join_by_api(community, phone)
+            assert answer.decision == "approve", answer
+            a.settle(fake)
+            since = len(fake.messages(admin.user))
+            held, answer = a.join_by_api(community, phone, first_name="Sam")
+            a.assert_outcome(community, held, "HOLD", f"R6 ({answer})", since=since)
+            cards = [m.text for m in fake.messages(admin.user)[since:]]
+            assert any(community.title in t for t in cards), cards
+
+        a.ban_from_note(chats[0], both)
+        a.settle(fake)
+        assert fake.member(second, both)["status"] == "member", "the ban acted in the other chat"
+        banned_in = {
+            c["params"]["chat_id"] for c in fake.calls() if c["method"] == "banChatMember"
+        }
+        assert banned_in == {first}, banned_in
+
+        before = admin.command("/setup")
+        status = admin.says("Current setup", after=before)
+        assert TITLE in status and other in status, status
+    finally:
+        admin.write(row_name)
+
+
 UPGRADED = f'"{TITLE}" was upgraded by Telegram to a supergroup. It is still protected.'
 IGNORE = "You can ignore my earlier question about this chat."
 ADD_ADMIN = (
     f'Open "{TITLE}", tap its name, tap Edit, tap Administrators, tap Add Admin and pick me. '
-    f"Turn on {a.INVITE_RIGHT} and Ban Users and save."
+    "Turn on what is named above and save."
 )
+MISSING = f"I am missing: {a.INVITE_RIGHT} and Ban Users."
+PROTECT_TOO = "🛡 Protect this chat too: new members are checked before they get in"
 
 
 def _protect_as_plain_member(admin: Admin) -> int:
@@ -324,7 +383,7 @@ def _protect_as_plain_member(admin: Admin) -> int:
     assert "I could not make the invite link" in done, done
     said = admin.rights_reports(before)
     assert len(said) == 1, f"after the tap the missing rights are said once: {said}"
-    assert ADD_ADMIN in said[0], said[0]
+    assert MISSING in said[0] and ADD_ADMIN in said[0], said[0]
     return group
 
 
@@ -366,8 +425,8 @@ def _upgraded_end_state(
 
 @pytest.mark.parametrize(
     "updates",
-    [("to", "from", "member"), ("member", "to", "from")],
-    ids=["service-messages-first", "membership-first"],
+    [("to", "from", "member"), ("member", "to", "from"), ("plain", "from", "to")],
+    ids=["service-messages-first", "membership-first", "as-seen-live"],
 )
 def test_group_upgraded_during_install(updates, app, fake, row_name):
     admin = Admin(fake, "group")
@@ -377,8 +436,13 @@ def test_group_upgraded_during_install(updates, app, fake, row_name):
         before = admin.count()
         supergroup = _promote(fake, admin, group, updates)
         _upgraded_end_state(
-            fake, admin, group, supergroup, before, asked=updates[0] == "member"
+            fake, admin, group, supergroup, before, asked=updates[0] != "to"
         )
+        if updates[0] == "plain":
+            question = next(
+                m.text for m in fake.messages(admin.user)[before:] if "What role" in m.text
+            )
+            assert MISSING in question and ADD_ADMIN in question, question
     finally:
         admin.write(row_name)
 

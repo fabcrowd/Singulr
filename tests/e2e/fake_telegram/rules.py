@@ -44,7 +44,7 @@ _RULE_LIST = [
         "chat.upgraded", 400, "Bad Request: group chat was upgraded to a supergroup chat",
         doc_quote="The group has been migrated to a supergroup with the specified identifier.",
         note="ResponseParameters.migrate_to_chat_id. The wording of the description is field "
-        "knowledge.",
+        "knowledge. Observed live: getChatMember(old id, the bot itself) is still answered.",
     ),
     Rule(
         "flood.retry_after", 429, "Too Many Requests: retry later",
