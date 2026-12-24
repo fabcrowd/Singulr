@@ -5,8 +5,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 
+from sqlalchemy.exc import SQLAlchemyError
 from telegram.constants import ChatType
 from telegram.error import BadRequest, Forbidden, TelegramError
+
+from singulr import db
+from singulr.services.markers import take_owed_link
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +76,9 @@ async def bot_rights(bot, chat_id: int, chat_type: str) -> tuple[list[str], str 
     return missing_rights(member, chat_type), getattr(member, "status", None)
 
 
-async def _link_refused_text(bot, chat_id: int, title: str, chat_type: str | None) -> tuple[str, bool]:
+async def _link_refused_text(
+    bot, chat_id: int, title: str, chat_type: str | None, *, link_later: bool
+) -> tuple[str, bool]:
     """What to tell the admin when Telegram refused the link; True if it names the rights."""
     if chat_type is None:
         try:
@@ -84,6 +90,8 @@ async def _link_refused_text(bot, chat_id: int, title: str, chat_type: str | Non
     opening = f'I could not make the invite link for "{title}".\n'
     then = "Then send /setup and tap Get invite link."
     if missing:
+        if link_later:
+            then = "When that is done I will send you the invite link here."
         return opening + rights_text(title, missing, status, then=then), True
     return (
         f"{opening}"
@@ -130,15 +138,18 @@ async def send_share_link(
     intro: str = "",
     outro: str = "",
     chat_type: str | None = None,
+    intro_without_rights: str = "",
 ) -> bool:
     """Make an invite link that needs approval, give it to the admin, warn once.
 
     intro and outro go into the same message as the link, or as the failure text.
+    intro_without_rights replaces intro when rights are missing, and then the text
+    promises the link for later; the caller records that it is owed.
     Returns True when that message already named the rights the bot lacks.
     """
 
-    def _framed(text: str) -> str:
-        return "\n\n".join(part for part in (intro, text, outro) if part)
+    def _framed(text: str, opening: str = intro) -> str:
+        return "\n\n".join(part for part in (opening, text, outro) if part)
 
     try:
         link = await bot.create_chat_invite_link(
@@ -146,8 +157,11 @@ async def send_share_link(
         )
     except (BadRequest, Forbidden) as exc:
         logger.warning("Could not create an invite link for %s: %s", chat_id, exc)
-        text, named_rights = await _link_refused_text(bot, chat_id, title, chat_type)
-        await reply(_framed(text))
+        text, named_rights = await _link_refused_text(
+            bot, chat_id, title, chat_type, link_later=bool(intro_without_rights)
+        )
+        opening = intro_without_rights if named_rights and intro_without_rights else intro
+        await reply(_framed(text, opening))
         return named_rights
     except TelegramError as exc:
         logger.warning("Could not create an invite link for %s: %s", chat_id, exc)
@@ -164,6 +178,11 @@ async def send_share_link(
             "Share this link. Everyone who uses it is checked before they get in."
         )
     )
+    try:
+        async with db.SessionLocal() as session:
+            await take_owed_link(session, chat_id)
+    except SQLAlchemyError:
+        logger.warning("Could not record that %s has its invite link", chat_id)
     warning = await door_warning(bot, chat_id, title)
     if warning:
         await reply(warning)

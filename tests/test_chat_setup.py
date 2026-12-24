@@ -211,7 +211,8 @@ async def test_protect_tap_without_invite_right_names_the_switch(session_factory
     await on_chat_setup_callback(update, context)
 
     [first] = _replies(update)
-    assert '"Harbor" is now protected.' in first
+    assert first.startswith('"Harbor" is registered. One step is left before I can protect it.')
+    assert "is now protected" not in first
     assert "I could not make the invite link" in first
     assert "Invite Users via Link" in first
     assert "Share this link" not in first

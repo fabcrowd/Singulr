@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 import time
 
-from telegram import Update
+from telegram import CallbackQuery, Update
 from telegram.constants import ChatType, MessageEntityType
 from telegram.ext import ApplicationHandlerStop, ContextTypes, TypeHandler
 
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.chat_setup import message_mentions_bot
+from singulr.services.chat_migration import current_chat_id, forget_moves
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +38,29 @@ def _is_command(update: Update) -> bool:
     )
 
 
+def _follow_moved_chat(query: CallbackQuery) -> None:
+    """Point a button sent before an upgrade at the chat's new id.
+
+    Chat ids are the negative numbers in the data. Every handler reads the data after
+    this one, so none has to know.
+    """
+    if not query.data:
+        return
+    data = "_".join(
+        str(current_chat_id(int(part))) if part[:1] == "-" and part[1:].isdigit() else part
+        for part in query.data.split("_")
+    )
+    if data != query.data:
+        # The library freezes what Telegram sent; this is its own way to change it.
+        with query._unfrozen():
+            query.data = data
+
+
 def build_group_gate() -> TypeHandler:
     """The handler that runs before all others and stops a stranger's command or button."""
     cache = _admin_cache
     cache.clear()
+    forget_moves()
 
     async def admins_of(bot, chat_id: int) -> frozenset[int]:
         now = time.monotonic()
@@ -59,6 +79,8 @@ def build_group_gate() -> TypeHandler:
 
     async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
+        if query:
+            _follow_moved_chat(query)
         command = _is_command(update)
         mention = bool(
             not query

@@ -25,6 +25,8 @@ from singulr.bot.install_help import (
 )
 from singulr.config import get_settings
 from singulr.services.channel_policy import format_policy_short_summary
+from singulr.services.chat_migration import current_chat_id, hold_question, release_question
+from singulr.services.markers import owe_link, take_owed_link
 from singulr.services.telegram_actions import tell_in_private
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
@@ -35,6 +37,10 @@ ROLE_PENDING = "pending"
 ROLE_CHANNEL = "channel"
 ROLE_OPS = "ops"
 ROLE_LOG = "log"
+
+# How long a question waits when the new supergroup may be an upgraded group of the adder.
+UPGRADE_QUESTION_DELAY_SECONDS = 3
+UPGRADE_QUESTION_JOB = "held_back_role_question"
 
 ROLE_LABELS = {
     ROLE_CHANNEL: "Protected channel",
@@ -354,15 +360,55 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if already_pending:
             await session.commit()
             return
-        title = chat.title or str(chat.id)
+        upgrading = await _may_be_an_upgrade(session, chat, user_id)
+        await session.commit()
+
+    if upgrading and context.job_queue:
+        hold_question(chat.id)
+
+        async def _ask_unless_moved(_context) -> None:
+            release_question(chat.id)
+            async with SessionLocal() as session:
+                row = await session.get(ChatRole, chat.id)
+            if row and row.role == ROLE_PENDING:
+                await _ask_role(context.bot, cmu)
+
+        context.job_queue.run_once(
+            _ask_unless_moved, UPGRADE_QUESTION_DELAY_SECONDS, name=UPGRADE_QUESTION_JOB
+        )
+        return
+    await _ask_role(context.bot, cmu)
+
+
+async def _may_be_an_upgrade(session: AsyncSession, chat, user_id: int) -> bool:
+    """True when the adder has a group of this name, which this supergroup may replace."""
+    if chat.type != "supergroup" or not chat.title:
+        return False
+    found = await session.scalar(
+        select(ChatRole.chat_id)
+        .where(
+            ChatRole.assigned_by == user_id,
+            ChatRole.chat_type == "group",
+            ChatRole.title == chat.title,
+            ChatRole.chat_id != chat.id,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def _ask_role(bot, cmu) -> None:
+    """Ask the adder what the chat is for; in the chat itself when they cannot be messaged."""
+    chat = cmu.chat
+    title = chat.title or str(chat.id)
+    async with SessionLocal() as session:
         text, keyboard = await _join_setup_reply(
             session,
-            user_id=user_id,
+            user_id=cmu.from_user.id if cmu.from_user else 0,
             chat_id=chat.id,
             title=title,
             chat_type=chat.type,
         )
-        await session.commit()
 
     offers_protected = keyboard is not None and any(
         button.callback_data == f"chatsetup_channel_{chat.id}"
@@ -379,7 +425,7 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             kwargs: dict = {"chat_id": cmu.from_user.id, "text": text}
             if keyboard is not None:
                 kwargs["reply_markup"] = keyboard
-            await context.bot.send_message(**kwargs)
+            await bot.send_message(**kwargs)
             return
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM adder %s: %s", cmu.from_user.id, exc)
@@ -389,9 +435,9 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             kwargs = {"chat_id": chat.id, "text": text}
             if keyboard is not None:
                 kwargs["reply_markup"] = keyboard
-            await context.bot.send_message(**kwargs)
+            await bot.send_message(**kwargs)
         else:
-            await context.bot.send_message(
+            await bot.send_message(
                 chat_id=chat.id,
                 text=(
                     "Almost set up! The admin who added me: open a private chat "
@@ -409,6 +455,7 @@ async def _report_rights_change(bot, cmu) -> None:
         row = await session.get(ChatRole, chat.id)
     if not row or row.role != ROLE_CHANNEL or not row.assigned_by:
         return
+    await _send_owed_link(bot, cmu.new_chat_member, row)
     missing = missing_rights(cmu.new_chat_member, chat.type)
     if not missing or missing == missing_rights(cmu.old_chat_member, chat.type):
         return
@@ -419,6 +466,37 @@ async def _report_rights_change(bot, cmu) -> None:
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not tell %s about missing rights: %s", row.assigned_by, exc)
+
+
+async def _send_owed_link(bot, member, row: ChatRole) -> None:
+    """Send the link promised at Protect this chat, once the invite right is there."""
+    if member.status != "administrator" or member.can_invite_users is not True:
+        return
+    async with SessionLocal() as session:
+        if not await take_owed_link(session, row.chat_id):
+            return
+    title = row.title or str(row.chat_id)
+
+    async def reply(text: str) -> None:
+        # Making the link can reveal an upgrade; its notice then carries the link.
+        if current_chat_id(row.chat_id) == row.chat_id:
+            await bot.send_message(chat_id=row.assigned_by, text=text)
+
+    try:
+        named_rights = await send_share_link(
+            bot,
+            reply,
+            row.chat_id,
+            title,
+            intro=f'✅ "{title}" is now protected.',
+            chat_type=row.chat_type,
+        )
+    except Exception as exc:  # noqa: BLE001 — still owed; /setup offers it too
+        logger.warning("Could not send the invite link for %s: %s", row.chat_id, exc)
+        named_rights = True
+    if named_rights:
+        async with SessionLocal() as session:
+            await owe_link(session, row.chat_id)
 
 
 _ADMIN_STATUSES = {"administrator", "creator"}
@@ -765,7 +843,7 @@ async def _reply_now_protected(
             f"• /security changes how careful I am. It is now at {level}.",
         ]
     )
-    return await send_share_link(
+    named_rights = await send_share_link(
         context.bot,
         query.message.reply_text,
         channel.chat_id,
@@ -773,7 +851,14 @@ async def _reply_now_protected(
         intro=intro,
         outro=outro,
         chat_type=channel.chat_type,
+        intro_without_rights=(
+            f'"{title}" is registered. One step is left before I can protect it.'
+        ),
     )
+    if named_rights:
+        async with SessionLocal() as session:
+            await owe_link(session, channel.chat_id)
+    return named_rights
 
 
 def _attached_text(role: str, channel: ChatRole, title: str) -> str:

@@ -16,11 +16,11 @@ from singulr import db
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.chat_setup import get_registered_channel_ids
 from singulr.bot.handlers import (
-    NO_RECORD_TEXT,
     NOT_ADMIN_TEXT,
     _full_name,
     _person,
     _require_ops_admin,
+    no_record_text,
 )
 from singulr.config import get_settings
 from singulr.models import AppealRecord, Ban, ChatRole
@@ -236,7 +236,7 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         ban = await session.get(Ban, appeal.ban_id) if appeal and appeal.ban_id else None
         if ban is None or ban.channel_id != channel_id:
             if query.message:
-                await query.message.reply_text(NO_RECORD_TEXT)
+                await query.message.reply_text(await no_record_text(channel_id))
             return
         if appeal.status != APPEAL_STATUS_PENDING:
             if query.message:
