@@ -227,10 +227,18 @@ async def test_apply_verification_decision_returns_effective_decision(
     assert result == decision
 
 
+@pytest.fixture
+def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests have no database: the chat has a record of whoever is pressed on."""
+    monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
+
+
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", ["approve_", "permit_"])
 async def test_callback_reports_admission_failure_to_admin(
-    monkeypatch: pytest.MonkeyPatch, prefix: str
+    monkeypatch: pytest.MonkeyPatch, prefix: str,
+    known_person: None,
 ) -> None:
     grant = AsyncMock(side_effect=BadRequest("Not enough rights"))
     notify = AsyncMock()

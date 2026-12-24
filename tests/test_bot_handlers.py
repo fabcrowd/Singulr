@@ -85,6 +85,7 @@ async def test_apply_verification_decision_approve_grants_access(
     log_ops.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
 async def test_apply_verification_decision_flag_admits_without_ban(
     monkeypatch: pytest.MonkeyPatch,

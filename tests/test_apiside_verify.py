@@ -113,8 +113,9 @@ async def test_flag_is_registered_and_notified_as_flag(
     assert response.json() == {"decision": page_says}
     [profile] = await _profiles(db_session, 6001)
     assert profile.status == ("approved" if bot_says == "flag" else "held")
-    assert profile.identity_id
-    mock_register.assert_awaited_once()
+    # A user the bot did not admit is neither linked nor published as a member.
+    assert bool(profile.identity_id) is (bot_says == "flag")
+    assert mock_register.await_count == int(bot_says == "flag")
     mock_notify.assert_awaited_once()
     payload = mock_notify.await_args.args[0]
     assert payload["decision"] == "flag"

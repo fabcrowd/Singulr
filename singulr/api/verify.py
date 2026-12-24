@@ -276,7 +276,8 @@ async def _notify_bot(payload: dict[str, Any]) -> str:
     """Apply Telegram bot action when verification completes."""
     app = get_application()
     if not app:
-        return payload["decision"]
+        # With a token, no application means the bot did not start: nobody was admitted.
+        return "unavailable" if get_settings().bot_configured else payload["decision"]
     return await apply_verification_decision(
         app,
         decision=payload["decision"],
@@ -698,16 +699,6 @@ async def submit(
         unavailable = await _notify_bot(payload) == "unavailable"
         return {"decision": "unavailable" if unavailable else "pending"}
 
-    await resolve_identity(
-        session,
-        telegram_user_id=token_row.telegram_user_id,
-        fingerprint_hash=fingerprint_hash,
-        device_token_hash=device_token_hash,
-    )
-
-    if policy.network_registry_mode != "off" and not _is_fallback_visitor_id(body.visitor_id):
-        await _chain.register_fingerprint(fingerprint_hash, token_row.channel_id)
-
     # The engine admitted, but the user is only told so when Telegram admitted them.
     effective_decision = await _notify_bot(payload)
     if effective_decision in ("pending", "block", "unavailable"):
@@ -718,6 +709,16 @@ async def submit(
             previous_status=previous_status if effective_decision == "pending" else None,
         )
         return {"decision": effective_decision}
+
+    # Only a person who got in is linked, and published on chain as a member.
+    await resolve_identity(
+        session,
+        telegram_user_id=token_row.telegram_user_id,
+        fingerprint_hash=fingerprint_hash,
+        device_token_hash=device_token_hash,
+    )
+    if policy.network_registry_mode != "off" and not _is_fallback_visitor_id(body.visitor_id):
+        await _chain.register_fingerprint(fingerprint_hash, token_row.channel_id)
     return {"decision": "approve"}
 
 

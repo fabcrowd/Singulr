@@ -546,8 +546,16 @@ class Sim:
         start = len(self.bot.calls)
         token = await self.request_link(who)
         if token is None:
-            outcome.kind = "error:no_link(token_rate_limit)"
-            outcome.reason = "You have requested too many verification links today"
+            declined = any(
+                name == "decline" and kwargs["user_id"] == who.user_id
+                for name, kwargs in self.bot.calls[start:]
+            )
+            if declined:
+                outcome.kind = "blocked"
+                outcome.reason = "Banned account asked again: declined without a link"
+            else:
+                outcome.kind = "error:no_link(token_rate_limit)"
+                outcome.reason = "You have requested too many verification links today"
             self.finish(who, outcome, start)
             return
         if who.flow == "expired":

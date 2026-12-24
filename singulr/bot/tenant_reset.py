@@ -108,6 +108,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "Other commands:\n"
         "• /setup — link chats / install status\n"
         "• /security — verification policy\n"
+        "• /held — see who is waiting for your decision\n"
         "• /reset — remove your installs (asks for confirmation)\n"
         "• /cancel — exit the /security wizard\n"
         "• /help — show this message again\n"

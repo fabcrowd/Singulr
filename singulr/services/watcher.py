@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 _chain = ChainClient()
 
 # Key under which a sent alert is remembered in MessageLog.message_features.
-_ALERT_MARK = "watcher_alert_ban"
+ALERT_MARK = "watcher_alert_ban"
 _MIN_MESSAGES = 5
 
 
@@ -46,7 +46,7 @@ async def _already_alerted(
         .where(
             MessageLog.telegram_user_id == telegram_user_id,
             MessageLog.channel_id == channel_id,
-            MessageLog.message_features[_ALERT_MARK].as_string() == str(key),
+            MessageLog.message_features[ALERT_MARK].as_string() == str(key),
         )
         .limit(1)
     )
@@ -61,7 +61,7 @@ async def mark_watcher_alerted(
         MessageLog(
             telegram_user_id=telegram_user_id,
             channel_id=channel_id,
-            message_features={_ALERT_MARK: str(key)},
+            message_features={ALERT_MARK: str(key)},
         )
     )
     await session.commit()
@@ -96,7 +96,8 @@ async def _corroborated_ban(session: AsyncSession, profile: Profile) -> Ban | No
 
 async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> list[dict]:
     """Members whose fingerprints appear in the shared on-chain ban registry."""
-    if not chain.reads_required:
+    # Without a contract every lookup fails; start-up has already said why.
+    if not chain.reads_required or not chain.reads_available:
         return []
     profiles = (
         await session.scalars(select(Profile).where(Profile.status != "banned"))

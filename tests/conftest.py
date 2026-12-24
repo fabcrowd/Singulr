@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncGenerator, Callable
+
+# Before anything from `singulr` is imported: tests never load the developer's `.env` or database.
+os.environ["SINGULR_ENV_FILE"] = ""
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
 import httpx
 import pytest
@@ -45,6 +50,18 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
     await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def app_db() -> AsyncGenerator[None, None]:
+    """Fresh schema on the app's own engine, for code that opens its own sessions."""
+    from singulr.db import engine
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
 
 
 def make_get_session_override(session: AsyncSession) -> Callable[[], AsyncGenerator[AsyncSession, None]]:

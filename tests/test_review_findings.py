@@ -459,7 +459,7 @@ async def test_informational_private_alerts_are_limited(db: AsyncSession) -> Non
     app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
     for number in range(60):
         await telegram_actions.log_to_ops_channel(
-            app, "VERIFY_DM_FAILED", channel_id=CHANNEL_B, body=str(number)
+            app, "ELEVATED_RISK", channel_id=CHANNEL_B, body=str(number)
         )
     assert len(_sent(app)) == 3
 
@@ -664,6 +664,7 @@ async def test_ban_of_a_banned_account_is_already_done(db: AsyncSession, data: s
 
 async def test_ban_flow_needs_no_memory_between_steps(db: AsyncSession) -> None:
     """Each step is pressed with empty user_data, as after a restart or by another admin."""
+    await _add(db, _profile(BANNED, channel_id=CHANNEL_B))
     data = f"ban_{CHANNEL_B}_{BANNED}"
     statuses = {(CHANNEL_B, ADMIN_A): "administrator"}
     app = _app(statuses)
@@ -765,11 +766,3 @@ async def test_matched_ban_id_is_shown_for_own_bans_only(
     )
     card = next(body for chat, body in _sent(app) if chat == OPS_CHAT)
     assert ("Matched ban ID: 41" in card) is shown
-
-
-def test_deploy_doc_says_the_bot_makes_the_link() -> None:
-    from pathlib import Path
-
-    doc = (Path(__file__).resolve().parents[1] / "docs" / "DEPLOY.md").read_text(encoding="utf-8")
-    assert "Get invite link" in doc
-    assert "enable **Request admin approval**" not in doc

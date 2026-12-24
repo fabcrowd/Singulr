@@ -3,30 +3,40 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 from telegram import Update
+from telegram.error import InvalidToken
 
 from singulr.api.admin import router as admin_router
 from singulr.api.verify import router as verify_router
 from singulr.bot.chat_setup import load_chat_roles_into_settings
 from singulr.bot.handlers import build_bot_application
 from singulr.bot.runtime import set_application
+from singulr.bot.status import bot_running, on_polling_error, reset_polling_status
 from singulr.config import get_settings
 from singulr.db import init_db, engine
+from singulr.logging_setup import configure_logging
 from singulr.middleware.logging import RequestLoggingMiddleware, configure_access_logging
 from singulr.services.blockchain import ChainClient
+from singulr.services.retention import run_retention_loop
+from singulr.startup_checks import config_problems
 
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
+# How long after start-up a configured bot may still be coming up before /health fails.
+BOT_STARTUP_GRACE_SECONDS = 60
 _bot_app = None
+_bot_start_failed = False
 _bot_task: asyncio.Task | None = None
 _app_started_at: float | None = None
 
@@ -43,26 +53,60 @@ ALLOWED_UPDATES = [
 ]
 
 
+async def _start_bot() -> None:
+    """Start polling. A rejected token leaves the web side up and the bot reported down."""
+    global _bot_app, _bot_start_failed
+    try:
+        bot_app = build_bot_application()
+        await bot_app.initialize()
+    except InvalidToken:
+        # The library's message quotes the token, so it is not logged.
+        _bot_start_failed = True
+        logger.error(
+            "BOT_TOKEN is malformed or was rejected by Telegram. Copy the token from "
+            "@BotFather into BOT_TOKEN and restart."
+        )
+        return
+    _bot_app = bot_app
+    set_application(_bot_app)
+    await _bot_app.start()
+    if _bot_app.updater:
+        # Updates queued while the app was down are handled, not dropped.
+        await _bot_app.updater.start_polling(
+            drop_pending_updates=False,
+            allowed_updates=ALLOWED_UPDATES,
+            error_callback=on_polling_error,
+        )
+    logger.info("Telegram bot started")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize DB and start Telegram bot polling."""
-    global _bot_app, _bot_task, _app_started_at
+    global _bot_app, _bot_start_failed, _bot_task, _app_started_at
     _app_started_at = time.monotonic()
+    _bot_app, _bot_start_failed = None, False
+    reset_polling_status()
     await init_db()
     await load_chat_roles_into_settings()
     settings = get_settings()
+    for problem in config_problems(settings):
+        logger.error(problem)
+    missing = ChainClient().missing_artifact
+    if missing:
+        logger.error(
+            "The chain is on (CONTRACT_ADDRESS, WALLET_PRIVATE_KEY) but %s is missing, so "
+            "the chain registry is unavailable. Run `npm run compile` to create artifacts/, "
+            "then restart or rebuild.",
+            missing,
+        )
+    retention = asyncio.create_task(run_retention_loop())
     if settings.bot_configured:
-        _bot_app = build_bot_application()
-        set_application(_bot_app)
-        await _bot_app.initialize()
-        await _bot_app.start()
-        if _bot_app.updater:
-            # Updates queued while the app was down are handled, not dropped.
-            await _bot_app.updater.start_polling(
-                drop_pending_updates=False, allowed_updates=ALLOWED_UPDATES
-            )
-        logger.info("Telegram bot started")
+        await _start_bot()
     yield
+    retention.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await retention
     if _bot_app:
         if _bot_app.updater:
             await _bot_app.updater.stop()
@@ -73,6 +117,7 @@ async def lifespan(app: FastAPI):
 
 
 _settings = get_settings()
+configure_logging(_settings.log_level, secrets=(_settings.bot_token,))
 configure_access_logging(log_json=_settings.log_json)
 
 app = FastAPI(title="Singulr", version="0.1.0", lifespan=lifespan)
@@ -85,25 +130,41 @@ if STATIC_DIR.exists():
 
 
 @app.get("/health")
-async def health() -> dict[str, bool | str | float]:
-    """Health check with component status."""
+async def health() -> JSONResponse:
+    """Health check with component status.
+
+    503 when the database is unreachable or a configured bot stays down. A configuration
+    mistake is reported as degraded with 200: the start-up log names it.
+    """
     settings = get_settings()
     db_ok = True
     try:
         async with engine.connect() as conn:
-            await conn.run_sync(lambda _: None)
+            # A pooled connection opens without touching the server, so ask it something.
+            await conn.execute(text("SELECT 1"))
     except Exception:  # noqa: BLE001
         db_ok = False
     chain = ChainClient()
     uptime_seconds = round(time.monotonic() - _app_started_at, 2) if _app_started_at else 0.0
-    return {
-        "status": "ok" if db_ok else "degraded",
-        "version": app.version,
-        "uptime_seconds": uptime_seconds,
-        "db_ok": db_ok,
-        "bot_configured": settings.bot_configured,
-        "chain_enabled": chain.enabled,
-    }
+    polling = bot_running(_bot_app)
+    bot_down = (
+        settings.bot_configured and not polling and uptime_seconds >= BOT_STARTUP_GRACE_SECONDS
+    )
+    failed = not db_ok or bot_down
+    degraded = failed or _bot_start_failed or bool(config_problems(settings))
+    return JSONResponse(
+        {
+            "status": "degraded" if degraded else "ok",
+            "version": app.version,
+            "uptime_seconds": uptime_seconds,
+            "db_ok": db_ok,
+            "bot_configured": settings.bot_configured,
+            "bot_running": polling,
+            "chain_enabled": chain.enabled,
+            "chain_available": chain.reads_available,
+        },
+        status_code=503 if failed else 200,
+    )
 
 
 @app.get("/verify", response_model=None)

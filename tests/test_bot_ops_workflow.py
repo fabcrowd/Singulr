@@ -48,6 +48,12 @@ def _mock_ops_admin_query(data: str) -> MagicMock:
     return query
 
 
+@pytest.fixture
+def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests have no database: the chat has a record of whoever is pressed on."""
+    monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
+
+
 @pytest.mark.asyncio
 async def test_log_to_ops_channel_uses_env_admin_ops_chat_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """log_to_ops_channel posts to ADMIN_OPS_CHAT_ID when configured."""
@@ -139,6 +145,10 @@ async def test_profile_details_show_linked_accounts(monkeypatch: pytest.MonkeyPa
         "singulr.services.telegram_actions.linked_accounts_for_user",
         AsyncMock(return_value=[701, 702, 703]),
     )
+    monkeypatch.setattr(
+        "singulr.services.telegram_actions.accounts_known_in_chat",
+        AsyncMock(return_value=[701, 702, 703]),
+    )
     app = _mock_app()
     app.bot.get_chat_member = AsyncMock(side_effect=RuntimeError("not a member"))
 
@@ -211,8 +221,9 @@ async def test_auto_deny_block_posts_audit_without_permit(monkeypatch: pytest.Mo
     assert "BAN EVASION" in app.bot.send_message.await_args.kwargs["text"]
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
-async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.MonkeyPatch, known_person: None) -> None:
     """Permit callback grants channel access and notifies the user."""
     grant_access = AsyncMock()
     notify = AsyncMock()
@@ -267,6 +278,7 @@ async def test_permit_callback_rejects_non_admin(monkeypatch: pytest.MonkeyPatch
 async def test_deny_callback_dms_denial_reason(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    known_person: None,
 ) -> None:
     """Deny callback bans user, persists ban, and sends a denial reason DM."""
     ban_member = AsyncMock()

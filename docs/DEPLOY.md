@@ -39,6 +39,29 @@ Production deployment for the FastAPI + Telegram bot stack using Docker Compose.
 16. Probe liveness: `curl -s http://localhost:8000/health | jq` — expect `status`, `version`, `uptime_seconds`, `db_ok`, and `bot_configured`.
 17. Verify request tracing: `curl -si http://localhost:8000/health | grep -i x-request-id` — every response should include `X-Request-ID`.
 
+### Check it is working
+
+`/health` returns HTTP 200 and `"status": "ok"` when all is well. HTTP 503 means the database or the bot is down, so the Docker healthcheck fails. A configuration mistake gives `"status": "degraded"` with HTTP 200. The start-up log (`docker compose logs app`) names the variable to fix.
+
+| Field | Meaning | When it is wrong |
+|-------|---------|------------------|
+| `status` | `ok` or `degraded` | Read the other fields, then the log |
+| `db_ok` | The database answers | `false` (503): check `DATABASE_URL` and the `db` container |
+| `bot_configured` | `BOT_TOKEN` is set | `false` is normal while a host waits for its token; the app is healthy |
+| `bot_running` | The bot is receiving updates | `false` with a token, after 60 seconds (503): see below |
+| `chain_enabled` | `CONTRACT_ADDRESS` and `WALLET_PRIVATE_KEY` are set | `false` is the default |
+| `chain_available` | The contract could be loaded | `false` with the chain enabled: `artifacts/` is missing (run `npm run compile`, rebuild) or the address or key is invalid |
+| `version`, `uptime_seconds` | Build version and age | A small age again and again means the app is restarting |
+
+Log lines behind a bot or configuration failure:
+
+- `BOT_TOKEN is malformed or was rejected`: copy the token from @BotFather again and restart. The web side stays up.
+- `Another program is polling Telegram with the same BOT_TOKEN`: stop the other copy. It clears by itself about two minutes after the other copy stops.
+- `PUBLIC_BASE_URL must be the public https:// address`: verification links would not open.
+- `ADMIN_API_KEY is empty` or `a well-known placeholder`: set a long random value. A placeholder lets anyone use the operator API.
+
+Logs never contain the bot token or verification-link tokens, and web access lines carry no client address. `LOG_LEVEL` sets the detail (default `INFO`). Once a day the app deletes links 8 days after they expire, IP session rows older than 30 days (or `ATTEMPT_INTEL_WINDOW_DAYS` when that is longer, keeping each member's last admission), and logged message features older than 30 days. Bans, profiles and chat registrations are never deleted.
+
 ## Smoke test
 
 18. After compose is up (or after pointing Caddy at the app), run `powershell -File scripts\smoke-deploy.ps1` locally, or `powershell -File scripts\smoke-deploy.ps1 -BaseUrl https://your.duckdns.org` against the public HTTPS URL. Expect health, `/verify`, and static CSS to pass; with `ADMIN_API_KEY` set, the admin bans probe runs too.

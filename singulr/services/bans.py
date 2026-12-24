@@ -12,9 +12,14 @@ from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import hash_fingerprint
+from singulr.services.identity import of_this_chat
 from singulr.services.stylometry import stylometry_hash
 
 _chain = ChainClient()
+
+# The reason stored for a ban made in Telegram's own interface. It marks a ban that no
+# admin has categorised yet.
+TELEGRAM_BAN_REASON = "Banned in Telegram by an admin"
 
 
 def should_contribute_to_network(channel_id: int, policy: EffectivePolicy) -> bool:
@@ -67,11 +72,16 @@ async def _upsert_ban_for_fingerprint(
             existing.ip_hash = ip_hash
             existing.channel_id = channel_id
             existing.shared = shared
+            # The stored transaction is the overturn's: this ban is not on chain yet.
+            existing.chain_tx = None
+            existing.chain_ban_index = 0
             existing.username_snapshot = username_snapshot
             existing.display_name_snapshot = display_name_snapshot
             if device_token_hash:
                 existing.device_token_hash = device_token_hash
             await session.commit()
+            if share:
+                await _mirror_to_chain(session, existing, policy)
         else:
             changed = False
             if device_token_hash and not existing.device_token_hash:
@@ -104,33 +114,73 @@ async def _upsert_ban_for_fingerprint(
         username_snapshot=username_snapshot,
         display_name_snapshot=display_name_snapshot,
     )
+    session.add(ban)
+    await session.commit()
+
+    if share:
+        await _mirror_to_chain(session, ban, policy)
+
+    return ban
+
+
+async def _mirror_to_chain(session: AsyncSession, ban: Ban, policy: EffectivePolicy) -> None:
+    """Write the ban to the network registry unless this community's entry is there."""
     # The chain holds one entry per fingerprint and community.
     mirrored = await session.scalar(
         select(Ban.id)
         .where(
-            Ban.fingerprint_hash == fingerprint_hash,
-            Ban.channel_id == channel_id,
+            Ban.fingerprint_hash == ban.fingerprint_hash,
+            Ban.channel_id == ban.channel_id,
             Ban.status == BAN_STATUS_ACTIVE,
             Ban.chain_tx.is_not(None),
         )
         .limit(1)
     )
-    session.add(ban)
-    await session.commit()
+    if mirrored is not None or not should_contribute_to_network(ban.channel_id, policy):
+        return
+    result = await _chain.record_ban(
+        ban.fingerprint_hash,
+        ban.stylometry_hash,
+        ban.channel_id,
+        category=BanCategory(ban.category),
+        severity=BanSeverity(ban.severity),
+    )
+    if result:
+        ban.chain_tx, ban.chain_ban_index = result
+        await session.commit()
 
-    if share and mirrored is None and should_contribute_to_network(channel_id, policy):
-        result = await _chain.record_ban(
-            fingerprint_hash,
-            stylo_hash,
-            channel_id,
-            category=category,
-            severity=severity,
+
+async def _categorise_telegram_bans(
+    session: AsyncSession,
+    telegram_user_id: int,
+    channel_id: int,
+    *,
+    reason: str,
+    category: BanCategory,
+    severity: BanSeverity,
+) -> None:
+    """Give the bans learned from Telegram the category an admin has now chosen."""
+    learned = (
+        await session.scalars(
+            select(Ban).where(
+                Ban.telegram_user_id == telegram_user_id,
+                Ban.channel_id == channel_id,
+                Ban.status == BAN_STATUS_ACTIVE,
+                Ban.reason == TELEGRAM_BAN_REASON,
+            )
         )
-        if result:
-            ban.chain_tx, ban.chain_ban_index = result
-            await session.commit()
-
-    return ban
+    ).all()
+    if not learned:
+        return
+    policy = await get_effective_channel_policy(session, channel_id)
+    for ban in learned:
+        ban.reason = reason
+        ban.category = category.value
+        ban.severity = severity.value
+        ban.shared = policy.share_bans_to_network
+    await session.commit()
+    for ban in learned:
+        await _mirror_to_chain(session, ban, policy)
 
 
 async def record_ban(
@@ -147,6 +197,7 @@ async def record_ban(
     username_snapshot: str | None = None,
     display_name_snapshot: str | None = None,
     share: bool = True,
+    own_records_only: bool = False,
 ) -> str:
     """Ban one account and its own devices; returns the primary fingerprint hash.
 
@@ -159,9 +210,22 @@ async def record_ban(
     is banned — not a synthetic hash of the Telegram user id.
 
     ``share=False`` keeps the ban inside this community and off the chain.
+    ``own_records_only`` leaves out devices known only from another community.
     """
+    if share:
+        await _categorise_telegram_bans(
+            session,
+            telegram_user_id,
+            channel_id,
+            reason=reason,
+            category=category,
+            severity=severity,
+        )
+    scope = [of_this_chat(Profile.channel_id, channel_id)] if own_records_only else []
     profiles = (
-        await session.scalars(select(Profile).where(Profile.telegram_user_id == telegram_user_id))
+        await session.scalars(
+            select(Profile).where(Profile.telegram_user_id == telegram_user_id, *scope)
+        )
     ).all()
 
     stylo = await session.get(StylometryProfile, telegram_user_id)
