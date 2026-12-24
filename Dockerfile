@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1
 
+# Picks out the compiled chain ABI. artifacts/ is git-ignored and may be absent, which a plain
+# COPY cannot express. Only that folder reaches the image below.
+FROM python:3.12-slim AS abi
+WORKDIR /ctx
+COPY . .
+RUN mkdir -p artifacts
+
 FROM python:3.12-slim AS runtime
 
 WORKDIR /app
@@ -16,9 +23,15 @@ COPY pyproject.toml README.md ./
 COPY singulr ./singulr
 COPY static ./static
 COPY orchestrator ./orchestrator
+COPY --from=abi /ctx/artifacts ./artifacts
 
 RUN pip install --upgrade pip \
     && pip install .
+
+# The app runs as its own user. /app itself is writable for the default SQLite database.
+RUN useradd --system --create-home --uid 10001 singulr \
+    && chown singulr /app
+USER singulr
 
 EXPOSE 8000
 
