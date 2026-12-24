@@ -12,6 +12,7 @@ import math
 import os
 import random
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -29,6 +30,7 @@ FINGERPRINT_JS = CACHE / "fingerprintjs.iife.min.js"
 FINGERPRINT_URL_PREFIX = "https://openfpcdn.io/fingerprintjs/"
 RESULTS = CACHE / "results.jsonl"
 BOT_TOKEN = "123456789:E2E-fake-token-never-valid-at-telegram"
+ADMIN_KEY = secrets.token_urlsafe(32)  # a new operator key for each test process
 # The only variables the child processes inherit; everything else is set explicitly.
 _INHERITED_ENV = (
     "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP",
@@ -140,6 +142,7 @@ def app_env(workdir: Path, *, port: int, fake_url: str) -> dict[str, str]:
             "DATABASE_URL": database_url(workdir),
             "CHAIN_RPC": "http://127.0.0.1:9",
             "SINGULR_ENV_FILE": "",  # no env file at all
+            "ADMIN_API_KEY": ADMIN_KEY,
         }
     )
 

@@ -93,7 +93,7 @@ def test_l5_same_phone_model_as_a_banned_person(name, app, fake, web, row_name):
 
 
 def test_banning_one_phone_does_not_ban_its_twin(start_app, fake):
-    app = start_app(ADMIN_API_KEY="e2e-admin-key")
+    app = start_app()
     community = a.install(fake)
     model = "0" * 31 + "7"
     twin, _ = _phone_join(community, a.Device(visitor_id=model))
@@ -103,7 +103,7 @@ def test_banning_one_phone_does_not_ban_its_twin(start_app, fake):
     a.assert_outcome(community, villain, "ADMIT+NOTE", f"setup: the villain ({answer})")
     a.ban_from_note(community, villain)
     bans = a.httpx.get(
-        f"{app.url}/api/admin/bans", headers={"x-admin-key": "e2e-admin-key"}, trust_env=False
+        f"{app.url}/api/admin/bans", headers={"x-admin-key": harness.ADMIN_KEY}, trust_env=False
     ).json()
     theirs = [b for b in bans if b["telegram_user_id"] == twin]
     assert not theirs, (
@@ -165,6 +165,7 @@ def test_l10_fourth_and_sixth_link_in_a_day(app, fake):
         replies.append(a.wait_new(fake, user, before).text)
     over = replies[-1]
     assert "too many" in over and ("hour" in over or "minute" in over), over
+    a.settle(fake)
     assert not a.alerts_about(community, user), a.describe(community, user)
 
 
@@ -179,6 +180,7 @@ def test_l11_two_chats_one_day(app, fake, web):
     for community, link in ((first, link_one), (other, link_two)):
         visit = a.verify_in(context, link, a.DESKTOP, persona)
         assert visit.shown == "success", f"{community.title}: {visit.shown} {visit.text!r}"
+    a.settle(fake)
     for community in (first, other):
         assert fake.member(community.protected, user)["status"] == "member", community.title
         assert not a.alerts_about(community, user), a.describe(community, user)
@@ -221,5 +223,6 @@ def test_l15_burst_of_twelve(app, fake):
     for user, link in waiting:
         answer = a.api_verify(link, a.Device())
         a.assert_outcome(community, user, "ADMIT", f"L15 ({answer})")
+    a.settle(fake)
     notices = [m.text for m in fake.messages(community.alerts) if "JOIN BURST" in m.text]
     assert len(notices) == 1, notices

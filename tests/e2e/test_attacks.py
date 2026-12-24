@@ -242,25 +242,26 @@ def test_x12_non_admin_presses_admin_buttons(app, fake):
         f"chatsetup_channel_{protected}", f"chatsetup_ops_{alerts}",
         f"chatsetup_log_{community.log}", f"chatsetup_skip_{alerts}",
     ]
-    answered = {}
-    for data in real + forged:
-        before = len(fake.messages(alerts))
-        fake.press(mallory, data, chat_id=alerts, forged=data in forged)
-        reply = a.wait_new(fake, alerts, before)
-        answered[data] = reply.text
-    wrong = {d: t for d, t in answered.items() if "Only" not in t}
-    assert not wrong, f"X12: these were not refused: {wrong}"
+    # In a group the bot gives a stranger the silent acknowledgement and nothing else.
+    a.settle(fake)
     before = len(fake.messages(alerts))
-    fake.press(mallory, f"setup_rm_{protected}", chat_id=alerts, forged=True)
-    fake.wait_for("the bot to read the press", lambda: all(
-        c["ok"] for c in fake.calls() if c["method"] == "answerCallbackQuery"))
+    answered = {}
+    for data in real + forged + [f"setup_rm_{protected}"]:
+        said, calls = len(fake.messages(alerts)), len(fake.calls())
+        fake.press(mallory, data, chat_id=alerts, forged=data not in real)
+        fake.wait_for(f"the press of {data} to be acknowledged", lambda since=calls: any(
+            c["method"] == "answerCallbackQuery" for c in fake.calls()[since:]))
+        answered[data] = [m.text for m in fake.messages(alerts)[said:]]
+    a.settle(fake)
+    wrong = {d: t for d, t in answered.items() if t}
+    assert not wrong, f"X12: a non-admin got a reply in the group: {wrong}"
     assert len(fake.messages(alerts)) == before, fake.messages(alerts)[-1].text
     a.assert_outcome(community, held, "HOLD", "X12: nothing may change")
     assert _held(community), "the install no longer works after the presses"
 
 
 def test_x14_admin_api_without_the_key(start_app):
-    app = start_app(ADMIN_API_KEY="e2e-admin-key")
+    app = start_app()
     calls = [
         ("GET", "/api/admin/bans", None),
         ("GET", "/api/admin/appeals", None),

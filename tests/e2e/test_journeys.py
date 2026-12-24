@@ -99,7 +99,7 @@ def test_hold_then_approve(chat_type, name, app, fake, web):
 
 @pytest.mark.parametrize("name", ALL)
 def test_hold_then_deny_and_ban(name, start_app, fake, web):
-    app = start_app(ADMIN_API_KEY="e2e-admin-key")
+    app = start_app()
     community, member, second, _ = _hold(web, fake, a.PROFILES[name], CHAT_OF[name])
     a.assert_outcome(community, second, "HOLD", "R6, a second account in one browser")
     a.press_and_wait(
@@ -116,7 +116,7 @@ def test_hold_then_deny_and_ban(name, start_app, fake, web):
     assert declined, "the join request was not declined"
     assert "could not be completed" in a.dms(fake, second)[-1], a.dms(fake, second)
     bans = a.httpx.get(
-        f"{app.url}/api/admin/bans", headers={"x-admin-key": "e2e-admin-key"}, trust_env=False
+        f"{app.url}/api/admin/bans", headers={"x-admin-key": harness.ADMIN_KEY}, trust_env=False
     ).json()
     mine = [b for b in bans if b["telegram_user_id"] == second]
     assert len(mine) == 1, f"expected one ban record for {second}, got {bans}"
@@ -143,6 +143,7 @@ def test_admit_failed_then_retry(chat_type, name, app, fake, web, row_name):
     assert user in fake.pending_requests(community.protected)
     assert fake.member(community.protected, user)["status"] != "member"
     assert "under review" in a.dms(fake, user)[-1].lower(), a.dms(fake, user)
+    a.settle(fake)
     cards = [m for m in a.alerts_about(community, user) if "COULD NOT ADMIT" in m.text]
     assert len(cards) == 1, a.describe(community, user)
     assert "Invite Users" in cards[0].text and "Approve (retry)" in cards[0].text, cards[0].text

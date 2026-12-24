@@ -243,6 +243,24 @@ def describe(community: Community, user: int) -> str:
     )
 
 
+def settle(fake: FakeTelegramClient, quiet: float = 0.7, limit: float = 20) -> None:
+    """Wait until the bot's background sender has been silent for a moment.
+
+    Admin alerts are sent after the action that caused them, so "nothing was sent" and
+    "exactly one was sent" can only be judged once the sends have stopped.
+    """
+    def sends() -> int:
+        return sum(c["method"] in ("sendMessage", "editMessageText") for c in fake.calls())
+
+    deadline = time.monotonic() + limit
+    seen, since = sends(), time.monotonic()
+    while time.monotonic() - since < quiet and time.monotonic() < deadline:
+        time.sleep(0.1)
+        now = sends()
+        if now != seen:
+            seen, since = now, time.monotonic()
+
+
 def outcome_problems(
     community: Community, user: int, expected: str, *, since: int = 0,
 ) -> list[str]:
@@ -251,6 +269,7 @@ def outcome_problems(
     `since` skips the alerts chat's first messages, for an account seen there before.
     """
     fake = community.fake
+    settle(fake)
     member = fake.member(community.protected, user)
     pending = user in fake.pending_requests(community.protected)
     earlier = community.fake.messages(community.alerts)[:since]

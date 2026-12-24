@@ -156,6 +156,12 @@ def control_router(state: State) -> APIRouter:
     async def pending_requests(chat_id: int) -> list[int]:
         return list(chat_or_404(chat_id)["pending"])
 
+    @router.delete("/chats/{chat_id}/join_requests/{user_id}")
+    async def decline_in_telegram(chat_id: int, user_id: int) -> dict:
+        """An admin declines the request in Telegram's own list; the bot gets no update."""
+        chat_or_404(chat_id)["pending"].pop(user_id, None)
+        return {}
+
     @router.get("/chats/{chat_id}/members/{user_id}")
     async def member_status(chat_id: int, user_id: int) -> dict:
         chat_or_404(chat_id)

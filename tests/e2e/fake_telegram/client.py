@@ -110,6 +110,9 @@ class FakeTelegramClient:
     def pending_requests(self, chat_id: int) -> list[int]:
         return self._call("GET", f"/chats/{chat_id}/join_requests")
 
+    def decline_in_telegram(self, chat_id: int, user_id: int) -> None:
+        self._call("DELETE", f"/chats/{chat_id}/join_requests/{user_id}")
+
     def member(self, chat_id: int, user_id: int) -> dict:
         return self._call("GET", f"/chats/{chat_id}/members/{user_id}")
 
