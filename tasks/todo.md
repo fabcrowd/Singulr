@@ -1,3 +1,22 @@
+# Deploy on the TelcoinPoker VPS (2026-12-24)
+
+Owner request: deploy Singulr on the existing TelcoinPoker server "if possible and if needed".
+Branch `shared-host-deploy`.
+
+Findings that shape the plan:
+
+- The VPS (Spaceship, 1 vCPU, 2 GB, Ubuntu 24.04) has about 900 MB of memory and 15 GB of disk free. Its ports 80 and 443 belong to the poker stack's Caddy container, whose config is tracked in the TelPoker repo.
+- **Blocker in the bot:** an approved user is never admitted. `grant_access` only calls `restrict_chat_member`; nothing calls `approve_chat_join_request` (Telegram docs: a join request is completed only by that method, and `restrictChatMember` is for supergroups).
+
+Slices:
+
+- [x] A. Admit on approve: `grant_access` approves the pending join request unless the user is already in, then lifts the restriction outside broadcast channels; a Telegram error becomes an `ADMIT_FAILED` alert and "under review" on the verify page; `ban_member` declines a pending request. Check: new tests failed first, then `scripts/verify.ps1` passed (466 pytest, Ruff, 6 Hardhat).
+- [x] B. Shared-host deploy files: `deploy/docker-compose.shared-host.yml` (no published ports, joins the host's proxy network, generated database password, memory caps), `.dockerignore`, `docs/DEPLOY_SHARED_HOST.md`, tests in `tests/test_launch_deploy_artifacts.py`. Check: `docker compose config --quiet` exit 0; the stack started locally on Postgres twice with a blank `BOT_TOKEN`, and `/health` reported `db_ok: true` directly and through a Caddy with the documented site block.
+- [ ] C. Cold review of A and B (three rounds: two rejections fixed, then accepted), pull request, CI green, merge.
+- [ ] D. TelPoker repo: a Caddy site block for Singulr behind an env value, as a pull request there. Rolled out with a poker host update, never by a hand edit on the host.
+- [ ] E. Stage on the VPS with a blank `BOT_TOKEN` (image built on the PC and loaded over SSH).
+- [ ] F. Owner: a host name with a DNS A record to the VPS, the bot token on the host, the live walkthrough of `docs/PHASE_A_CHECKLIST.md` section 7.
+
 # Launch-ready gaps (2026-07-20)
 
 Self-assigned per PRODUCTION_READINESS (all autopilot packs complete).

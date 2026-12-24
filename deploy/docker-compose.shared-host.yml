@@ -1,0 +1,78 @@
+# Singulr on a host whose ports 80 and 443 already belong to another stack's reverse proxy.
+# The app publishes no port: it joins that proxy's Docker network and the proxy reaches it as singulr-app:8000.
+# Runbook: docs/DEPLOY_SHARED_HOST.md. Run from the repository root:
+#   docker compose --env-file .env -f deploy/docker-compose.shared-host.yml up -d
+# `docker compose config` prints the values, secrets included: never paste its output anywhere.
+name: singulr
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # One process, never more: the bot uses long polling, and two pollers on one token conflict.
+  app:
+    image: ${SINGULR_IMAGE:-singulr:local}
+    build:
+      context: ..
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://singulr:${POSTGRES_PASSWORD:?set it in .env}@db:5432/singulr
+      # The proxy's exact address on the shared network. X-Forwarded-For is believed from this peer and from nobody
+      # else; with it unset every visitor would share one address, one rate limit and one "same IP" risk flag.
+      TRUSTED_PROXY_IPS: ${EDGE_PROXY_IP:?set it in .env}
+    expose:
+      - "8000"
+    # The host's first tenant keeps its memory: the kernel stops this container before it can starve the others.
+    mem_limit: 400m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      edge:
+        aliases:
+          - singulr-app
+      data:
+    logging: *logging
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: singulr
+      POSTGRES_DB: singulr
+      # Read only when the volume is empty. Changing it later needs `alter role` as well.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - singulr_pg:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the temporary server of the first start listens on the socket only, and must not count as ready.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=singulr", "--dbname=singulr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    mem_limit: 256m
+    networks:
+      - data
+    logging: *logging
+
+networks:
+  # The other stack's proxy network. Singulr never creates or removes it.
+  edge:
+    external: true
+    name: ${EDGE_NETWORK:?set it in .env}
+  # No way out to the internet for the database.
+  data:
+    internal: true
+
+volumes:
+  singulr_pg:
