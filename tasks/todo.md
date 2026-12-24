@@ -45,23 +45,23 @@ A cycle is: run the suites, triage, fix, cold review, merge. After six cycles, a
 ## Audit findings to verify (each gets a failing test first; none is confirmed until then)
 
 Detection that may hit innocent people:
-- [ ] Rhythm similarity is a cosine of all-positive vectors, so unrelated typists may score above the 0.92 auto-deny line (`services/keystroke.py:30`). Checked against recorded human data.
-- [ ] `FLAG` holds the user (confirmed by reading `bot/handlers.py:786`), and any single factor gives `FLAG`: a second person on one IP in 24 hours, or 10 joins in 5 minutes (`services/matching.py:213,243,580`).
-- [ ] Identical phones may share a fingerprint, so one ban blocks a phone model and a second member with the same phone is held (`services/matching.py:264,305`, `static/verify.js:188`).
-- [ ] Three links a day; one chat's link cancels another's (`services/tokens.py:14,35`).
-- [ ] Rate limits and server errors show "Account restricted" on the page (`static/verify.js:92`).
+- [x] Rhythm similarity is a cosine of all-positive vectors, so unrelated typists may score above the 0.92 auto-deny line (`services/keystroke.py:30`). Checked against recorded human data. Confirmed on recorded data and fixed (cycle 1): rhythm is supporting evidence only.
+- [x] `FLAG` holds the user (confirmed by reading `bot/handlers.py:786`), and any single factor gives `FLAG`: a second person on one IP in 24 hours, or 10 joins in 5 minutes (`services/matching.py:213,243,580`). Fixed (cycle 1): FLAG admits with a note; single weak factors admit.
+- [x] Identical phones may share a fingerprint, so one ban blocks a phone model and a second member with the same phone is held (`services/matching.py:264,305`, `static/verify.js:188`). Confirmed and fixed (cycle 1): rules R3, R4a, R4b, R7.
+- [x] Three links a day; one chat's link cancels another's (`services/tokens.py:14,35`). Fixed (cycle 1): five links per chat per day; links are per chat.
+- [x] Rate limits and server errors show "Account restricted" on the page (`static/verify.js:92`). Fixed (cycle 1).
 
 Evasion and attack:
-- [ ] Precheck `BLOCK` sends no alert, records nothing and leaves the join request open (`api/verify.py:313`).
-- [ ] A client-sent low confidence turns a fingerprint `BLOCK` into `PENDING` (`services/matching.py:272`).
+- [x] Precheck `BLOCK` sends no alert, records nothing and leaves the join request open (`api/verify.py:313`). Fixed (cycle 1).
+- [x] A client-sent low confidence turns a fingerprint `BLOCK` into `PENDING` (`services/matching.py:272`). Fixed (cycle 1): confidence is ignored.
 - [ ] Changing `device_type` or the capture method defeats rhythm matching (`services/keystroke.py:83`).
-- [ ] Empty keystrokes and omitted `env_flags` skip those checks (`api/verify.py:81,341`).
-- [ ] A visitor-id mismatch skips all ban checks (`api/verify.py:384`).
+- [x] Empty keystrokes and omitted `env_flags` skip those checks (`api/verify.py:81,341`). Fixed (cycle 1): both are required.
+- [x] A visitor-id mismatch skips all ban checks (`api/verify.py:384`). Fixed (cycle 1): both ids are checked.
 - [ ] Bans made in Telegram's own interface are never learned (`bot/handlers.py:680`).
-- [ ] Admin-approved `FLAG` users get no profile, so a later ban stores only a hash of the user id (`api/verify.py:453`, `bot/handlers.py:550`).
+- [x] Admin-approved `FLAG` users get no profile, so a later ban stores only a hash of the user id (`api/verify.py:453`, `bot/handlers.py:550`). Fixed (cycle 1): held evidence is kept.
 
 Tenants:
-- [ ] One community's "Deny & Ban" bans across all communities by default (`bot/handlers.py:444`, `services/matching.py:99`).
+- [x] One community's "Deny & Ban" bans across all communities by default (`bot/handlers.py:444`, `services/matching.py:99`). Fixed (cycle 1): rule R10, never a deny.
 - [ ] Forged `chatattach_` data can take another community's alerts group (`bot/chat_setup.py:888`).
 - [ ] `/start` lists every community's channel; strangers can generate admin alerts (`bot/handlers.py:110`).
 
@@ -69,9 +69,21 @@ Admin experience:
 - [ ] No command bans an approved member; approval messages have no Ban button (`services/telegram_actions.py:627`).
 - [ ] Alerts-group `FLAG` cards lack Approve and Deny (`services/telegram_actions.py:546`); with no alerts group, held users vanish silently (`:522`).
 - [ ] "Flag only" in the wizard says verification proceeds, but `FLAG` holds (`bot/security_wizard.py:223`).
-- [ ] A failed link DM tells nobody (`bot/handlers.py:240`).
+- [x] A failed link DM tells nobody (`bot/handlers.py:240`). Fixed (cycle 1): the admins get one alert.
 - [ ] A restart drops join requests that arrived while the app was down (`main.py:47`).
-- [ ] Markdown in DMs breaks on chat titles with `_` or `*`.
+- [x] Markdown in DMs breaks on chat titles with `_` or `*`. Confirmed by the browser harness and fixed (cycle 1).
+
+Found during cycle 1 (not in the audit):
+- [x] A verified supergroup member stayed restricted (not every permission was passed).
+- [x] The admitted and denied DMs were sent after Telegram closes the messaging window.
+- [x] Constant timing was accepted when the client named the other capture method.
+- [ ] Banning one account banned every member with an identical phone (identity clusters on fingerprint). In work, cycle 2.
+- [ ] One ban record per fingerprint for the whole deployment, so a second community's ban was not stored. In work, cycle 2.
+- [ ] The page's first check uses a weak fallback id shared by many people. Handled as a weak fingerprint (cycle 1); chain and cross-community use in work, cycle 2.
+- [ ] The bot never creates the join-request invite link; the admin must know to make one. Cycle 3.
+- [ ] With no `/security` run, alerts go to the log chat even when an alerts group is attached. Cycle 3.
+
+Balance at the default policy (simulator, 72 legitimate join attempts): 1 admitted with no admin action before, 66 after cycle 1. The other 6 share a phone model with a banned person (rule R4a).
 
 # Deploy on the TelcoinPoker VPS (2026-12-24)
 
