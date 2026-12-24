@@ -53,7 +53,8 @@ def test_deny_tells_how_to_appeal(how, app, fake, web):
     else:  # the admin's own press adds replies to the alerts chat
         assert fake.member(community.protected, user)["status"] == "kicked"
     told = a.dms(fake, user)[-1]
-    assert "appeal" in (told + page_text).lower(), (
+    shown = [told, page_text] if how == "automatic-deny" else [told]
+    assert all("/appeal" in text for text in shown), (
         f"DENY does not say how to appeal. Telegram DM: {told!r}; page: {page_text!r}"
     )
 
@@ -66,7 +67,9 @@ def test_x1_used_link_says_it_was_used(app, fake, web):
     context = web.context(link, a.DESKTOP, persona)
     assert a.verify_in(context, link, a.DESKTOP, persona).shown == "success"
     text = a.verify_in(context, link, a.DESKTOP, persona).text
-    assert "used" in text.lower(), f"X1: the page does not say the link was used: {text!r}"
+    assert "already used" in text.lower() and "ask to join" in text.lower(), (
+        f"X1: the page does not say the link was used and what to do: {text!r}"
+    )
 
 
 def test_x2_submit_without_precheck(app, fake):
@@ -108,6 +111,13 @@ def test_x5_flood_past_the_rate_limit(app, fake, web):
     codes = [_status(app, flooder) for _ in range(40)]
     assert codes[-1] == 429, codes
     assert a.precheck(link, a.Device(address=other)).status_code == 200, "another IP is affected"
+    # A valid link is limited by itself, not by its address: use this one up.
+    device = a.Device(address=flooder)
+    link = a.ask_to_join(community, a.new_user(fake))
+    spent = [a.precheck(link, device).status_code for _ in range(12)]
+    assert spent[0] == 200 and spent[-1] == 429, spent
+    second = a.ask_to_join(community, a.new_user(fake))
+    assert a.precheck(second, device).status_code == 200, "another link is affected"
     context = web.context(link, a.DESKTOP, address=flooder)
     page = context.new_page()
     shown = a.open_link(page, link)
@@ -387,6 +397,10 @@ def test_x19_bot_loses_a_right_mid_flow(what, when, app, fake, row_name):
     )
     told_in = [t for t in a.dms(fake, user) if "you're in" in t.lower() or "you are in" in t.lower()]
     assert can_take_part or not told_in, f"X19: told {told_in} while unable to take part. {state}"
+    if what == "restrict" and can_take_part:
+        # Approving needs no restrict right any more, so this loss may not fail anything.
+        assert answer.decision == "approve" and told_in, f"X19: let in but told {answer}. {state}"
+        return
     assert answer.decision == "pending", f"X19: the page was told {answer}. {state}"
     assert "under review" in a.dms(fake, user)[-1].lower(), f"X19: {state}"
     cards = [m for m in a.alerts_about(community, user)

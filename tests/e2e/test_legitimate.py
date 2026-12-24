@@ -214,10 +214,10 @@ def test_l14_one_language_desktop(name, app, fake, web):
     a.assert_outcome(community, user, "ADMIT", f"L14 with {flags} ({visit.shown})")
 
 
-def test_l15_burst_of_twelve(app, fake):
+def test_l15_burst_of_sixty(app, fake):
     community = a.install(fake)
     waiting = []
-    for number in range(12):
+    for number in range(60):
         user = a.new_user(fake, f"Burst{number}")
         waiting.append((user, a.ask_to_join(community, user)))
     for user, link in waiting:

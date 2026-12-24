@@ -335,6 +335,27 @@ async def ban_chat_member(state: State, params: dict) -> bool:
     return True
 
 
+@method("unbanChatMember", "chat_id", "user_id", "only_if_banned")
+async def unban_chat_member(state: State, params: dict) -> bool:
+    # "Use this method to unban a previously banned user in a supergroup or channel. The user
+    # will not return to the group or channel automatically ... if the user is a member of
+    # the chat they will also be removed from the chat. If you don't want this, use the
+    # parameter only_if_banned." That parameter: "Do nothing if the user is not banned".
+    if _int(params, "chat_id") > 0:
+        raise Refusal("ban.private_chat")
+    chat_id, chat, user_id, record = _member_target(state, params)
+    if not state.bot_can(chat_id, "can_restrict_members"):
+        raise Refusal("ban.not_enough_rights")
+    if record["status"] in ("creator", "administrator"):
+        raise Refusal("member.target_is_admin")
+    only_if_banned = str(params.get("only_if_banned", "")).lower() in ("true", "1")
+    if record["status"] == "kicked" or (not only_if_banned and state.is_present(chat_id, user_id)):
+        old = state.member(chat_id, user_id)
+        chat["members"][user_id] = {"status": "left"}
+        state.member_changed(chat_id, user_id, old, state.bot_id)
+    return True
+
+
 def _process_join_request(state: State, params: dict) -> tuple[int, dict, int, dict]:
     chat_id = _int(params, "chat_id")
     chat = state.group(chat_id)

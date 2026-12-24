@@ -49,10 +49,8 @@ def test_join_request_to_member(chat_type, name, app, fake, web):
     assert community.title in invite
 
     before = fake.member(community.protected, user)
-    if chat_type == "supergroup":
-        assert (before["status"], before["is_member"]) == ("restricted", False)
-    else:
-        assert before["status"] == "left"
+    # Asking to join changes nothing about them until they are approved.
+    assert before["status"] == "left"
     assert fake.pending_requests(community.protected) == [user]
 
     visit = a.verify_in(web.context(link, profile, persona), link, profile, persona)
@@ -94,7 +92,9 @@ def test_hold_then_approve(chat_type, name, app, fake, web):
     member = fake.member(community.protected, second)
     assert member["status"] == "member", a.describe(community, second)
     assert second not in fake.pending_requests(community.protected)
-    assert "You're in" in a.dms(fake, second)[-1], a.dms(fake, second)
+    assert "You're in" in a.dms(fake, second)[-1], (
+        f"approved, but never told they are in: {a.dms(fake, second)}"
+    )
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -159,7 +159,9 @@ def test_admit_failed_then_retry(chat_type, name, app, fake, web, row_name):
     )
     assert fake.member(community.protected, user)["status"] == "member", a.describe(community, user)
     assert user not in fake.pending_requests(community.protected)
-    assert "You're in" in a.dms(fake, user)[-1], a.dms(fake, user)
+    assert "You're in" in a.dms(fake, user)[-1], (
+        f"approved, but never told they are in: {a.dms(fake, user)}"
+    )
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -203,7 +205,8 @@ def test_reused_link(name, app, fake, web, row_name):
     again = a.verify_in(context, link, profile, persona)
     assert again.shown == "expired", f"a used link showed {again.shown!r}: {again.text!r}"
     assert not again.sent, "a used link let the page submit again"
-    assert "request to join again" in again.text, again.text
+    said = again.text.lower()
+    assert "already used" in said and "ask to join the chat again" in said, again.text
     assert len(a.dms(fake, user)) == sent, a.dms(fake, user)
     a.assert_outcome(community, user, "ADMIT", "after reusing the link")
     a.observe(row_name, f"an admitted member who reopens the link reads: {again.text!r}")

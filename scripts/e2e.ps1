@@ -4,7 +4,7 @@
 #   -Workers parallel processes (pytest-xdist when installed, else one pytest per shard)
 param(
     [string]$Python = "",
-    [int]$Workers = 4
+    [int]$Workers = [Math]::Max(1, [Math]::Min(8, [int]([Environment]::ProcessorCount / 2)))
 )
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
