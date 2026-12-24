@@ -8,12 +8,16 @@ evader counts before and after (`docs/BALANCE.md`).
 
 | Name | Telegram state | What the admins get | What the user is told |
 |------|----------------|---------------------|-----------------------|
-| ADMIT | member. The bot restricts nobody and lifts no restriction: a mute set by an admin stays | nothing that asks for action | you are in |
-| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | you are in |
+| ADMIT | member. The bot restricts nobody and lifts no restriction: a mute set by an admin stays | nothing that asks for action | they passed and are being let in |
+| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | they passed and are being let in |
 | HOLD | not a member, join request still open | one card with Approve, Deny & Ban and Details | under review |
 | DENY | join request declined, banned from the chat | one record with Details | not admitted, and how to appeal |
 
 "Admitted" in every table means the Telegram state, never only what the page showed.
+The bot messages a person before it approves their join request, because Telegram refuses a message to a requester
+once the request is processed. That message therefore says they passed and are being let in; it never says they are in.
+An admin's install needs one chat: the protected one. An alerts group, a log chat and `/security` are optional, and
+the invite link is handed over as soon as the protected chat is registered.
 The default policy (no `/security` run) behaves as the balanced preset.
 
 ## What each signal is worth
