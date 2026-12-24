@@ -261,16 +261,16 @@ async def test_public_chat_warning(chat, expected) -> None:
 
 
 def test_missing_rights_name_the_switch() -> None:
-    from singulr.bot.install_help import missing_rights
+    from singulr.bot.install_help import INVITE_RIGHT, missing_rights
 
     admin = SimpleNamespace(
         status="administrator", can_invite_users=False, can_restrict_members=False
     )
-    assert missing_rights(admin, "supergroup") == ["Invite Users via Link", "Ban Users"]
+    assert missing_rights(admin, "supergroup") == [INVITE_RIGHT, "Ban Users"]
     assert len(missing_rights(admin, "channel")) == 1
     assert "Invite Users via Link" in missing_rights(admin, "channel")[0]
     plain = SimpleNamespace(status="member")
-    assert missing_rights(plain, "supergroup") == ["Invite Users via Link", "Ban Users"]
+    assert missing_rights(plain, "supergroup") == [INVITE_RIGHT, "Ban Users"]
     full = SimpleNamespace(
         status="administrator", can_invite_users=True, can_restrict_members=True
     )

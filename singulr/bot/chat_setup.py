@@ -17,7 +17,8 @@ from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.install_help import (
-    bot_missing_rights,
+    INVITE_RIGHT,
+    bot_rights,
     missing_rights,
     rights_text,
     send_share_link,
@@ -76,7 +77,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
             "Install me in your chat",
             "",
             f"1. Add {bot_ref} as an administrator of the chat you want to protect. "
-            "Turn on Invite Users via Link (a channel may call it Add Subscribers). "
+            f"Turn on {INVITE_RIGHT}. "
             "In a group also turn on Ban Users.",
             "2. I will message you here. Tap Protect this chat.",
             "3. Share the invite link I give you. Everyone who uses it is checked "
@@ -357,7 +358,8 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     )
     missing = missing_rights(cmu.new_chat_member, chat.type) if offers_protected else []
     if missing:
-        text = f"{text}\n\nIf this is the chat to protect:\n{rights_text(title, missing)}"
+        hint = rights_text(title, missing, cmu.new_chat_member.status)
+        text = f"{text}\n\nIf this is the chat to protect:\n{hint}"
 
     if cmu.from_user:
         try:
@@ -400,7 +402,7 @@ async def _report_rights_change(bot, cmu) -> None:
     try:
         await bot.send_message(
             chat_id=row.assigned_by,
-            text=rights_text(chat.title or str(chat.id), missing),
+            text=rights_text(chat.title or str(chat.id), missing, cmu.new_chat_member.status),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not tell %s about missing rights: %s", row.assigned_by, exc)
@@ -712,11 +714,14 @@ def _level_name(security: ChannelSecuritySettings | None) -> str:
 
 async def _reply_now_protected(
     update: Update, context: ContextTypes.DEFAULT_TYPE, channel: ChatRole
-) -> None:
-    """One message after Protect this chat: the invite link and what is optional."""
+) -> bool:
+    """One message after Protect this chat: the invite link and what is optional.
+
+    Returns True when it already named the rights the bot lacks.
+    """
     query = update.callback_query
     if not query or not query.message:
-        return
+        return False
     title = channel.title or str(channel.chat_id)
     intro = f'✅ "{title}" is now protected.'
     # The link is for the admin, so it is never posted into a group.
@@ -724,7 +729,7 @@ async def _reply_now_protected(
         await query.message.reply_text(
             f"{intro}\n\nOpen a private chat with me, send /setup and tap Get invite link."
         )
-        return
+        return False
     async with SessionLocal() as session:
         level = _level_name(await session.get(ChannelSecuritySettings, channel.chat_id))
     outro = "\n".join(
@@ -737,13 +742,14 @@ async def _reply_now_protected(
             f"• /security changes how careful I am. It is now at {level}.",
         ]
     )
-    await send_share_link(
+    return await send_share_link(
         context.bot,
         query.message.reply_text,
         channel.chat_id,
         title,
         intro=intro,
         outro=outro,
+        chat_type=channel.chat_type,
     )
 
 
@@ -848,10 +854,10 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             await session.commit()
             apply_role_to_settings(ROLE_CHANNEL, chat_id)
             if query.message:
-                await _reply_now_protected(update, context, row)
-                missing = await bot_missing_rights(context.bot, chat_id, row.chat_type)
-                if missing:
-                    await query.message.reply_text(rights_text(title, missing))
+                if not await _reply_now_protected(update, context, row):
+                    missing, status = await bot_rights(context.bot, chat_id, row.chat_type)
+                    if missing:
+                        await query.message.reply_text(rights_text(title, missing, status))
             return
 
         # ops/log chats must attach to one of the clicker's protected channels
@@ -1061,9 +1067,9 @@ async def _with_rights_notes(bot, rows: list[ChatRole], text: str) -> str:
     for row in rows:
         if row.role != ROLE_CHANNEL:
             continue
-        missing = await bot_missing_rights(bot, row.chat_id, row.chat_type)
+        missing, status = await bot_rights(bot, row.chat_id, row.chat_type)
         if missing:
-            text = f"{text}\n\n{rights_text(row.title or str(row.chat_id), missing)}"
+            text = f"{text}\n\n{rights_text(row.title or str(row.chat_id), missing, status)}"
     return text[:4096]
 
 
@@ -1088,7 +1094,11 @@ async def on_setup_link_callback(update: Update, context: ContextTypes.DEFAULT_T
         await query.message.reply_text("Only an administrator of that chat can get its link.")
         return
     await send_share_link(
-        context.bot, query.message.reply_text, channel_id, channel.title or str(channel_id)
+        context.bot,
+        query.message.reply_text,
+        channel_id,
+        channel.title or str(channel_id),
+        chat_type=channel.chat_type,
     )
 
 

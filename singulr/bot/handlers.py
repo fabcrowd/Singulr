@@ -12,6 +12,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.request import HTTPXRequest
 
 from singulr.bot.chat_setup import (
     ROLE_CHANNEL,
@@ -27,6 +28,8 @@ from singulr.bot.chat_setup import (
 )
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.group_gate import build_group_gate
+from singulr.bot.install_help import INVITE_RIGHT
+from singulr.bot.chat_migration import MigrationBot, on_chat_migrate
 from singulr.bot.tenant_reset import help_command, on_reset_callback, reset_command
 from singulr.bot.security_wizard import build_security_wizard_handler, on_setup_policy_callback, security_cancel
 from singulr.bot.ban_flow import (
@@ -1074,7 +1077,7 @@ async def _let_in(
         if query.message:
             await query.message.reply_text(
                 f"Could not admit user {user_id}: {exc}. Check that I am an admin with "
-                "the Invite Users right, then try again."
+                f"{INVITE_RIGHT} turned on, then try again."
             )
         return
     await _approve_held_profiles(channel_id, user_id)
@@ -1095,7 +1098,7 @@ async def _decline(query, app: Application, channel_id: int, user_id: int) -> No
             logger.warning("Could not decline %s in %s: %s", user_id, channel_id, exc)
             answer = (
                 f"Could not decline user {user_id}: {exc}. Check that I am an admin with "
-                "the Invite Users right, then try again."
+                f"{INVITE_RIGHT} turned on, then try again."
             )
     else:
         await _mark_no_longer_waiting(channel_id, user_id)
@@ -1563,12 +1566,19 @@ def build_bot_application() -> Application:
     if not settings.bot_token:
         raise RuntimeError("BOT_TOKEN is required")
 
-    builder = Application.builder().token(settings.bot_token)
-    builder = builder.application_class(_BotApplication)
-    if settings.telegram_api_base_url:
-        builder = builder.base_url(settings.telegram_api_base_url)
-    app = builder.build()
+    base_url = settings.telegram_api_base_url
+    # A call that names a group Telegram has upgraded is repeated with its new id.
+    # The pool sizes are those the builder would have used.
+    bot = MigrationBot(
+        settings.bot_token,
+        request=HTTPXRequest(connection_pool_size=256),
+        get_updates_request=HTTPXRequest(connection_pool_size=1),
+        **({"base_url": base_url} if base_url else {}),
+    )
+    app = Application.builder().bot(bot).application_class(_BotApplication).build()
+    bot.follow_for(app)
     app.add_handler(build_group_gate(), group=-1)
+    app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_chat_migrate))
     app.add_handler(build_security_wizard_handler())
     app.add_handler(CommandHandler("cancel", security_cancel))
     app.add_handler(CommandHandler("help", help_command))
@@ -1718,8 +1728,8 @@ async def apply_verification_decision(
             failure_body = (
                 f"User {telegram_user_id} passed the check, but I could not let them in: "
                 f"{exc}\n"
-                "In the chat's Administrators settings, turn on Invite Users via Link and "
-                "Ban Users for me. Then tap Approve (retry) under the alert. Or approve "
+                f"In the chat's Administrators settings, turn on {INVITE_RIGHT} for me. "
+                "Then tap Approve (retry) under the alert. Or approve "
                 "their join request by hand."
             )
             await _alert_admit_failed(

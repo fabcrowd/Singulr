@@ -18,6 +18,13 @@ logger = logging.getLogger(__name__)
 ADMIN_LIST_CACHE_SECONDS = 60
 # After a list that could not be read, how soon it is asked for again.
 ADMIN_LIST_RETRY_SECONDS = 5
+# Per chat: until when, and who administers it.
+_admin_cache: dict[int, tuple[float, frozenset[int]]] = {}
+
+
+def forget_admins(chat_id: int) -> None:
+    """Drop the cached list of a chat whose id is no longer used."""
+    _admin_cache.pop(chat_id, None)
 
 
 def _is_command(update: Update) -> bool:
@@ -32,7 +39,8 @@ def _is_command(update: Update) -> bool:
 
 def build_group_gate() -> TypeHandler:
     """The handler that runs before all others and stops a stranger's command or button."""
-    cache: dict[int, tuple[float, frozenset[int]]] = {}
+    cache = _admin_cache
+    cache.clear()
 
     async def admins_of(bot, chat_id: int) -> frozenset[int]:
         now = time.monotonic()

@@ -119,7 +119,7 @@ async def test_a_failed_approve_button_names_only_the_right_it_needs(
     await drain_alerts()
 
     [answer] = [c.args[0] for c in update.message.reply_text.await_args_list]
-    assert "the Invite Users right" in answer
+    assert "Invite Users via Link (some apps call it Add Users" in answer
     assert "Restrict" not in answer
 
 

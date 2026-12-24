@@ -1,0 +1,426 @@
+"""A group that Telegram upgrades to a supergroup keeps everything under its new id."""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import func, select
+from telegram import Update
+from telegram.request import HTTPXRequest
+
+from singulr.bot import group_gate, handlers
+from singulr.config import get_settings
+from singulr.db import Base, SessionLocal
+from singulr.models import (
+    AppealRecord,
+    Ban,
+    ChannelSecuritySettings,
+    ChatRole,
+    IPSession,
+    MessageLog,
+    Profile,
+    VerificationToken,
+    WaitingPerson,
+)
+from singulr.services import telegram_actions
+from singulr.services.chat_migration import move_chat
+from tests.verify_helpers import drain_alerts
+
+OLD = -5413716702
+NEW = -1005900901301
+OTHER = -1009999
+ADMIN = 4242
+BOT = 123456
+TITLE = "Singulr live test"
+LINK = "https://t.me/+fresh"
+UPGRADED = f'"{TITLE}" was upgraded by Telegram to a supergroup. It is still protected.'
+IGNORE = "You can ignore my earlier question about this chat."
+
+
+class Telegram:
+    """Answers Bot API calls in-process; names of upgraded chats are refused."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.upgraded: dict[int, int] = {}
+        self.rights = True
+
+    def sent(self, chat_id: int) -> list[str]:
+        return [
+            data["text"]
+            for name, data in self.calls
+            if name == "sendMessage" and data["chat_id"] == chat_id
+        ]
+
+    async def request(self, url, method, request_data=None, **_kwargs):
+        name = url.rsplit("/", 1)[1]
+        data = dict(request_data.parameters) if request_data else {}
+        self.calls.append((name, data))
+        chat = data.get("chat_id")
+        if chat in self.upgraded:
+            return 400, json.dumps(
+                {
+                    "ok": False,
+                    "error_code": 400,
+                    "description": "Bad Request: group chat was upgraded",
+                    "parameters": {"migrate_to_chat_id": self.upgraded[chat]},
+                }
+            ).encode()
+        if name == "getChat":
+            return 400, b'{"ok":false,"error_code":400,"description":"Bad Request: no"}'
+        if name == "createChatInviteLink" and not self.rights:
+            return 400, b'{"ok":false,"error_code":400,"description":"Bad Request: rights"}'
+        result: object = True
+        if name == "getMe":
+            result = {"id": BOT, "is_bot": True, "first_name": "b", "username": "bot"}
+        elif name == "getChatMember":
+            result = self._member(data["user_id"])
+        elif name == "getChatAdministrators":
+            result = [self._member(ADMIN)]
+        elif name == "sendMessage":
+            result = {"message_id": 1, "date": 0, "chat": {"id": chat, "type": "private"}}
+        elif name == "createChatInviteLink":
+            result = {
+                "invite_link": LINK,
+                "creator": _user(BOT, is_bot=True),
+                "creates_join_request": True,
+                "is_primary": False,
+                "is_revoked": False,
+            }
+        return 200, json.dumps({"ok": True, "result": result}).encode()
+
+    def _member(self, user_id: int) -> dict:
+        if user_id == BOT:
+            return (
+                _bot_admin() if self.rights else {"status": "member", "user": _user(BOT, True)}
+            )
+        return {"status": "creator", "user": _user(user_id), "is_anonymous": False}
+
+
+def _user(user_id: int, is_bot: bool = False) -> dict:
+    return {"id": user_id, "is_bot": is_bot, "first_name": "x"}
+
+
+def _bot_admin() -> dict:
+    rights = (
+        "can_be_edited is_anonymous can_manage_chat can_delete_messages can_manage_video_chats "
+        "can_restrict_members can_promote_members can_change_info can_invite_users "
+        "can_post_stories can_edit_stories can_delete_stories"
+    ).split()
+    return {"status": "administrator", "user": _user(BOT, True), **dict.fromkeys(rights, True)}
+
+
+@pytest.fixture
+async def bot_app(app_db, monkeypatch):
+    telegram = Telegram()
+
+    async def fake(_self, url, method, request_data=None, **kwargs):
+        return await telegram.request(url, method, request_data)
+
+    monkeypatch.setattr(HTTPXRequest, "do_request", fake)
+    monkeypatch.setenv("BOT_TOKEN", f"{BOT}:" + "A" * 35)
+    for name in ("CHANNEL_ID", "ADMIN_OPS_CHAT_ID", "LOG_CHANNEL_ID"):
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    app = handlers.build_bot_application()
+    await app.initialize()
+    yield app, telegram
+    await app.shutdown()
+    get_settings.cache_clear()
+
+
+async def _add(*rows) -> None:
+    async with SessionLocal() as session:
+        session.add_all(rows)
+        await session.commit()
+
+
+async def _all(model) -> list:
+    async with SessionLocal() as session:
+        return list((await session.scalars(select(model))).all())
+
+
+async def _rows_naming(chat_id: int) -> list[str]:
+    """Every table.column that still holds this id."""
+    found = []
+    async with SessionLocal() as session:
+        for table in Base.metadata.sorted_tables:
+            for column in table.columns:
+                if not column.name.endswith(("chat_id", "channel_id")):
+                    continue
+                query = select(func.count()).select_from(table).where(column == chat_id)
+                if await session.scalar(query):
+                    found.append(f"{table.name}.{column.name}")
+    return found
+
+
+def _role(chat_id: int, role: str = "channel", **more) -> ChatRole:
+    values = {"title": TITLE, "chat_type": "group", "assigned_by": ADMIN, **more}
+    return ChatRole(chat_id=chat_id, role=role, **values)
+
+
+def _profile(chat_id: int, user_id: int, status: str) -> Profile:
+    return Profile(
+        telegram_user_id=user_id,
+        channel_id=chat_id,
+        device_type="mobile",
+        fingerprint_hash="f",
+        keystroke_profile={},
+        status=status,
+    )
+
+
+def _ban(chat_id: int, reason: str, **more) -> Ban:
+    return Ban(
+        channel_id=chat_id, telegram_user_id=7, fingerprint_hash="f", reason=reason, **more
+    )
+
+
+# --- 1: everything moves ---------------------------------------------------------
+
+
+async def test_every_stored_chat_id_moves_and_the_old_rows_win(app_db) -> None:
+    later = datetime.now(UTC) + timedelta(hours=1)
+    await _add(
+        _role(OLD),
+        _role(NEW, "pending", chat_type="supergroup"),
+        _role(-20, "ops", attached_channel_id=OLD),
+        _role(-21, "log", attached_channel_id=OLD),
+        ChannelSecuritySettings(channel_id=OLD, security_preset="strict"),
+        ChannelSecuritySettings(channel_id=NEW, security_preset="relaxed"),
+        ChannelSecuritySettings(channel_id=OTHER, admin_ops_chat_id=OLD),
+        _profile(OLD, 7, "approved"),
+        _profile(NEW, 7, "held"),
+        _profile(NEW, 8, "held"),
+        WaitingPerson(channel_id=OLD, telegram_user_id=7, kind="appeal", name="old"),
+        WaitingPerson(channel_id=NEW, telegram_user_id=7, kind="late_request", name="new"),
+        _ban(OLD, "old"),
+        _ban(NEW, "new"),
+        VerificationToken(token="t", telegram_user_id=7, channel_id=OLD, expires_at=later),
+        IPSession(ip_hash="i", telegram_user_id=7, channel_id=OLD, action="approve"),
+        MessageLog(telegram_user_id=7, channel_id=OLD, message_features={"private_card": "1"}),
+    )
+    bans = {ban.reason: ban.id for ban in await _all(Ban)}
+    await _add(AppealRecord(telegram_user_id=7, ban_id=bans["new"]))
+
+    moved = await move_chat(OLD, NEW)
+    again = await move_chat(OLD, NEW)
+
+    assert (moved.role, moved.assigned_by, moved.title, moved.asked_again) == (
+        "channel",
+        ADMIN,
+        TITLE,
+        True,
+    )
+    assert again is None
+    assert await _rows_naming(OLD) == []
+    roles = {row.chat_id: row for row in await _all(ChatRole)}
+    assert (roles[NEW].role, roles[NEW].chat_type) == ("channel", "supergroup")
+    assert [roles[-20].attached_channel_id, roles[-21].attached_channel_id] == [NEW, NEW]
+    settings = {row.channel_id: row for row in await _all(ChannelSecuritySettings)}
+    assert settings[NEW].security_preset == "strict"
+    assert settings[OTHER].admin_ops_chat_id == NEW
+    assert sorted((p.telegram_user_id, p.status) for p in await _all(Profile)) == [
+        (7, "approved"),
+        (8, "held"),
+    ]
+    assert [row.name for row in await _all(WaitingPerson)] == ["old"]
+    assert [ban.reason for ban in await _all(Ban)] == ["old"]
+    assert [appeal.ban_id for appeal in await _all(AppealRecord)] == [bans["old"]]
+    for model in (VerificationToken, IPSession, MessageLog):
+        assert [row.channel_id for row in await _all(model)] == [NEW]
+
+
+async def test_an_alerts_group_keeps_its_attachment(app_db) -> None:
+    await _add(
+        _role(OTHER),
+        _role(OLD, "ops", attached_channel_id=OTHER),
+        _role(NEW, "pending"),
+        ChannelSecuritySettings(channel_id=OTHER, admin_ops_chat_id=OLD),
+    )
+
+    await move_chat(OLD, NEW)
+
+    assert await _rows_naming(OLD) == []
+    roles = {row.chat_id: row for row in await _all(ChatRole)}
+    assert (roles[NEW].role, roles[NEW].attached_channel_id) == ("ops", OTHER)
+
+
+async def test_moving_a_chat_the_bot_does_not_know_removes_nothing(app_db) -> None:
+    await _add(_role(NEW), ChannelSecuritySettings(channel_id=NEW))
+
+    assert await move_chat(OLD, NEW) is None
+
+    assert [row.chat_id for row in await _all(ChatRole)] == [NEW]
+    assert len(await _all(ChannelSecuritySettings)) == 1
+
+
+# --- 2 and 3: learning of the move and telling the admin -------------------------
+
+
+def _message(app, chat_id: int, chat_type: str, **fields) -> Update:
+    message = {
+        "message_id": 9,
+        "date": int(time.time()),
+        "chat": {"id": chat_id, "type": chat_type, "title": TITLE},
+        # Not an administrator: the move is learned whoever Telegram names.
+        "from": _user(31337),
+        **fields,
+    }
+    return Update.de_json({"update_id": 30, "message": message}, app.bot)
+
+
+def _service_messages(app) -> list[Update]:
+    return [
+        _message(app, OLD, "group", migrate_to_chat_id=NEW),
+        _message(app, NEW, "supergroup", migrate_from_chat_id=OLD),
+    ]
+
+
+def _added_to_supergroup(app) -> Update:
+    change = {
+        "chat": {"id": NEW, "type": "supergroup", "title": TITLE},
+        "from": _user(ADMIN),
+        "date": int(time.time()),
+        "old_chat_member": {"status": "left", "user": _user(BOT, True)},
+        "new_chat_member": _bot_admin(),
+    }
+    return Update.de_json({"update_id": 31, "my_chat_member": change}, app.bot)
+
+
+def _protect(app) -> Update:
+    query = {
+        "id": "q",
+        "from": _user(ADMIN),
+        "chat_instance": "c",
+        "data": f"chatsetup_channel_{OLD}",
+        "message": {
+            "message_id": 5,
+            "date": int(time.time()),
+            "chat": {"id": ADMIN, "type": "private"},
+        },
+    }
+    return Update.de_json({"update_id": 32, "callback_query": query}, app.bot)
+
+
+@pytest.mark.parametrize("question_first", [True, False])
+async def test_the_live_sequence_ends_with_one_protected_chat(bot_app, question_first) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD, "pending"))
+    telegram.rights = False
+    await app.process_update(_protect(app))
+    telegram.rights = True
+
+    updates = _service_messages(app)
+    if question_first:
+        updates.insert(0, _added_to_supergroup(app))
+    else:
+        updates.append(_added_to_supergroup(app))
+    for update in updates:
+        await app.process_update(update)
+    await drain_alerts()
+
+    [row] = await _all(ChatRole)
+    assert (row.chat_id, row.role, row.chat_type) == (NEW, "channel", "supergroup")
+    [notice] = [text for text in telegram.sent(ADMIN) if "upgraded" in text]
+    assert notice.startswith(UPGRADED)
+    assert LINK in notice
+    assert (IGNORE in notice) is question_first
+    questions = [text for text in telegram.sent(ADMIN) if "What role should" in text]
+    assert len(questions) == (1 if question_first else 0)
+    assert telegram.sent(OLD) == [] and telegram.sent(NEW) == []
+
+
+async def test_the_notice_says_why_there_is_no_link_without_rights(bot_app) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD))
+    telegram.rights = False
+
+    await app.process_update(_service_messages(app)[0])
+    await drain_alerts()
+
+    [notice] = telegram.sent(ADMIN)
+    assert notice.startswith(UPGRADED)
+    assert "I could not make the invite link" in notice
+    assert "tap Add Admin and pick me" in notice
+
+
+@pytest.mark.parametrize(("role", "job"), [("ops", "alerts group"), ("log", "log chat")])
+async def test_an_alerts_or_log_chat_is_told_in_one_sentence(bot_app, role, job) -> None:
+    app, telegram = bot_app
+    await _add(_role(OTHER), _role(OLD, role, attached_channel_id=OTHER))
+
+    for update in _service_messages(app):
+        await app.process_update(update)
+    await drain_alerts()
+
+    assert telegram.sent(ADMIN) == [
+        f'"{TITLE}" was upgraded by Telegram to a supergroup and is still your {job}.'
+    ]
+    assert [name for name, _ in telegram.calls if name == "createChatInviteLink"] == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda bot: bot.create_chat_invite_link(chat_id=OLD),
+        lambda bot: bot.approve_chat_join_request(chat_id=OLD, user_id=7),
+        lambda bot: bot.decline_chat_join_request(chat_id=OLD, user_id=7),
+        lambda bot: bot.ban_chat_member(chat_id=OLD, user_id=7),
+        lambda bot: bot.get_chat_member(chat_id=OLD, user_id=7),
+    ],
+)
+async def test_a_call_naming_the_old_chat_is_retried_with_the_new_one(bot_app, call) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD))
+    telegram.upgraded = {OLD: NEW}
+    telegram.calls.clear()
+
+    await call(app.bot)
+    await drain_alerts()
+
+    first = telegram.calls[0][0]
+    assert [data["chat_id"] for name, data in telegram.calls if name == first][:2] == [OLD, NEW]
+    assert [row.chat_id for row in await _all(ChatRole)] == [NEW]
+    assert len([text for text in telegram.sent(ADMIN) if text.startswith(UPGRADED)]) == 1
+
+
+async def test_the_background_sender_reaches_the_upgraded_alerts_group(bot_app) -> None:
+    app, telegram = bot_app
+    await _add(_role(OTHER), _role(OLD, "ops", attached_channel_id=OTHER))
+    telegram.upgraded = {OLD: NEW}
+
+    delivered = telegram_actions.send_to_chat(app, OLD, "hello")
+    await drain_alerts()
+
+    assert delivered.result() == OLD
+    assert telegram.sent(NEW) == ["hello"]
+    assert await _rows_naming(OLD) == []
+
+
+async def test_nothing_kept_in_memory_keeps_the_old_id(bot_app) -> None:
+    app, _telegram = bot_app
+    await _add(_role(OLD))
+    group_gate._admin_cache[OLD] = (time.monotonic() + 60, frozenset())
+    telegram_actions._private_sent[OLD] = [1.0]
+    telegram_actions._not_shown[OLD] = 2
+    telegram_actions._counted.add((OLD, 7))
+    telegram_actions._held[OLD] = telegram_actions._HeldDigest()
+    app.bot_data["watcher_linked_chats"] = {OLD: 0}
+    app.user_data[ADMIN]["security_wizard_channel_id"] = OLD
+    get_settings().channel_id = OLD
+
+    await app.process_update(_service_messages(app)[0])
+    await drain_alerts()
+
+    assert OLD not in group_gate._admin_cache
+    assert telegram_actions._private_sent[NEW] == [1.0]
+    assert telegram_actions._not_shown == {NEW: 2}
+    assert telegram_actions._counted == {(NEW, 7)}
+    assert list(telegram_actions._held) == [NEW]
+    assert OLD not in app.bot_data["watcher_linked_chats"]
+    assert app.user_data[ADMIN]["security_wizard_channel_id"] == NEW
+    assert get_settings().channel_id == NEW

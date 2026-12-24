@@ -85,6 +85,13 @@ class JoinVelocityTracker:
             burst_started=burst_started,
         )
 
+    def move(self, old_id: int, new_id: int) -> None:
+        """Carry a chat's recent joins over to its new id."""
+        with self._lock:
+            for counts in (self._events, self._announced_at):
+                if old_id in counts:
+                    counts[new_id] = counts.pop(old_id)
+
     def reset(self) -> None:
         """Clear tracked join events (tests only)."""
         with self._lock:
@@ -126,6 +133,12 @@ def join_burst_risk_factor(snapshot: JoinVelocitySnapshot) -> str | None:
     if not snapshot.is_burst:
         return None
     return f"join_burst:{snapshot.join_count}"
+
+
+def move_join_velocity(old_id: int, new_id: int) -> None:
+    """Carry a chat's recent joins over to its new id."""
+    if _tracker is not None:
+        _tracker.move(old_id, new_id)
 
 
 def reset_join_velocity_tracker() -> None:

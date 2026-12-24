@@ -210,13 +210,13 @@ async def test_protect_tap_without_invite_right_names_the_switch(session_factory
 
     await on_chat_setup_callback(update, context)
 
-    first, rights = _replies(update)
+    [first] = _replies(update)
     assert '"Harbor" is now protected.' in first
     assert "I could not make the invite link" in first
     assert "Invite Users via Link" in first
     assert "Share this link" not in first
     assert "Anything that needs your decision comes to you here." in first
-    assert "I am missing: Invite Users via Link" in rights
+    assert first.count("I am missing: Invite Users via Link") == 1
 
 
 @pytest.mark.asyncio
