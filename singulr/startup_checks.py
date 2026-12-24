@@ -34,6 +34,12 @@ def _links_open(url: str) -> bool:
     return not (address.is_loopback or address.is_unspecified)
 
 
+def is_placeholder_admin_key(value: str) -> bool:
+    """True for a well-known placeholder, which protects nothing."""
+    key = value.strip().lower()
+    return key in PLACEHOLDER_ADMIN_KEYS or (key.startswith("<") and key.endswith(">"))
+
+
 def config_problems(settings: Settings) -> list[str]:
     """One plain line per problem, naming the variable and what to do."""
     problems: list[str] = []
@@ -43,9 +49,9 @@ def config_problems(settings: Settings) -> list[str]:
             "links will not open until it is."
         )
     key = str(settings.admin_api_key).strip().lower()
-    if key in PLACEHOLDER_ADMIN_KEYS or (key.startswith("<") and key.endswith(">")):
+    if is_placeholder_admin_key(key):
         problems.append(
-            "ADMIN_API_KEY is a well-known placeholder, so anyone can use the operator API. "
+            "ADMIN_API_KEY is a well-known placeholder, so the operator API is off. "
             "Set a long random value and restart."
         )
     elif not key and settings.bot_configured:

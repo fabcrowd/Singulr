@@ -5,18 +5,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 from html import escape
 
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
 from telegram.ext import Application
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
+from singulr.services.outbound import Destination, sender
 from singulr.services.identity import (
     accounts_known_in_chat,
     find_linked_members,
@@ -576,6 +578,10 @@ _NEEDS_A_PERSON = frozenset(
 )
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
 _INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"})
+# A person is waiting to get in: a full queue never drops these.
+_PERSON_WAITING = frozenset(
+    {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS"}
+)
 PRIVATE_ALERTS_PER_HOUR = 3
 _ALERT_WINDOW_SECONDS = 3600
 MAX_ADMINS_TRIED = 5
@@ -602,7 +608,9 @@ class _HeldDigest:
     shown: int = 0
     # Chat, message and the private note in front of the text.
     message: tuple[int, int, str] | None = None
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # True while one send or edit is queued or in flight; later joiners share the next one.
+    busy: bool = False
+    result: asyncio.Future | None = None
 
 
 _held: dict[int, _HeldDigest] = {}
@@ -614,6 +622,7 @@ def reset_private_alert_limits() -> None:
     _not_shown.clear()
     _counted.clear()
     _held.clear()
+    sender.reset()
 
 
 def forget_held_digest(channel_id: int) -> None:
@@ -727,56 +736,58 @@ async def send_to_admins(
     dm_installer: bool = True,
     informational: bool = False,
     count_once: tuple | None = None,
-) -> int | None:
-    """Send to the alerts chat, else an admin in private, else the log chat.
+    droppable: bool = True,
+    on_done: Callable[[int | None], Awaitable[None]] | None = None,
+) -> asyncio.Future:
+    """Queue for the alerts chat, else an admin in private, else the log chat.
 
     An informational alert over the private limit goes to the log chat, and is only
-    counted when there is none. Returns the chat that received it, or None.
+    counted when there is none. Returns at once; the future gets the chat that
+    received it, or None.
     """
-    delivered = await _deliver_to_admins(
+
+    async def _send(chat_id: int, note: str) -> None:
+        await app.bot.send_message(
+            chat_id=chat_id,
+            text=(note + text)[:MAX_MESSAGE_LENGTH],
+            reply_markup=reply_markup,
+        )
+
+    home, route = await _admin_route(
         app,
         channel_id,
-        text,
+        _send,
         admin_ops_chat_id=admin_ops_chat_id,
-        reply_markup=reply_markup,
         dm_installer=dm_installer,
         informational=informational,
         count_once=count_once,
     )
-    return delivered[0] if delivered else None
+    return sender.submit(home, route, droppable=droppable, on_done=on_done)
 
 
-async def _deliver_to_admins(
+async def _admin_route(
     app: Application,
     channel_id: int,
-    text: str,
+    send: Callable[[int, str], Awaitable[None]],
     *,
-    admin_ops_chat_id: int | None = None,
-    reply_markup: InlineKeyboardMarkup | None = None,
+    admin_ops_chat_id: int | None,
     dm_installer: bool = True,
     informational: bool = False,
     count_once: tuple | None = None,
-) -> tuple[int, int | None, str] | None:
-    """send_to_admins, returning the chat, the message id and the private note sent."""
+) -> tuple[int, AsyncIterator[Destination]]:
+    """The chat an alert queues for first, and its fallback chain.
 
-    async def _send(chat_id: int, note: str) -> tuple[int, int | None, str] | None:
-        try:
-            message = await app.bot.send_message(
-                chat_id=chat_id,
-                text=(note + text)[:MAX_MESSAGE_LENGTH],
-                reply_markup=reply_markup,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to send an alert to %s: %s", chat_id, exc)
-            return None
-        return chat_id, getattr(message, "message_id", None), note
-
+    Only the database is read here. Anything that asks Telegram happens inside the chain,
+    which the sender walks in the background.
+    """
     ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
-    if ops_chat and (sent := await _send(ops_chat, "")):
-        return sent
-    limited = False
-    if dm_installer:
-        installer, title = await _installer_of(channel_id)
+    installer, title = await _installer_of(channel_id) if dm_installer else (None, "")
+    log_chat = await resolve_log_chat_id(channel_id)
+
+    async def route() -> AsyncIterator[Destination]:
+        if ops_chat:
+            yield Destination(ops_chat, partial(send, ops_chat, ""))
+        limited = False
         if installer:
             limited = informational and not await _private_alert_allowed(app, channel_id)
             if not limited:
@@ -786,52 +797,92 @@ async def _deliver_to_admins(
                     else "there is no alerts chat"
                 )
                 note = f'For "{title}". You get this here because {why}.\n\n'
+                # The place in the hour's limit is taken now, so that alerts queued for
+                # other chats cannot all take the last one; given back if nobody gets it.
+                slot = time.monotonic()
+                if informational:
+                    _private_sent.setdefault(channel_id, []).append(slot)
                 async for admin in _private_recipients(app, channel_id, installer):
-                    if sent := await _send(admin, note):
-                        if informational:
-                            _private_sent.setdefault(channel_id, []).append(time.monotonic())
-                        return sent
-    log_chat = await resolve_log_chat_id(channel_id)
-    if log_chat and log_chat != ops_chat and (sent := await _send(log_chat, "")):
-        return sent
-    if limited:
-        _count_not_shown(app, channel_id, count_once)
-        return None
-    logger.error("Nobody could be told about an alert for chat %s", channel_id)
-    return None
+                    yield Destination(admin, partial(send, admin, note))
+                if informational and slot in _private_sent.get(channel_id, []):
+                    _private_sent[channel_id].remove(slot)
+        if log_chat and log_chat != ops_chat:
+            yield Destination(log_chat, partial(send, log_chat, ""))
+        if limited:
+            _count_not_shown(app, channel_id, count_once)
+            return
+        logger.error("Nobody could be told about an alert for chat %s", channel_id)
+
+    return ops_chat or installer or log_chat or channel_id, route()
 
 
-async def _update_held_digest(
+async def _queue_held_digest(
     app: Application, channel_id: int, digest: _HeldDigest, admin_ops_chat_id: int | None
 ) -> None:
-    """Send or edit the one digest. Joiners counted while it waits share the next edit."""
-    async with digest.lock:
-        if digest.shown == digest.count:
-            return
+    """Queue the one send or edit. Joiners counted while it waits share the next one."""
+    digest.busy = True
+    attempted = digest.count
+    previous = digest.message
+
+    async def _edit(chat_id: int, message_id: int, note: str) -> None:
+        nonlocal attempted
         count = digest.count
-        text = _held_digest_text(count)
-        if digest.message:
-            chat_id, message_id, note = digest.message
-            try:
-                await app.bot.edit_message_text(
-                    chat_id=chat_id, message_id=message_id, text=note + text
-                )
-            except TelegramError as exc:
-                logger.warning("Could not edit the held digest in %s: %s", chat_id, exc)
-                digest.message = None
-        if not digest.message:
-            sent = await _deliver_to_admins(
-                app, channel_id, text, admin_ops_chat_id=admin_ops_chat_id
+        if count in (0, digest.shown):
+            return
+        attempted = count
+        try:
+            await app.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count)
             )
-            if sent and sent[1] is not None:
-                digest.message = (sent[0], sent[1], sent[2])
+        except RetryAfter:
+            raise
+        except TelegramError:
+            digest.message = None
+            raise
         digest.shown = count
+
+    async def _send(chat_id: int, note: str) -> None:
+        nonlocal attempted
+        count = digest.count
+        if not count:
+            return
+        attempted = count
+        message = await app.bot.send_message(
+            chat_id=chat_id, text=note + _held_digest_text(count)
+        )
+        message_id = getattr(message, "message_id", None)
+        if message_id is not None:
+            digest.message = (chat_id, message_id, note)
+        digest.shown = count
+
+    try:
+        home, fresh = await _admin_route(
+            app, channel_id, _send, admin_ops_chat_id=admin_ops_chat_id
+        )
+    except BaseException:
+        digest.busy = False
+        raise
+
+    async def route() -> AsyncIterator[Destination]:
+        if previous:
+            yield Destination(previous[0], partial(_edit, *previous))
+        async for destination in fresh:
+            yield destination
+
+    async def _next(_sent_to: int | None) -> None:
+        digest.busy = False
+        if digest.count > attempted:
+            await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
+
+    digest.result = sender.submit(
+        previous[0] if previous else home, route(), droppable=False, on_done=_next
+    )
 
 
 async def _digest_instead_of_card(
     app: Application, channel_id: int, admin_ops_chat_id: int | None
-) -> tuple[bool, int | None]:
-    """Whether this held joiner is only counted, and if so where the count was shown."""
+) -> tuple[bool, asyncio.Future | None]:
+    """Whether this held joiner is only counted, and if so the send that shows the count."""
     now = time.monotonic()
     digest = _held.setdefault(channel_id, _HeldDigest())
     if now - digest.last_held >= _HELD_WINDOW_SECONDS:
@@ -843,8 +894,9 @@ async def _digest_instead_of_card(
         digest.cards.append(now)
         return False, None
     digest.count += 1
-    await _update_held_digest(app, channel_id, digest, admin_ops_chat_id)
-    return True, digest.message[0] if digest.message else None
+    if not digest.busy:
+        await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
+    return True, digest.result
 
 
 async def log_to_ops_channel(
@@ -864,15 +916,16 @@ async def log_to_ops_channel(
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
     count_once: tuple | None = None,
-) -> int | None:
-    """Post a structured alert with optional Permit/Deny actions to the admins.
+    on_done: Callable[[int | None], Awaitable[None]] | None = None,
+) -> asyncio.Future:
+    """Queue a structured alert with optional Permit/Deny actions for the admins.
 
-    Returns the chat that received it.
+    Returns at once; the future gets the chat that received it, or None.
     """
     if event_type == "PENDING_REVIEW":
-        only_counted, chat = await _digest_instead_of_card(app, channel_id, admin_ops_chat_id)
+        only_counted, shown = await _digest_instead_of_card(app, channel_id, admin_ops_chat_id)
         if only_counted:
-            return chat
+            return shown
     message, keyboard = build_alert_card(
         event_type,
         channel_id=channel_id,
@@ -896,6 +949,8 @@ async def log_to_ops_channel(
         dm_installer=event_type in _NEEDS_A_PERSON,
         informational=event_type in _INFORMATIONAL,
         count_once=count_once,
+        droppable=event_type not in _PERSON_WAITING,
+        on_done=on_done,
     )
 
 
@@ -999,14 +1054,16 @@ async def log_to_channel(
     fingerprint_hash: str | None = None,
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
-) -> bool:
-    """Post structured alert to the tenant's log channel, else the global one.
+) -> asyncio.Future:
+    """Queue a structured alert for the tenant's log channel, else the global one.
 
-    Returns True when the message was delivered.
+    Returns at once; the future gets the log chat once it has the message, else None.
     """
     log_chat = await resolve_log_chat_id(channel_id)
     if not log_chat:
-        return False
+        nowhere = asyncio.get_running_loop().create_future()
+        nowhere.set_result(None)
+        return nowhere
     prefix = {
         "ELEVATED_RISK": "⚠️ ELEVATED RISK",
         "BAN_EVASION": "🚫 BAN EVASION",
@@ -1041,16 +1098,18 @@ async def log_to_channel(
                 ]
             ]
         )
-    try:
+    async def _send() -> None:
         await app.bot.send_message(
             chat_id=log_chat,
             text=message,
             reply_markup=keyboard,
         )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to log to channel: %s", exc)
-        return False
-    return True
+
+    async def route() -> AsyncIterator[Destination]:
+        yield Destination(log_chat, _send)
+        logger.error("Could not log an event for chat %s", channel_id)
+
+    return sender.submit(log_chat, route(), droppable=event_type not in _PERSON_WAITING)
 
 
 async def format_admin_profile_details(

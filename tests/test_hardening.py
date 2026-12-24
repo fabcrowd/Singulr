@@ -13,6 +13,7 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import Ban, Profile
 from singulr.services.tokens import claim_verification_token, create_token, validate_token
+from tests.verify_helpers import drain_alerts
 
 
 def _admin_query(data: str, *, clicker_id: int = 5) -> MagicMock:
@@ -178,6 +179,7 @@ async def test_log_channel_buttons_encode_tenant_channel(
             app, "ELEVATED_RISK", channel_id=-1005, user_id=701, reason="hold"
         )
 
+    await drain_alerts()
     markup = app.bot.send_message.await_args.kwargs["reply_markup"]
     callbacks = {btn.callback_data for row in markup.inline_keyboard for btn in row}
     assert callbacks == {"approve_-1005_701", "ban_-1005_701"}

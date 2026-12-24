@@ -14,7 +14,7 @@ class Base(DeclarativeBase):
 
 
 settings = get_settings()
-engine = create_async_engine(settings.database_url, echo=False)
+engine = create_async_engine(settings.database_url, echo=False, hide_parameters=True)
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
@@ -144,6 +144,7 @@ async def _apply_schema_patches(conn) -> None:
         ]
         for statement in statements:
             await conn.execute(text(statement))
+        await _create_cleanup_indexes(conn)
         return
 
     if dialect != "sqlite":
@@ -295,3 +296,20 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN verify_challenge_secret VARCHAR(128)"))
     if token_cols and "bound_visitor_id" not in token_cols:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN bound_visitor_id VARCHAR(128)"))
+
+    # --- Indexes for the daily clean-up (services/retention.py) ------------------
+    await _create_cleanup_indexes(conn)
+
+
+_CLEANUP_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_tokens_expires_at ON tokens(expires_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ip_sessions_timestamp ON ip_sessions(timestamp)",
+    "CREATE INDEX IF NOT EXISTS ix_messages_timestamp ON messages(timestamp)",
+)
+
+
+async def _create_cleanup_indexes(conn) -> None:
+    from sqlalchemy import text
+
+    for statement in _CLEANUP_INDEXES:
+        await conn.execute(text(statement))

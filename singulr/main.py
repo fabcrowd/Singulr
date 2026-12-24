@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from telegram import Update
-from telegram.error import InvalidToken
+from telegram.error import InvalidToken, TelegramError
 
 from singulr.api.admin import router as admin_router
 from singulr.api.verify import router as verify_router
@@ -24,7 +24,7 @@ from singulr.bot.runtime import set_application
 from singulr.bot.status import bot_running, on_polling_error, reset_polling_status
 from singulr.config import get_settings
 from singulr.db import init_db, engine
-from singulr.logging_setup import configure_logging
+from singulr.logging_setup import configure_logging, redact_all_handlers
 from singulr.middleware.logging import RequestLoggingMiddleware, configure_access_logging
 from singulr.services.blockchain import ChainClient
 from singulr.services.retention import run_retention_loop
@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 # How long after start-up a configured bot may still be coming up before /health fails.
 BOT_STARTUP_GRACE_SECONDS = 60
+# Between tries to reach Telegram at start-up: doubled each time, up to the cap.
+BOT_RETRY_FIRST_SECONDS = 5
+BOT_RETRY_MAX_SECONDS = 300
+_retry_sleep = asyncio.sleep
 _bot_app = None
 _bot_start_failed = False
 _bot_task: asyncio.Task | None = None
@@ -54,11 +58,23 @@ ALLOWED_UPDATES = [
 
 
 async def _start_bot() -> None:
-    """Start polling. A rejected token leaves the web side up and the bot reported down."""
+    """Start polling. A rejected token leaves the web side up and the bot reported down.
+
+    Raises TelegramError when Telegram cannot be reached, with nothing left running.
+    """
     global _bot_app, _bot_start_failed
+    bot_app = None
     try:
         bot_app = build_bot_application()
         await bot_app.initialize()
+        await bot_app.start()
+        if bot_app.updater:
+            # Updates queued while the app was down are handled, not dropped.
+            await bot_app.updater.start_polling(
+                drop_pending_updates=False,
+                allowed_updates=ALLOWED_UPDATES,
+                error_callback=on_polling_error,
+            )
     except InvalidToken:
         # The library's message quotes the token, so it is not logged.
         _bot_start_failed = True
@@ -66,18 +82,54 @@ async def _start_bot() -> None:
             "BOT_TOKEN is malformed or was rejected by Telegram. Copy the token from "
             "@BotFather into BOT_TOKEN and restart."
         )
+        if bot_app is not None:
+            await _discard(bot_app)
         return
+    except TelegramError:
+        if bot_app is not None:
+            await _discard(bot_app)
+        raise
     _bot_app = bot_app
     set_application(_bot_app)
-    await _bot_app.start()
-    if _bot_app.updater:
-        # Updates queued while the app was down are handled, not dropped.
-        await _bot_app.updater.start_polling(
-            drop_pending_updates=False,
-            allowed_updates=ALLOWED_UPDATES,
-            error_callback=on_polling_error,
-        )
     logger.info("Telegram bot started")
+
+
+async def _discard(bot_app) -> None:
+    """Stop whatever part of a failed start did come up."""
+    steps = [bot_app.updater.stop] if bot_app.updater else []
+    for step in (*steps, bot_app.stop, bot_app.shutdown, bot_app.bot.shutdown):
+        with contextlib.suppress(Exception):
+            await step()
+
+
+def _next_delay(delay: float) -> float:
+    return min(delay * 2, BOT_RETRY_MAX_SECONDS)
+
+
+async def _try_start_bot(attempt: int, delay: float) -> bool:
+    """One attempt; False, with one log line, when Telegram could not be reached."""
+    try:
+        await _start_bot()
+    except TelegramError as exc:
+        # The message of a network error can quote the request URL, so only its kind is said.
+        logger.warning(
+            "Could not reach Telegram (attempt %d, %s); trying again in %g seconds",
+            attempt,
+            type(exc).__name__,
+            delay,
+        )
+        return False
+    return True
+
+
+async def _keep_starting_bot() -> None:
+    """Try again, further apart each time, until the bot starts."""
+    attempt, delay = 1, BOT_RETRY_FIRST_SECONDS
+    while True:
+        await _retry_sleep(delay)
+        attempt, delay = attempt + 1, _next_delay(delay)
+        if await _try_start_bot(attempt, delay):
+            return
 
 
 @asynccontextmanager
@@ -87,6 +139,8 @@ async def lifespan(app: FastAPI):
     _app_started_at = time.monotonic()
     _bot_app, _bot_start_failed = None, False
     reset_polling_status()
+    # uvicorn may have set up its handlers after this module was imported.
+    redact_all_handlers()
     await init_db()
     await load_chat_roles_into_settings()
     settings = get_settings()
@@ -101,24 +155,26 @@ async def lifespan(app: FastAPI):
             missing,
         )
     retention = asyncio.create_task(run_retention_loop())
-    if settings.bot_configured:
-        await _start_bot()
+    _bot_task = None
+    if settings.bot_configured and not await _try_start_bot(1, BOT_RETRY_FIRST_SECONDS):
+        _bot_task = asyncio.create_task(_keep_starting_bot())
     yield
-    retention.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await retention
+    for task in (retention, _bot_task):
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
     if _bot_app:
         if _bot_app.updater:
             await _bot_app.updater.stop()
         await _bot_app.stop()
         await _bot_app.shutdown()
-    if _bot_task and not _bot_task.done():
-        _bot_task.cancel()
 
 
 _settings = get_settings()
 configure_logging(_settings.log_level, secrets=(_settings.bot_token,))
 configure_access_logging(log_json=_settings.log_json)
+redact_all_handlers()
 
 app = FastAPI(title="Singulr", version="0.1.0", lifespan=lifespan)
 app.add_middleware(RequestLoggingMiddleware, log_json=_settings.log_json)

@@ -31,6 +31,7 @@ from singulr.services.stylometry import (
     stylometry_similarity,
 )
 from singulr.services.watcher import find_watcher_matches
+from tests.verify_helpers import drain_alerts
 
 CHANNEL = -1001111
 OPS = -1002222
@@ -340,6 +341,7 @@ async def test_attached_alerts_chat_used_without_the_wizard(factory, monkeypatch
     await _add(factory, _role(CHANNEL, "channel"), _role(OPS, "ops", attached=CHANNEL))
     async with factory() as session:
         policy = await get_effective_channel_policy(session, CHANNEL)
+    await drain_alerts()
     app = _app()
 
     await telegram_actions.log_to_ops_channel(
@@ -351,6 +353,7 @@ async def test_attached_alerts_chat_used_without_the_wizard(factory, monkeypatch
         reason="x",
     )
 
+    await drain_alerts()
     assert [chat for chat, _ in _sent(app)] == [OPS]
 
 
@@ -370,6 +373,7 @@ async def test_no_alerts_chat_dms_the_installer(factory, event) -> None:
         app, event, channel_id=CHANNEL, user_id=JOINER, reason="x", body="b"
     )
 
+    await drain_alerts()
     assert [chat for chat, _ in _sent(app)] == [INSTALLER]
     assert "Harbor" in _sent(app)[0][1] and "no alerts chat" in _sent(app)[0][1]
     assert app.bot.send_message.await_args.kwargs["reply_markup"] is not None or event == "none"
@@ -384,6 +388,7 @@ async def test_installer_unreachable_falls_back_to_log_chat(factory) -> None:
         app, "PENDING_REVIEW", channel_id=CHANNEL, user_id=JOINER, reason="x"
     )
 
+    await drain_alerts()
     assert [chat for chat, _ in _sent(app)] == [INSTALLER, LOG]
 
 
@@ -396,6 +401,7 @@ async def test_broken_alerts_chat_falls_back_to_installer(factory) -> None:
         app, "PENDING_REVIEW", channel_id=CHANNEL, user_id=JOINER, reason="x"
     )
 
+    await drain_alerts()
     assert [chat for chat, _ in _sent(app)] == [OPS, INSTALLER]
 
 
@@ -579,6 +585,7 @@ async def test_refused_dm_alert_says_to_ask_again(factory) -> None:
 
     await handlers.on_join_request(update, context)
 
+    await drain_alerts()
     assert "ask to join again" in _sent(app)[-1][1]
 
 
@@ -671,14 +678,19 @@ async def test_style_alert_needs_the_nearest_of_twenty(factory, others, expected
 @pytest.mark.asyncio
 async def test_watcher_alerts_once_per_member_and_ban(factory, monkeypatch) -> None:
     await _watcher_world(factory, 25)
-    alert = AsyncMock(return_value=-100)
+    async def delivered(*_args, on_done, **_kwargs):
+        await on_done(-100)
+
+    alert = AsyncMock(side_effect=delivered)
     monkeypatch.setattr(handlers, "log_to_ops_channel", alert)
     context = MagicMock()
 
     await handlers.run_watcher_job(context)
+    await drain_alerts()
     first = alert.await_count
     await handlers.run_watcher_job(context)
 
+    await drain_alerts()
     assert first >= 1 and alert.await_count == first
 
 

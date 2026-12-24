@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +12,14 @@ from singulr.services.verify_session import (
     compute_challenge_proof,
     issue_challenge_secret,
 )
+
+
+async def drain_alerts() -> None:
+    """Wait until the outbound sender has no admin alert left to send."""
+    from singulr.services.outbound import sender
+
+    async with asyncio.timeout(5):
+        await sender.drain()
 
 
 async def challenge_proof_for(

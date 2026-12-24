@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import ChatMemberBanned, ChatMemberLeft, ChatMemberMember
-from telegram.error import Forbidden, RetryAfter
-from telegram.ext import AIORateLimiter, Application
+from telegram.error import Forbidden
+from telegram.ext import Application
 
 from singulr.bot import handlers
 from singulr.config import VERIFICATION_SENTENCE, get_settings
@@ -61,7 +61,7 @@ from tests.test_review_findings import (
     _replies,
     _sent,
 )
-from tests.verify_helpers import challenge_proof_for
+from tests.verify_helpers import drain_alerts, challenge_proof_for
 
 LOG_B = -100901
 OPS_B = -100902
@@ -100,6 +100,7 @@ async def test_every_waiting_joiner_reaches_an_admin(db: AsyncSession, log_chat:
         await telegram_actions.log_to_ops_channel(
             app, "VERIFY_DM_FAILED", channel_id=CHANNEL_B, body=f"joiner{number}"
         )
+    await drain_alerts()
     sent = _sent(app)
     assert [chat for chat, _ in sent] == [ADMIN_B] * 10
     assert all(f"joiner{number}" in sent[number][1] for number in range(10))
@@ -114,7 +115,8 @@ async def test_informational_alert_over_the_limit_goes_to_the_log_chat(db: Async
         )
         for number in range(5)
     ]
-    assert got == [ADMIN_B] * 3 + [LOG_B] * 2
+    await drain_alerts()
+    assert [sent.result() for sent in got] == [ADMIN_B] * 3 + [LOG_B] * 2
     assert telegram_actions._not_shown == {}
     app.job_queue.run_once.assert_not_called()
 
@@ -144,7 +146,8 @@ async def test_blocked_installer_is_followed_by_the_other_admins(db: AsyncSessio
     got = await telegram_actions.log_to_ops_channel(
         app, "PENDING_REVIEW", channel_id=CHANNEL_B, user_id=7
     )
-    assert got == 301
+    await drain_alerts()
+    assert got.result() == 301
     assert [chat for chat, _ in _sent(app)] == [ADMIN_B, 301]
 
 
@@ -156,7 +159,8 @@ async def test_five_tries_in_all_with_the_installer_then_the_log_chat(db: AsyncS
     got = await telegram_actions.log_to_ops_channel(
         app, "PENDING_REVIEW", channel_id=CHANNEL_B, user_id=7
     )
-    assert got == LOG_B
+    await drain_alerts()
+    assert got.result() == LOG_B
     assert [chat for chat, _ in _sent(app)] == [ADMIN_B, 400, 401, 402, 403, LOG_B]
 
 
@@ -369,9 +373,11 @@ async def test_held_back_watcher_match_is_counted_once(
     for _ in range(12):
         await handlers.run_watcher_job(_context(app))
     await app.job_queue.run_once.call_args.args[0](MagicMock())
+    await drain_alerts()
     assert "1 more alerts" in _sent(app)[-1][1]
     for _ in range(3):
         await handlers.run_watcher_job(_context(app))
+    await drain_alerts()
     assert telegram_actions._not_shown == {}
 
 
@@ -382,31 +388,6 @@ def _built_app(monkeypatch: pytest.MonkeyPatch) -> Application:
     monkeypatch.setenv("BOT_TOKEN", "123456:TEST-token")
     get_settings.cache_clear()
     return handlers.build_bot_application()
-
-
-async def _limited(limiter, endpoint: str, callback) -> None:
-    await limiter.process_request(callback, (), {}, endpoint, {"chat_id": CHANNEL_A}, None)
-
-
-async def test_the_bot_retries_a_flood_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    limiter = _built_app(monkeypatch).bot.rate_limiter
-    assert isinstance(limiter, AIORateLimiter)
-    callback = AsyncMock(side_effect=[RetryAfter(0), True])
-    await asyncio.wait_for(_limited(limiter, "sendMessage", callback), 2)
-    assert callback.await_count == 2
-
-
-async def test_only_messages_wait_for_the_group_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    limiter = _built_app(monkeypatch).bot.rate_limiter
-    callback = AsyncMock(return_value=True)
-
-    async def many(endpoint: str) -> None:
-        for _ in range(30):
-            await _limited(limiter, endpoint, callback)
-
-    await asyncio.wait_for(many("getChatMember"), 1)
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(many("sendMessage"), 0.3)
 
 
 def _numbered_messages(app: MagicMock) -> None:
@@ -431,6 +412,8 @@ async def test_many_held_joiners_make_ten_cards_and_one_digest(db: AsyncSession)
     _numbered_messages(app)
     for user_id in range(1, 201):
         await _hold(app, user_id)
+        await drain_alerts()
+    await drain_alerts()
     sent = _sent(app)
     assert len(sent) == 11
     assert sent[-1] == (
@@ -451,6 +434,7 @@ async def test_digest_edits_are_folded_while_one_is_waiting(db: AsyncSession) ->
     _numbered_messages(app)
     for user_id in range(1, 12):
         await _hold(app, user_id)
+    await drain_alerts()
     release = asyncio.Event()
 
     async def edit(**kwargs):
@@ -461,6 +445,7 @@ async def test_digest_edits_are_folded_while_one_is_waiting(db: AsyncSession) ->
     await asyncio.sleep(0.2)
     release.set()
     await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    await drain_alerts()
     assert app.bot.edit_message_text.await_count <= 2
     text = app.bot.edit_message_text.await_args.kwargs["text"]
     # The private note stays on the edited message.
@@ -555,7 +540,6 @@ def test_held_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_joiner_does_not_wait_for_a_queued_alert(
     db: AsyncSession, monkeypatch: pytest.MonkeyPatch, decision: str
 ) -> None:
-    monkeypatch.setattr(handlers, "ADMIN_ALERT_WAIT_SECONDS", 0.05)
     await _add(db, _channel(CHANNEL_B, ADMIN_B), _ops_chat(), _log_chat())
     app = _admin_of_b()
     release = asyncio.Event()
@@ -581,7 +565,7 @@ async def test_joiner_does_not_wait_for_a_queued_alert(
     assert result == ("pending" if decision == "failed" else decision)
     assert delivered == []
     release.set()
-    await asyncio.sleep(0.2)
+    await drain_alerts()
     assert delivered
 
 
@@ -650,6 +634,7 @@ async def test_a_long_late_request_list_fits_one_message(db: AsyncSession) -> No
             "\U0001F600" * 60
         )
     await handlers._alert_stale_requests(app, CHANNEL_B)
+    await drain_alerts()
     [(_, text)] = _sent(app)
     listed = text.count("user ID ")
     assert len(text.encode("utf-16-le")) // 2 <= 4096

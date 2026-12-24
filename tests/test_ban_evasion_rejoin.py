@@ -17,6 +17,7 @@ from singulr.services.telegram_actions import (
     _humanize_risk_factor,
     format_ban_evasion_body,
 )
+from tests.verify_helpers import drain_alerts
 
 
 def _mock_app() -> MagicMock:
@@ -182,6 +183,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
     )
     await db_session.commit()
 
+    await drain_alerts()
     ban_member = AsyncMock()
     notify_denied = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.ban_member", ban_member)
@@ -198,6 +200,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         await on_callback(update, context)
 
     ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 8810))
+    await drain_alerts()
     assert ban is not None
     assert ban.fingerprint_hash == fp
 
@@ -212,6 +215,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         ip_hash=None,
         channel_id=42,
     )
+    await drain_alerts()
     assert result.decision == Decision.PENDING
     assert "exact_fingerprint_match" in result.risk_factors
 
@@ -234,6 +238,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         fingerprint_hash=None,
     )
 
+    await drain_alerts()
     app.bot.send_message.assert_awaited()
     text = app.bot.send_message.await_args.kwargs["text"]
     assert "Signals:" in text

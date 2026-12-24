@@ -26,6 +26,7 @@ from singulr.services.bans import record_ban
 from singulr.services.channel_policy import EffectivePolicy
 from singulr.services.matching import Decision, check_known_bad
 from singulr.services.reinstatement import local_unban
+from tests.verify_helpers import drain_alerts
 
 CHANNEL_A = -100111
 CHANNEL_B = -100222
@@ -353,6 +354,7 @@ async def test_linked_account_is_listed_with_a_ban_button(
 
     await _engine_deny(app)
 
+    await drain_alerts()
     [message] = _linked_messages(app)
     assert str(OTHER) in message.kwargs["text"]
     assert _buttons(message) == [f"ban_{CHANNEL_A}_{OTHER}"]
@@ -380,6 +382,7 @@ async def test_no_message_without_linked_accounts(
 
     await _engine_deny(app)
 
+    await drain_alerts()
     assert _linked_messages(app) == []
 
 
@@ -390,6 +393,7 @@ async def test_linked_list_is_capped_at_ten(use_db: AsyncSession) -> None:
 
     await _engine_deny(app)
 
+    await drain_alerts()
     [message] = _linked_messages(app)
     assert len(_buttons(message)) == 10
     assert "and 3 more" in message.kwargs["text"]
@@ -406,6 +410,7 @@ async def test_admin_bans_list_linked_accounts(use_db: AsyncSession, data: str) 
 
     await on_callback(update, context)
 
+    await drain_alerts()
     assert len(_linked_messages(context.application)) == 1
 
 
@@ -446,6 +451,7 @@ async def test_telegram_ban_is_recorded_with_stored_evidence(use_db: AsyncSessio
     await on_chat_member(_member_update(ChatMemberMember, ChatMemberBanned), context)
 
     [ban] = await _bans(use_db)
+    await drain_alerts()
     assert (ban.telegram_user_id, ban.channel_id, ban.category) == (BANNED, CHANNEL_A, "other")
     assert (ban.fingerprint_hash, ban.device_token_hash, ban.ip_hash) == (FP, TOKEN, IP)
     assert "Telegram" in ban.reason
