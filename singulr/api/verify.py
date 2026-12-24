@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.security import require_admin_key
@@ -24,7 +28,12 @@ from singulr.services.hashing import hash_device_token, hash_fingerprint, hash_i
 from singulr.services.identity import resolve_identity
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
-from singulr.services.reverification import STATUS_APPROVED, get_profile, is_reverification_required
+from singulr.services.reverification import (
+    STATUS_APPROVED,
+    STATUS_HELD,
+    get_profile,
+    is_reverification_required,
+)
 from singulr.services.rate_limit import allow_precheck_for_token, allow_verify_request
 from singulr.services.tokens import lookup_token, validate_token, claim_verification_token
 from singulr.services.telegram_actions import channel_open_link
@@ -35,9 +44,49 @@ from singulr.services.verify_session import (
     verify_challenge_proof,
 )
 
-router = APIRouter(prefix="/api", tags=["verify"])
+class _NoEchoRoute(APIRoute):
+    """Answer invalid bodies with 422 without echoing the input back.
+
+    The default handler serializes the rejected input, which turns NaN or a lone
+    surrogate into a 500.
+    """
+
+    def get_route_handler(self) -> Callable:
+        handler = super().get_route_handler()
+
+        async def no_echo(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                detail = [
+                    {"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]}
+                    for e in exc.errors()
+                ]
+                raise HTTPException(status_code=422, detail=detail) from None
+
+        return no_echo
+
+
+router = APIRouter(prefix="/api", tags=["verify"], route_class=_NoEchoRoute)
 _chain = ChainClient()
 logger = logging.getLogger(__name__)
+
+# Page timings are milliseconds since the first key press.
+MAX_EVENT_TIME_MS = 1e12
+MAX_WPM = 10_000
+_DECISION_SEVERITY = {
+    Decision.APPROVE: 0,
+    Decision.FLAG: 1,
+    Decision.PENDING: 2,
+    Decision.BLOCK: 3,
+}
+
+
+def _require_utf8(value: str | None) -> str | None:
+    """Reject lone surrogates, which cannot be hashed or stored."""
+    if value is not None:
+        value.encode("utf-8")
+    return value
 
 
 class PrecheckBody(BaseModel):
@@ -48,6 +97,8 @@ class PrecheckBody(BaseModel):
     request_id: str | None = None
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
+
+    _utf8 = field_validator("token", "visitor_id", "request_id")(_require_utf8)
 
 
 class EnvFlags(BaseModel):
@@ -75,11 +126,35 @@ class SubmitBody(BaseModel):
     )
     typed_text: str = Field(max_length=2048)
     keystrokes: list[dict[str, Any]] = Field(max_length=500)
-    wpm: float | None = None
+    wpm: float | None = Field(default=None, ge=0, le=MAX_WPM)
     error_count: int = 0
     privacy_accepted: bool = False
-    env_flags: EnvFlags | None = None
+    env_flags: EnvFlags
     challenge_proof: str = ""
+
+    _utf8 = field_validator("token", "visitor_id", "request_id")(_require_utf8)
+
+    @field_validator("challenge_proof")
+    @classmethod
+    def _ascii_proof(cls, value: str) -> str:
+        if not value.isascii():
+            raise ValueError("challenge_proof must be ASCII")
+        return value
+
+    @field_validator("keystrokes")
+    @classmethod
+    def _numeric_timings(cls, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for event in events:
+            for name in ("down", "up", "flight"):
+                value = event.get(name)
+                if value is None:
+                    continue
+                # The range test also rejects NaN, infinity and oversized integers.
+                if not isinstance(value, (int, float)) or not (
+                    -MAX_EVENT_TIME_MS <= value <= MAX_EVENT_TIME_MS
+                ):
+                    raise ValueError(f"keystroke {name} must be a finite number")
+        return events
 
 
 def _normalize_device_token(raw: str | None) -> str | None:
@@ -175,6 +250,9 @@ def _bind_precheck_visitor_id(token_row: Any, visitor_id: str) -> None:
     if _allow_visitor_id_rebind(bound, visitor_id):
         token_row.bound_visitor_id = visitor_id
         return
+    # A reloaded page sends the fallback id again first; keep the upgraded binding.
+    if _allow_visitor_id_rebind(visitor_id, bound):
+        return
     raise HTTPException(status_code=400, detail="visitor_id_mismatch")
 
 
@@ -266,6 +344,101 @@ def _log_verification_decision(
     )
 
 
+def _combine_mismatch(submitted: MatchResult, bound: MatchResult) -> MatchResult:
+    """Outcome when the visitor id changed: a ban hit denies, anything else holds."""
+    worst = max(submitted, bound, key=lambda r: _DECISION_SEVERITY[r.decision])
+    if worst.decision == Decision.BLOCK:
+        return worst
+    return replace(
+        worst,
+        decision=Decision.PENDING,
+        reason=worst.reason
+        if worst.decision == Decision.PENDING
+        else "Visitor fingerprint mismatch",
+        risk_factors=[*worst.risk_factors, "visitor_id_mismatch"],
+    )
+
+
+async def _deny(
+    session: AsyncSession,
+    token_row: Any,
+    result: MatchResult,
+    *,
+    policy: EffectivePolicy,
+    fingerprint_hash: str,
+    ip_hash: str,
+    device_token_hash: str | None,
+) -> None:
+    """Persist the ban for a BLOCK result and tell the bot."""
+    category, severity, ban_reason = block_ban_taxonomy(result)
+    await persist_ban(
+        session,
+        telegram_user_id=token_row.telegram_user_id,
+        channel_id=token_row.channel_id,
+        reason=ban_reason,
+        category=category,
+        severity=severity,
+        fingerprint_hash=fingerprint_hash,
+        ip_hash=ip_hash,
+        device_token_hash=device_token_hash,
+        username_snapshot=token_row.join_username,
+        display_name_snapshot=token_row.join_display_name,
+    )
+    payload = _decision_payload(
+        decision="block",
+        telegram_user_id=token_row.telegram_user_id,
+        channel_id=token_row.channel_id,
+        policy=policy,
+        result=result,
+        fingerprint_hash=fingerprint_hash,
+    )
+    await _notify_bot(payload)
+
+
+async def _store_profile(
+    session: AsyncSession,
+    token_row: Any,
+    *,
+    status: str,
+    device_type: str,
+    fingerprint_hash: str,
+    device_token_hash: str | None,
+    keystroke_profile: dict[str, Any],
+    ip_hash: str,
+    fingerprint_confidence: float | None,
+) -> None:
+    """Create or refresh the user's profile for one device type.
+
+    A held submission never overwrites an approved profile.
+    """
+    profile = await get_profile(
+        session, token_row.telegram_user_id, device_type=device_type
+    )
+    if profile is None:
+        profile = Profile(
+            telegram_user_id=token_row.telegram_user_id,
+            device_type=device_type,
+            status=status,
+        )
+        session.add(profile)
+    elif status == STATUS_HELD:
+        if profile.status == STATUS_APPROVED:
+            return
+        profile.status = STATUS_HELD
+    elif is_reverification_required(profile) or profile.status == STATUS_HELD:
+        profile.status = STATUS_APPROVED
+    profile.fingerprint_hash = fingerprint_hash
+    profile.keystroke_profile = keystroke_profile
+    profile.ip_hash = ip_hash
+    profile.channel_id = token_row.channel_id
+    profile.fingerprint_confidence = fingerprint_confidence
+    profile.username_snapshot = token_row.join_username
+    profile.display_name_snapshot = token_row.join_display_name
+    if device_token_hash:
+        profile.device_token_hash = device_token_hash
+    await session.commit()
+
+
 @router.post("/verify/precheck")
 async def precheck(
     body: PrecheckBody,
@@ -311,6 +484,35 @@ async def precheck(
     )
 
     if result.decision == Decision.BLOCK:
+        # Claiming the token spends the link, so the denial is recorded once.
+        if await claim_verification_token(session, body.token):
+            session.add(
+                IPSession(
+                    ip_hash=ip_hash,
+                    telegram_user_id=token_row.telegram_user_id,
+                    channel_id=token_row.channel_id,
+                    action=result.decision.value,
+                    fingerprint_hash=fingerprint_hash,
+                    shared=policy.share_bans_to_network,
+                )
+            )
+            await session.commit()
+            _log_verification_decision(
+                telegram_user_id=token_row.telegram_user_id,
+                channel_id=token_row.channel_id,
+                decision=_decision_name(result),
+                policy=policy,
+                source="precheck",
+            )
+            await _deny(
+                session,
+                token_row,
+                result,
+                policy=policy,
+                fingerprint_hash=fingerprint_hash,
+                ip_hash=ip_hash,
+                device_token_hash=device_token_hash,
+            )
         return {"allowed": False, "reason": "unavailable"}
 
     challenge_secret = issue_challenge_secret()
@@ -340,6 +542,10 @@ async def submit(
 
     if body.typed_text.strip() != VERIFICATION_SENTENCE:
         raise HTTPException(status_code=400, detail="sentence_mismatch")
+
+    # Any timed event counts: phone keyboards can deliver only a few.
+    if not any(event.get("down") is not None for event in body.keystrokes):
+        raise HTTPException(status_code=400, detail="typing_required")
 
     token_row = await validate_token(session, body.token)
     if not token_row:
@@ -375,24 +581,17 @@ async def submit(
         error_count=body.error_count,
         capture_method=body.capture_method,
     )
-    env_flags = body.env_flags.model_dump() if body.env_flags else None
-    if env_flags is not None:
-        # Automation scoring discounts phone-normal signals (zero plugins,
-        # single language), so it needs to know the device class.
-        env_flags["device_type"] = body.device_type
+    env_flags = body.env_flags.model_dump()
+    # Automation scoring discounts phone-normal signals (zero plugins,
+    # single language), so it needs to know the device class.
+    env_flags["device_type"] = body.device_type
 
-    if visitor_mismatch:
-        result = MatchResult(
-            Decision.PENDING,
-            "Visitor fingerprint mismatch",
-            ["visitor_id_mismatch"],
-        )
-    else:
-        result = await check_known_bad(
+    async def _check(checked_hash: str) -> MatchResult:
+        return await check_known_bad(
             session,
             _chain,
             telegram_user_id=token_row.telegram_user_id,
-            fingerprint_hash=fingerprint_hash,
+            fingerprint_hash=checked_hash,
             fingerprint_confidence=body.fingerprint_confidence,
             ip_hash=ip_hash,
             keystroke_profile=keystroke_profile,
@@ -402,6 +601,11 @@ async def submit(
             token_row=token_row,
             device_token_hash=device_token_hash,
         )
+
+    result = await _check(fingerprint_hash)
+    if visitor_mismatch:
+        bound_hash = hash_fingerprint(token_row.bound_visitor_id, body.request_id)
+        result = _combine_mismatch(result, await _check(bound_hash))
 
     session.add(
         IPSession(
@@ -425,74 +629,39 @@ async def submit(
     )
 
     if result.decision == Decision.BLOCK:
-        category, severity, ban_reason = block_ban_taxonomy(result)
-        await persist_ban(
+        await _deny(
             session,
-            telegram_user_id=token_row.telegram_user_id,
-            channel_id=token_row.channel_id,
-            reason=ban_reason,
-            category=category,
-            severity=severity,
+            token_row,
+            result,
+            policy=policy,
             fingerprint_hash=fingerprint_hash,
             ip_hash=ip_hash,
             device_token_hash=device_token_hash,
-            username_snapshot=token_row.join_username,
-            display_name_snapshot=token_row.join_display_name,
         )
-        payload = _decision_payload(
-            decision="block",
-            telegram_user_id=token_row.telegram_user_id,
-            channel_id=token_row.channel_id,
-            policy=policy,
-            result=result,
-            fingerprint_hash=fingerprint_hash,
-        )
-        await _notify_bot(payload)
         return {"decision": "block"}
 
-    if result.decision in {Decision.FLAG, Decision.PENDING}:
-        payload = _decision_payload(
-            decision=decision_name,
-            telegram_user_id=token_row.telegram_user_id,
-            channel_id=token_row.channel_id,
-            policy=policy,
-            result=result,
-        )
-        await _notify_bot(payload)
-        return {"decision": decision_name}
-
-    existing_profile = await get_profile(
-        session, token_row.telegram_user_id, device_type=body.device_type
+    held = result.decision == Decision.PENDING
+    await _store_profile(
+        session,
+        token_row,
+        status=STATUS_HELD if held else STATUS_APPROVED,
+        device_type=body.device_type,
+        fingerprint_hash=fingerprint_hash,
+        device_token_hash=device_token_hash,
+        keystroke_profile=keystroke_profile,
+        ip_hash=ip_hash,
+        fingerprint_confidence=body.fingerprint_confidence,
     )
-    if existing_profile:
-        existing_profile.fingerprint_hash = fingerprint_hash
-        existing_profile.keystroke_profile = keystroke_profile
-        existing_profile.ip_hash = ip_hash
-        existing_profile.channel_id = token_row.channel_id
-        existing_profile.fingerprint_confidence = body.fingerprint_confidence
-        existing_profile.username_snapshot = token_row.join_username
-        existing_profile.display_name_snapshot = token_row.join_display_name
-        if device_token_hash:
-            existing_profile.device_token_hash = device_token_hash
-        if is_reverification_required(existing_profile):
-            existing_profile.status = STATUS_APPROVED
-    else:
-        session.add(
-            Profile(
-                telegram_user_id=token_row.telegram_user_id,
-                channel_id=token_row.channel_id,
-                fingerprint_hash=fingerprint_hash,
-                device_token_hash=device_token_hash,
-                keystroke_profile=keystroke_profile,
-                device_type=body.device_type,
-                ip_hash=ip_hash,
-                fingerprint_confidence=body.fingerprint_confidence,
-                username_snapshot=token_row.join_username,
-                display_name_snapshot=token_row.join_display_name,
-                status=STATUS_APPROVED,
-            )
-        )
-    await session.commit()
+    payload = _decision_payload(
+        decision=decision_name,
+        telegram_user_id=token_row.telegram_user_id,
+        channel_id=token_row.channel_id,
+        policy=policy,
+        result=result,
+    )
+    if held:
+        await _notify_bot(payload)
+        return {"decision": "pending"}
 
     await resolve_identity(
         session,
@@ -504,23 +673,11 @@ async def submit(
     if policy.network_registry_mode != "off":
         await _chain.register_fingerprint(fingerprint_hash, token_row.channel_id)
 
-    _log_verification_decision(
-        telegram_user_id=token_row.telegram_user_id,
-        channel_id=token_row.channel_id,
-        decision="approve",
-        policy=policy,
-        source="submit",
-    )
-    payload = _decision_payload(
-        decision="approve",
-        telegram_user_id=token_row.telegram_user_id,
-        channel_id=token_row.channel_id,
-        policy=policy,
-        result=result,
-    )
-    # The engine approved, but the user is only told so when Telegram admitted them.
+    # The engine admitted, but the user is only told so when Telegram admitted them.
     effective_decision = await _notify_bot(payload)
-    return {"decision": "pending" if effective_decision == "pending" else "approve"}
+    if effective_decision in ("pending", "block"):
+        return {"decision": effective_decision}
+    return {"decision": "approve"}
 
 
 @router.post("/internal/ban")

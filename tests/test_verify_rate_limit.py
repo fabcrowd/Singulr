@@ -60,6 +60,7 @@ async def test_submit_returns_429_when_rate_limited(
         "typed_text": VERIFICATION_SENTENCE,
         "keystrokes": [{"key": "W", "down": 0, "up": 80, "flight": 0}],
         "privacy_accepted": True,
+        "env_flags": {},
         "challenge_proof": proof,
     }
 

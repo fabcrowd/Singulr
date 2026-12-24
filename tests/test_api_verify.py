@@ -52,8 +52,7 @@ def _submit_body(
         "privacy_accepted": privacy_accepted,
         "challenge_proof": challenge_proof,
     }
-    if env_flags is not None:
-        body["env_flags"] = env_flags
+    body["env_flags"] = env_flags if env_flags is not None else {}
     return body
 
 
@@ -341,9 +340,10 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "flag"
+    assert body["decision"] == "approve"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["decision"] == "flag"
     assert "synthetic_keystroke" in notify_payload.get("risk_factors", [])
 
 
@@ -369,9 +369,10 @@ async def test_submit_flags_too_fast_typing(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "flag"
+    assert body["decision"] == "approve"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["decision"] == "flag"
     assert "too_fast_verify" in notify_payload.get("risk_factors", [])
 
 
@@ -699,9 +700,10 @@ async def test_submit_flags_env_anomaly_when_webdriver(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "flag"
+    assert body["decision"] == "approve"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["decision"] == "flag"
     assert any("env_anomaly" in factor for factor in notify_payload["risk_factors"])
 
 
