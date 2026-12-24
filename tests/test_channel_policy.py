@@ -114,7 +114,7 @@ def test_effective_policy_field_types() -> None:
 async def test_format_policy_summary_includes_automation_line(
     db_session: AsyncSession,
 ) -> None:
-    """Wizard confirmation summary includes automation strictness settings."""
+    """Wizard confirmation summary says what happens to automated browsers."""
     from singulr.services.channel_policy import format_policy_summary, upsert_channel_security_settings
 
     row = await upsert_channel_security_settings(
@@ -129,5 +129,6 @@ async def test_format_policy_summary_includes_automation_line(
 
     summary = format_policy_summary(row)
 
-    assert "Automation handling: pending (score threshold: 45)" in summary
-    assert "Preset: balanced" in summary
+    assert "Automated browsers: held for you" in summary
+    assert "Level: Balanced" in summary
+    assert "threshold" not in summary.lower()

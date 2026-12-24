@@ -32,7 +32,7 @@ async def restrict_member(app: Application, channel_id: int, user_id: int) -> No
     )
 
 
-async def _is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
+async def is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
     """True when the user is currently in the chat."""
     member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
     if member.status in (
@@ -47,7 +47,7 @@ async def _is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
 async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
     """Admit the user (approve any join request unless a member, then unrestrict non-channels)."""
     chat = await app.bot.get_chat(channel_id)
-    if not await _is_in_chat(app, channel_id, user_id):
+    if not await is_in_chat(app, channel_id, user_id):
         await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
     if chat.type == ChatType.CHANNEL:
         return
@@ -459,9 +459,6 @@ async def notify_linked_accounts(
         linked = await find_linked_members(session, user_id, channel_id)
         if not linked:
             return
-        ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
-        if not ops_chat:
-            return
         lines = [f"🔗 Linked accounts of banned user {user_id}. They are still members:"]
         rows = []
         for account, username, link in linked[:MAX_LINKED_ACCOUNTS]:
@@ -476,9 +473,11 @@ async def notify_linked_accounts(
             )
         if len(linked) > MAX_LINKED_ACCOUNTS:
             lines.append(f"and {len(linked) - MAX_LINKED_ACCOUNTS} more")
-        await app.bot.send_message(
-            chat_id=ops_chat,
-            text="\n".join(lines),
+        await send_to_admins(
+            app,
+            channel_id,
+            "\n".join(lines),
+            admin_ops_chat_id=admin_ops_chat_id,
             reply_markup=InlineKeyboardMarkup(rows),
         )
     except Exception as exc:  # noqa: BLE001 — the ban itself must never fail on this
@@ -521,9 +520,7 @@ async def resolve_admin_ops_chat_id(
     *,
     override: int | None = None,
 ) -> int | None:
-    """Resolve ops chat from override, tenant attachment, env, or per-channel policy."""
-    if override:
-        return override
+    """Resolve ops chat from tenant attachment, override, env, or per-channel policy."""
     from singulr.db import SessionLocal
 
     try:
@@ -535,6 +532,8 @@ async def resolve_admin_ops_chat_id(
         ops = None
     if ops:
         return ops
+    if override:
+        return override
     # Multi-tenant: a secondary tenant's ops group comes only from its own
     # attachment — never the primary tenant's env/policy globals.
     if await _is_secondary_tenant_channel(channel_id):
@@ -547,6 +546,74 @@ async def resolve_admin_ops_chat_id(
     async with SessionLocal() as session:
         policy = await get_effective_channel_policy(session, channel_id)
         return policy.admin_ops_chat_id
+
+
+# Someone is waiting on these, or has to look: without an alerts chat they go to the
+# installer in private.
+_NEEDS_A_PERSON = frozenset(
+    {"PENDING_REVIEW", "ADMIT_FAILED", "ELEVATED_RISK", "VERIFY_DM_FAILED"}
+)
+MAX_MESSAGE_LENGTH = 4096
+
+
+async def _installer_of(channel_id: int) -> tuple[int | None, str]:
+    """The admin who set up this protected chat, and the chat's title."""
+    from singulr.db import SessionLocal
+    from singulr.models import ChatRole
+
+    try:
+        async with SessionLocal() as session:
+            row = await session.get(ChatRole, channel_id)
+    except Exception:  # noqa: BLE001 — DB unavailable; the log chat is still tried
+        return None, ""
+    if not row or row.role != "channel" or not row.assigned_by:
+        return None, ""
+    return row.assigned_by, row.title or str(channel_id)
+
+
+async def send_to_admins(
+    app: Application,
+    channel_id: int,
+    text: str,
+    *,
+    admin_ops_chat_id: int | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    dm_installer: bool = True,
+) -> int | None:
+    """Send to the alerts chat, else the installer, else the log chat.
+
+    Returns the chat that received it, or None when nobody could be reached.
+    """
+
+    async def _send(chat_id: int, body: str) -> bool:
+        try:
+            await app.bot.send_message(
+                chat_id=chat_id, text=body[:MAX_MESSAGE_LENGTH], reply_markup=reply_markup
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to send an alert to %s: %s", chat_id, exc)
+            return False
+        return True
+
+    ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
+    if ops_chat and await _send(ops_chat, text):
+        return ops_chat
+    if dm_installer:
+        installer, title = await _installer_of(channel_id)
+        if installer:
+            why = (
+                "I could not post in your alerts chat"
+                if ops_chat
+                else "there is no alerts chat"
+            )
+            note = f'For "{title}". You get this here because {why}.'
+            if await _send(installer, f"{note}\n\n{text}"):
+                return installer
+    log_chat = await resolve_log_chat_id(channel_id)
+    if log_chat and log_chat != ops_chat and await _send(log_chat, text):
+        return log_chat
+    logger.error("Nobody could be told about an alert for chat %s", channel_id)
+    return None
 
 
 async def log_to_ops_channel(
@@ -563,11 +630,11 @@ async def log_to_ops_channel(
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
     include_details_button: bool = False,
-) -> None:
-    """Post structured alert to the admin ops channel with optional Permit/Deny actions."""
-    ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
-    if not ops_chat:
-        return
+) -> int | None:
+    """Post a structured alert with optional Permit/Deny actions to the admins.
+
+    Returns the chat that received it.
+    """
     prefix = {
         "PENDING_REVIEW": "⏳ PENDING REVIEW — action required",
         "BAN_EVASION": "🚫 BAN EVASION DETECTED",
@@ -614,14 +681,14 @@ async def log_to_ops_channel(
         )
     if rows:
         keyboard = InlineKeyboardMarkup(rows)
-    try:
-        await app.bot.send_message(
-            chat_id=ops_chat,
-            text=message,
-            reply_markup=keyboard,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to log to ops channel: %s", exc)
+    return await send_to_admins(
+        app,
+        channel_id,
+        message,
+        admin_ops_chat_id=admin_ops_chat_id,
+        reply_markup=keyboard,
+        dm_installer=event_type in _NEEDS_A_PERSON,
+    )
 
 
 async def resolve_log_chat_id(channel_id: int | None) -> int | None:
@@ -659,11 +726,14 @@ async def log_to_channel(
     fingerprint_hash: str | None = None,
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
-) -> None:
-    """Post structured alert to the tenant's log channel, else the global one."""
+) -> bool:
+    """Post structured alert to the tenant's log channel, else the global one.
+
+    Returns True when the message was delivered.
+    """
     log_chat = await resolve_log_chat_id(channel_id)
     if not log_chat:
-        return
+        return False
     prefix = {
         "ELEVATED_RISK": "⚠️ ELEVATED RISK",
         "BAN_EVASION": "🚫 BAN EVASION",
@@ -707,6 +777,8 @@ async def log_to_channel(
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to log to channel: %s", exc)
+        return False
+    return True
 
 
 async def format_admin_profile_details(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -17,6 +17,7 @@ from singulr.bot.chat_setup import (
     on_chat_attach_callback,
     on_chat_setup_callback,
     on_my_chat_member,
+    on_setup_link_callback,
     on_setup_mention,
     on_setup_remove_callback,
     setup_command,
@@ -37,7 +38,15 @@ from singulr.bot.ban_flow import (
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
-from singulr.models import Ban, ChatRole, MessageLog, Profile, StylometryProfile, IPSession
+from singulr.models import (
+    Ban,
+    ChatRole,
+    IPSession,
+    MessageLog,
+    Profile,
+    StylometryProfile,
+    VerificationToken,
+)
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
@@ -46,6 +55,7 @@ from singulr.services.telegram_actions import (
     format_admin_profile_details,
     get_channel_title,
     grant_access,
+    is_in_chat,
     log_to_channel,
     log_to_ops_channel,
     notify_linked_accounts,
@@ -70,22 +80,48 @@ from sqlalchemy.exc import SQLAlchemyError
 from singulr.services.blockchain import ChainClient
 from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE, local_unban
-from singulr.services.watcher import find_watcher_matches
+from singulr.services.watcher import find_watcher_matches, mark_watcher_alerted
 
 logger = logging.getLogger(__name__)
 
+# How long after asking to join a person can still get a link with /start.
+VERIFY_RECENT_DAYS = 7
+NOTHING_WAITING_TEXT = (
+    "Hi. I check new members before they join a Telegram chat.\n"
+    "To join a chat, open its invite link and tap Request to join. I will then send "
+    "you a link.\n"
+    "Are you an admin? Send /help."
+)
 
-async def _ban_history_for_fingerprint(fingerprint_hash: str | None) -> str | None:
-    """Load formatted ban history for admin review cards."""
+
+async def _ban_history_for_fingerprint(
+    fingerprint_hash: str | None, channel_id: int
+) -> str | None:
+    """Ban history for one community's admin cards.
+
+    Its own bans (and the operator's and trusted chats') are listed in full. Other
+    communities' shared bans are only counted, by category.
+    """
     if not fingerprint_hash:
         return None
     async with SessionLocal() as session:
         rows = (
             await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
         ).all()
-    if not rows:
-        return None
-    return format_ban_history_list(list(rows))
+    own_ids = {channel_id, None, 0, *get_settings().trusted_channel_id_list}
+    own = [ban for ban in rows if ban.channel_id in own_ids]
+    others = [
+        ban
+        for ban in rows
+        if ban.channel_id not in own_ids and ban.shared and ban.status == BAN_STATUS_ACTIVE
+    ]
+    lines = [format_ban_history_list(own)] if own else []
+    if others:
+        count = len({ban.channel_id for ban in others})
+        categories = ", ".join(sorted({ban.category.replace("_", " ") for ban in others}))
+        noun = "community" if count == 1 else "communities"
+        lines.append(f"Banned in {count} other {noun}: {categories}")
+    return "\n".join(lines) or None
 
 
 def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
@@ -180,6 +216,12 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     options = [(row.chat_id, row.title or str(row.chat_id)) for row in rows]
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
         options.insert(0, (settings.channel_id, "your channel"))
+    if options:
+        own = await _own_verification_chats(update.effective_user.id)
+        options = [option for option in options if option[0] in own]
+        if not options:
+            await update.message.reply_text(NOTHING_WAITING_TEXT)
+            return
     if not options:
         bot = await context.bot.get_me()
         await update.message.reply_text(
@@ -204,6 +246,26 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await _send_verify_link(update.message, update.effective_user.id, options[0][0])
 
 
+async def _own_verification_chats(user_id: int) -> set[int]:
+    """Chats where this user asked to join recently or is still held."""
+    cutoff = datetime.now(UTC) - timedelta(days=VERIFY_RECENT_DAYS)
+    async with SessionLocal() as session:
+        recent = await session.scalars(
+            select(VerificationToken.channel_id).where(
+                VerificationToken.telegram_user_id == user_id,
+                VerificationToken.created_at >= cutoff,
+            )
+        )
+        chats = set(recent.all())
+        held = await session.scalars(
+            select(Profile.channel_id).where(
+                Profile.telegram_user_id == user_id, Profile.status == STATUS_HELD
+            )
+        )
+        chats.update(held.all())
+    return chats
+
+
 async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle channel pick from /start when several channels are registered."""
     query = update.callback_query
@@ -214,8 +276,12 @@ async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAU
         channel_id = int(query.data.removeprefix("verifych_"))
     except ValueError:
         return
-    if query.message:
-        await _send_verify_link(query.message, query.from_user.id, channel_id)
+    if not query.message:
+        return
+    if channel_id not in await _own_verification_chats(query.from_user.id):
+        await query.message.reply_text(NOTHING_WAITING_TEXT)
+        return
+    await _send_verify_link(query.message, query.from_user.id, channel_id)
 
 
 def _is_bot_admin(user_id: int) -> bool:
@@ -259,6 +325,13 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     settings = get_settings()
     channel_id = request.chat.id
     user = request.from_user
+
+    # The request may be old (the bot was down): an admin can have let them in already.
+    try:
+        if await is_in_chat(context.application, channel_id, user.id):
+            return
+    except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
+        logger.info("Could not check membership of %s: %s", user.id, exc)
 
     # The Bot API restricts users in supergroups only, never in broadcast channels.
     if request.chat.type != ChatType.CHANNEL:
@@ -328,7 +401,8 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             body=(
                 f"I could not send the verification link to {who}, user ID {user.id}.\n"
                 "Their join request is waiting. You can approve it by hand in the "
-                "chat's join requests."
+                "chat's join requests. Or decline it there and ask them to ask to "
+                "join again."
             ),
         )
 
@@ -588,7 +662,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 social_summary = social.summary or None
                 social_signals = list(social.soft_signals)
                 social_sources = list(social.sources)
-        ban_history = await _ban_history_for_fingerprint(fingerprint_hash)
+        ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
         body = await format_admin_profile_details(
             context.application,
             user_id=user_id,
@@ -784,7 +858,7 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         known_labels = [label for label in banned_labels if label]
         if known_labels:
             reason = f"{reason}; resembles banned identity {' / '.join(known_labels)}"
-        await log_to_channel(
+        delivered = await log_to_channel(
             context.application,
             "WATCHER_MATCH",
             channel_id=match.get("channel_id"),
@@ -793,6 +867,9 @@ async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             match_score=match["score"],
             ban_fingerprint=match["ban_fingerprint"],
         )
+        if delivered and match.get("alert_key") is not None:
+            async with SessionLocal() as session:
+                await mark_watcher_alerted(session, match["user_id"], match["alert_key"])
 
 
 async def run_chain_reconcile_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -826,6 +903,7 @@ def build_bot_application() -> Application:
     app.add_handler(CallbackQueryHandler(on_chat_setup_callback, pattern=r"^chatsetup_"))
     app.add_handler(CallbackQueryHandler(on_chat_attach_callback, pattern=r"^chatattach_"))
     app.add_handler(CallbackQueryHandler(on_setup_remove_callback, pattern=r"^setup_rm_"))
+    app.add_handler(CallbackQueryHandler(on_setup_link_callback, pattern=r"^setup_link_"))
     app.add_handler(CallbackQueryHandler(on_setup_policy_callback, pattern=r"^setup_p"))
     app.add_handler(CallbackQueryHandler(on_verify_channel_callback, pattern=r"^verifych_"))
     app.add_handler(CallbackQueryHandler(on_reset_callback, pattern=r"^reset_"))
@@ -880,20 +958,20 @@ async def apply_verification_decision(
     matched_ban_id: int | None = None,
 ) -> str:
     """Execute bot action after verification API returns; return the decision that took effect."""
-    ban_history = await _ban_history_for_fingerprint(fingerprint_hash)
+    ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
     if decision in ("approve", "flag"):
         try:
             await _admit_and_tell(app, channel_id, telegram_user_id, link_in_dm=True)
         except TelegramError as exc:
             logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
             failure_body = (
-                f"User {telegram_user_id} passed verification but admitting them "
-                f"did not complete: {exc}\n"
-                "Fix the bot's admin rights (Invite Users, Restrict Members), then press "
-                "Approve (retry) in the admin alerts chat. Without that chat, approve the "
-                "join request by hand and lift the user's restriction."
+                f"User {telegram_user_id} passed the check, but I could not let them in: "
+                f"{exc}\n"
+                "In the chat's Administrators settings, turn on Invite Users via Link and "
+                "Ban Users for me. Then tap Approve (retry) under the alert. Or approve "
+                "their join request by hand."
             )
-            await log_to_ops_channel(
+            alerted = await log_to_ops_channel(
                 app,
                 "ADMIT_FAILED",
                 channel_id=channel_id,
@@ -901,7 +979,8 @@ async def apply_verification_decision(
                 body=failure_body,
                 user_id=telegram_user_id,
             )
-            await log_to_channel(app, "ADMIT_FAILED", failure_body, channel_id=channel_id)
+            if alerted != await resolve_log_chat_id(channel_id):
+                await log_to_channel(app, "ADMIT_FAILED", failure_body, channel_id=channel_id)
             return "pending"
         body = f"User {telegram_user_id} verified successfully."
         if risk_factors and "chain_unavailable" in risk_factors:

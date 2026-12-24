@@ -28,6 +28,10 @@ async def test_start_command_sends_verify_url(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("CHANNEL_ID", "100")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://singulr.example")
     get_settings.cache_clear()
+    # The user has asked to join chat 100 recently.
+    monkeypatch.setattr(
+        "singulr.bot.handlers._own_verification_chats", AsyncMock(return_value={100})
+    )
 
     user = User(id=5001, is_bot=False, first_name="Test")
     chat = Chat(id=5001, type=ChatType.PRIVATE)
@@ -164,6 +168,10 @@ async def test_start_command_handles_token_rate_limit(monkeypatch: pytest.Monkey
     """/start replies gracefully when the user exceeds the token quota."""
     monkeypatch.setenv("CHANNEL_ID", "100")
     get_settings.cache_clear()
+    # The user has asked to join chat 100 recently.
+    monkeypatch.setattr(
+        "singulr.bot.handlers._own_verification_chats", AsyncMock(return_value={100})
+    )
 
     user = User(id=5005, is_bot=False, first_name="Test")
     chat = Chat(id=5005, type=ChatType.PRIVATE)

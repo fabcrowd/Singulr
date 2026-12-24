@@ -580,7 +580,7 @@ async def test_final_assignment_sends_completion_steps(session_factory) -> None:
     text = update.callback_query.message.reply_text.await_args.args[0]
     assert "Setup complete" in text
     assert "my channel" in text
-    assert "Request admin approval" in text
+    assert "invite link" in text
     assert "Security policy setup starts in the next message" in text
     assert get_settings().log_channel_id == -30
     prompt_security.assert_awaited_once()

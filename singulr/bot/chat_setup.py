@@ -16,6 +16,12 @@ from telegram.constants import MessageEntityType
 from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
+from singulr.bot.install_help import (
+    bot_missing_rights,
+    missing_rights,
+    rights_text,
+    send_share_link,
+)
 from singulr.config import get_settings
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.db import SessionLocal
@@ -73,22 +79,24 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
             "3. Log group or channel — audit trail",
             "",
             "Steps:",
-            f"1. Add {bot_ref} as admin of your protected channel "
-            "(restrict members + invite users + read messages).",
+            f"1. Add {bot_ref} as admin of your protected chat. Turn on Invite "
+            "Users via Link (a channel may call it Add Subscribers). In a group also "
+            "turn on Ban Users.",
             "2. I'll DM you — tap 🛡 Protected channel.",
             "3. Add me to your admin alerts group → pick 🛎 Admin alerts group.",
             "4. Add me to your log group/channel → pick 📋 Log chat.",
             "5. In this DM, send /setup to confirm, then /security for policy "
             "(balanced is fine).",
-            '6. Channel invite link → enable "Request admin approval".',
-            "7. Test: join with a spare account and complete verification.",
+            "6. I make your invite link for you. Send /setup and tap Get invite link.",
+            "7. Test: join with a spare account through that link.",
             "",
             "Tips:",
             f"• Already added me to a chat? @mention {bot_ref} there — "
             "I'll DM setup for that chat.",
             "• Sharing bans with other communities is ON by default — "
             "opt out in /security.",
-            "• Members who need a verify link: send /start in this private chat.",
+            "• Members: use the invite link. After asking to join, /start sends "
+            "a new verify link.",
         ]
     )
 
@@ -295,7 +303,10 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await purge_install_on_bot_departure(chat.id)
         return
 
-    if new_status not in _JOINED_STATUSES or old_status not in _DEPARTED_STATUSES:
+    if new_status not in _JOINED_STATUSES:
+        return
+    if old_status not in _DEPARTED_STATUSES:
+        await _report_rights_change(context.bot, cmu)
         return
 
     async with SessionLocal() as session:
@@ -332,6 +343,15 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         await session.commit()
 
+    offers_protected = keyboard is not None and any(
+        button.callback_data == f"chatsetup_channel_{chat.id}"
+        for buttons in keyboard.inline_keyboard
+        for button in buttons
+    )
+    missing = missing_rights(cmu.new_chat_member, chat.type) if offers_protected else []
+    if missing:
+        text = f"{text}\n\nIf this is the chat to protect:\n{rights_text(title, missing)}"
+
     if cmu.from_user:
         try:
             kwargs: dict = {"chat_id": cmu.from_user.id, "text": text}
@@ -358,6 +378,25 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not post setup prompt in chat %s: %s", chat.id, exc)
+
+
+async def _report_rights_change(bot, cmu) -> None:
+    """Tell the installer when a protected chat loses a switch the bot needs."""
+    chat = cmu.chat
+    async with SessionLocal() as session:
+        row = await session.get(ChatRole, chat.id)
+    if not row or row.role != ROLE_CHANNEL or not row.assigned_by:
+        return
+    missing = missing_rights(cmu.new_chat_member, chat.type)
+    if not missing or missing == missing_rights(cmu.old_chat_member, chat.type):
+        return
+    try:
+        await bot.send_message(
+            chat_id=row.assigned_by,
+            text=rights_text(chat.title or str(chat.id), missing),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not tell %s about missing rights: %s", row.assigned_by, exc)
 
 
 _ADMIN_STATUSES = {"administrator", "creator"}
@@ -650,6 +689,13 @@ async def _owned_channels(session: AsyncSession, query, user_id: int) -> list[Ch
     return admined
 
 
+_NO_ALERTS_NOTE = (
+    "No alerts chat is attached. Until one is, anything that needs your decision comes "
+    "in private to the admin who added me. To change this, add me to a group and pick "
+    "Admin alerts group."
+)
+
+
 def _tenant_status_text(
     channel: ChatRole,
     ops_chat: int | None,
@@ -667,19 +713,26 @@ def _tenant_status_text(
         missing.append("📋 Log chat — create a channel or group, add me as admin")
     if missing:
         lines = "\n".join(f"• {item}" for item in missing)
-        return f'Still needed for "{title}":\n{lines}\n\nI\'ll prompt you when I see it.'
+        note = f"\n\n{_NO_ALERTS_NOTE}" if not ops_chat else ""
+        return (
+            f'Still needed for "{title}":\n{lines}\n\nI\'ll prompt you when I see it.'
+            f"{note}\n\nYou can already share an invite link: send /setup and tap "
+            "Get invite link."
+        )
     if security_configured:
-        policy_note = "Security policy is already configured. Send /security to change it."
+        policy_note = (
+            "Security policy is already configured. Send /security to change it.\n"
+            "For your invite link, send /setup and tap Get invite link."
+        )
     elif will_prompt_security:
         policy_note = "Security policy setup starts in the next message."
     else:
         policy_note = f'Send /security here to configure "{title}"\'s security policy.'
     return (
         f'🎉 Setup complete for "{title}"!\n\n'
-        f'In "{title}": Settings → Invite Links → enable "Request admin approval" '
-        "on your join link so new members must verify.\n\n"
-        "Quick test: open a DM with me and send /start, or join with a spare "
-        "Telegram account to walk through verification.\n\n"
+        "I make your invite link for you: everyone who uses it is verified before "
+        "they get in.\n\n"
+        "Quick test: join with a spare Telegram account through that link.\n\n"
         f"{policy_note}"
     )
 
@@ -827,6 +880,9 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                     log_chat=log_chat,
                     header=f'✅ "{title}" registered as your protected channel.',
                 )
+                missing = await bot_missing_rights(context.bot, chat_id, row.chat_type)
+                if missing:
+                    await query.message.reply_text(rights_text(title, missing))
             return
 
         # ops/log chats must attach to one of the clicker's protected channels
@@ -1016,6 +1072,8 @@ async def format_setup_status(rows: list[ChatRole]) -> tuple[str, InlineKeyboard
         label = _channel_display_name(channel, duplicate_titles=duplicate_titles)
         lines.append(f"\n🛡 {label}")
         lines.append(f"  🛎 Alerts: {_name(ops, 'add me to a group')}")
+        if not ops:
+            lines.append(f"  {_NO_ALERTS_NOTE}")
         lines.append(f"  📋 Log: {_name(log, 'add me to a log chat (channel or group)')}")
         if security is not None and security.wizard_completed_at is not None:
             lines.append(f"  🔒 Policy: {format_policy_short_summary(security)}")
@@ -1034,6 +1092,14 @@ async def format_setup_status(rows: list[ChatRole]) -> tuple[str, InlineKeyboard
             and security.wizard_completed_at is not None
         ):
             keyboard_rows.extend(_policy_manage_keyboard(channel.chat_id))
+        keyboard_rows.append(
+            [
+                InlineKeyboardButton(
+                    f"🔗 Get invite link for {short}",
+                    callback_data=f"setup_link_{channel.chat_id}",
+                )
+            ]
+        )
         keyboard_rows.append(
             [
                 InlineKeyboardButton(
@@ -1067,10 +1133,47 @@ def _setup_remove_confirm_keyboard(channel_id: int) -> InlineKeyboardMarkup:
     )
 
 
+async def _with_rights_notes(bot, rows: list[ChatRole], text: str) -> str:
+    """Append which switches are still off in each protected chat."""
+    for row in rows:
+        if row.role != ROLE_CHANNEL:
+            continue
+        missing = await bot_missing_rights(bot, row.chat_id, row.chat_type)
+        if missing:
+            text = f"{text}\n\n{rights_text(row.title or str(row.chat_id), missing)}"
+    return text[:4096]
+
+
+async def on_setup_link_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Give a channel admin a fresh invite link from the /setup menu."""
+    query = update.callback_query
+    if not query or not query.data or not query.from_user:
+        return
+    await answer_callback(query)
+    if not query.message or query.message.chat.type != "private":
+        return
+    try:
+        channel_id = int(query.data.removeprefix("setup_link_"))
+    except ValueError:
+        return
+    async with SessionLocal() as session:
+        channel = await session.get(ChatRole, channel_id)
+    if not channel or channel.role != ROLE_CHANNEL:
+        await query.message.reply_text("That chat is not set up any more. Send /setup.")
+        return
+    if not await _user_administers_chat(context.bot, channel_id, query.from_user.id):
+        await query.message.reply_text("Only an administrator of that chat can get its link.")
+        return
+    await send_share_link(
+        context.bot, query.message.reply_text, channel_id, channel.title or str(channel_id)
+    )
+
+
 async def _send_setup_status(message, *, user_id: int, bot) -> None:
     """Post the current /setup status with remove buttons."""
     rows, _purged = await setup_rows_for_user(bot, user_id)
     text, keyboard = await format_setup_status(rows)
+    text = await _with_rights_notes(bot, rows, text)
     kwargs: dict = {"text": text}
     if keyboard is not None:
         kwargs["reply_markup"] = keyboard
@@ -1169,6 +1272,7 @@ async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if pending:
         return
     text, keyboard = await format_setup_status(rows)
+    text = await _with_rights_notes(context.bot, rows, text)
     kwargs: dict = {"text": text}
     if keyboard is not None:
         kwargs["reply_markup"] = keyboard

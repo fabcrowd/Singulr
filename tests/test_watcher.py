@@ -36,6 +36,18 @@ def _profile_vector(messages: list[str]) -> dict[str, float]:
     return merge_feature_vectors([extract_features(message) for message in messages])
 
 
+def _other_members() -> list[StylometryProfile]:
+    """Twenty-five members who write less like the banned user than the member under test."""
+    return [
+        StylometryProfile(
+            telegram_user_id=20_000 + n,
+            feature_vector=_profile_vector(["word " * (60 + n)]),
+            message_count=6,
+        )
+        for n in range(25)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_find_watcher_matches_returns_stylometry_hit(db_session: AsyncSession) -> None:
     """Watcher flags a member whose writing style matches a banned user."""
@@ -72,6 +84,7 @@ async def test_find_watcher_matches_returns_stylometry_hit(db_session: AsyncSess
             message_count=6,
         )
     )
+    db_session.add_all(_other_members())
     await db_session.commit()
 
     matches = await find_watcher_matches(db_session)
@@ -211,9 +224,13 @@ async def test_watcher_flags_member_banned_on_network_registry(
         Profile(
             telegram_user_id=5100,
             fingerprint_hash=fingerprint,
+            ip_hash="shared-address",
             keystroke_profile={},
             device_type="desktop",
         )
+    )
+    db_session.add(
+        Ban(fingerprint_hash=fingerprint, ip_hash="shared-address", reason="banned")
     )
     await db_session.commit()
 
@@ -360,10 +377,14 @@ async def test_network_match_carries_profile_channel(db_session: AsyncSession) -
         Profile(
             telegram_user_id=5200,
             fingerprint_hash=fingerprint,
+            ip_hash="shared-address",
             keystroke_profile={},
             device_type="desktop",
             channel_id=-1002000000123,
         )
+    )
+    db_session.add(
+        Ban(fingerprint_hash=fingerprint, ip_hash="shared-address", reason="banned")
     )
     await db_session.commit()
 
@@ -384,9 +405,13 @@ async def test_legacy_profile_without_channel_yields_none_channel(
         Profile(
             telegram_user_id=5201,
             fingerprint_hash=fingerprint,
+            ip_hash="shared-address",
             keystroke_profile={},
             device_type="desktop",
         )
+    )
+    db_session.add(
+        Ban(fingerprint_hash=fingerprint, ip_hash="shared-address", reason="banned")
     )
     await db_session.commit()
 
@@ -442,6 +467,7 @@ async def test_stylometry_match_carries_member_channel(db_session: AsyncSession)
             message_count=6,
         )
     )
+    db_session.add_all(_other_members())
     await db_session.commit()
 
     matches = await find_watcher_matches(db_session)
