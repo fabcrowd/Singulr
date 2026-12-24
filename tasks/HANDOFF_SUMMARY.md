@@ -33,7 +33,7 @@ The Oracle + DuckDNS plan of 2026-07-20 is replaced: the owner asked for the exi
 - Singulr's containers: `singulr-app-1` (about 100 MB, cap 400 MB) and `singulr-db-1` (about 35 MB, cap 256 MB). `singulr-app-1` is on the Docker network `telcoinpoker_edge` under the name `singulr-app`; the poker Caddy is `172.30.57.10` there.
 - `/opt/singulr/.env` (mode 600) holds `POSTGRES_PASSWORD` and `ADMIN_API_KEY`, generated on the host and never shown. `PUBLIC_BASE_URL` is the placeholder `http://singulr.localhost`.
 - Shorthand on the host: `cd /opt/singulr && docker compose --env-file .env -f deploy/docker-compose.shared-host.yml ps`.
-- Checked after the start: `/health` answers `db_ok: true` inside the app and from the poker Caddy container; the host listens only on 80, 443 and 22022 as before; `api.telcoinpoker.com/healthz` and `/readyz` answer 200.
+- Checked after the start: `/health` answers `db_ok: true` inside the app and from the poker Caddy container; the host listens on the same ports as before the start; `api.telcoinpoker.com/healthz` and `/readyz` answer 200.
 
 ---
 
