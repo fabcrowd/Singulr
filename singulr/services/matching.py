@@ -24,13 +24,14 @@ from singulr.services.channel_policy import (
     get_effective_channel_policy,
 )
 from singulr.services.join_velocity import join_burst_risk_factor, peek_join_velocity
-from singulr.services.keystroke import comparable_rhythm_similarity
+from singulr.services.keystroke import MIN_RHYTHM_POSITIONS, comparable_rhythm_similarity
 from singulr.services.keystroke_validation import keystroke_risk_factors_from_profile
 from singulr.services.network_reputation import (
     compute_network_score,
     network_decision_from_score,
 )
 from singulr.services.reinstatement import is_ban_blocking
+from singulr.services.reverification import MEMBER_STATUSES
 from singulr.services.social_profile import (
     ROLE_WORD_SCORE,
     SocialProfileContext,
@@ -56,24 +57,26 @@ async def _prior_rejections(
     *,
     fingerprint_hash: str,
     channel_id: int,
-) -> int:
+) -> tuple[int, int]:
     """Recent caught attempts (block/pending) for this device in OTHER channels.
 
-    Only shared attempts count — an opted-out channel's rejections stay
-    private to it.
+    Returns (attempt count, distinct channel count). Only shared attempts
+    count — an opted-out channel's rejections stay private to it.
     """
     settings = get_settings()
     cutoff = datetime.now(UTC) - timedelta(days=settings.attempt_intel_window_days)
-    count = await session.scalar(
-        select(func.count()).where(
-            IPSession.fingerprint_hash == fingerprint_hash,
-            IPSession.action.in_(["block", "pending"]),
-            IPSession.channel_id != channel_id,
-            IPSession.shared.is_(True),
-            IPSession.timestamp >= cutoff,
+    row = (
+        await session.execute(
+            select(func.count(), func.count(func.distinct(IPSession.channel_id))).where(
+                IPSession.fingerprint_hash == fingerprint_hash,
+                IPSession.action.in_(["block", "pending"]),
+                IPSession.channel_id != channel_id,
+                IPSession.shared.is_(True),
+                IPSession.timestamp >= cutoff,
+            )
         )
-    )
-    return count or 0
+    ).one()
+    return row[0], row[1]
 
 
 async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> list[str]:
@@ -244,14 +247,19 @@ async def _rhythm_ranks_ban_first(
     excluded = {profile.telegram_user_id for profile in banned} | {telegram_user_id}
     if ban.telegram_user_id is not None:
         excluded.add(ban.telegram_user_id)
+    stored = Profile.keystroke_profile
     members = await session.scalars(
         select(Profile)
         .where(
             Profile.status == "approved",
             Profile.device_type == keystroke_profile.get("device_type"),
             Profile.telegram_user_id.not_in(excluded),
+            func.coalesce(stored["capture_method"].as_string(), "key_events")
+            == keystroke_profile.get("capture_method", "key_events"),
+            stored["keystroke_count"].as_integer() >= MIN_RHYTHM_POSITIONS,
         )
         .order_by(Profile.created_at.desc(), Profile.id.desc())
+        .limit(RHYTHM_MAX_MEMBERS)
     )
     compared = 0
     for member in members:
@@ -261,8 +269,6 @@ async def _rhythm_ranks_ban_first(
         if score >= best_ban_score:
             return False
         compared += 1
-        if compared == RHYTHM_MAX_MEMBERS:
-            break
     return compared >= RHYTHM_MIN_MEMBERS
 
 
@@ -294,9 +300,12 @@ async def check_known_bad(
     token_row: VerificationToken | None = None,
     social_context: SocialProfileContext | None = None,
     device_token_hash: str | None = None,
+    fingerprint_weak: bool = False,
 ) -> MatchResult:
     """Apply the rule table in tests/e2e/EXPECTATIONS.md; the strongest outcome wins.
 
+    ``fingerprint_weak`` marks the fallback id that many people share: it cannot deny
+    on its own, and a ban of it counts as shared with members.
     ``fingerprint_confidence`` comes from the client and changes no decision.
     Writing style alone decides nothing, so ``stylometry_vector`` is not used.
     """
@@ -304,6 +313,8 @@ async def check_known_bad(
         session, channel_id=channel_id, policy=policy
     )
     preset = _preset(effective_policy)
+    # The column for evidence from outside this community (R10).
+    foreign_decision = Decision.FLAG if preset == "open" else Decision.PENDING
     factors: list[str] = []
     outcomes: list[tuple[Decision, str, int | None]] = []
     attempt_count = 0
@@ -348,7 +359,8 @@ async def check_known_bad(
     ban_by_fp = await session.scalar(
         select(Ban).where(Ban.fingerprint_hash == fingerprint_hash, *active, *own)
     )
-    if ban_by_fp and ip_hash and ban_by_fp.ip_hash == ip_hash:
+    same_ip = bool(ban_by_fp and ip_hash and ban_by_fp.ip_hash == ip_hash)
+    if same_ip and not fingerprint_weak:
         return MatchResult(
             Decision.BLOCK,
             "Known banned device fingerprint and IP address",
@@ -360,15 +372,23 @@ async def check_known_bad(
     shared_with_member = False
     if ban_by_fp:
         factors.append("exact_fingerprint_match")
+        if same_ip:
+            outcomes.append(
+                (
+                    Decision.PENDING,
+                    "Fallback fingerprint and IP address match a ban",
+                    ban_by_fp.id,
+                )
+            )
         member_filters = [
-            Profile.status == "approved",
+            Profile.status.in_(MEMBER_STATUSES),
             Profile.fingerprint_hash == fingerprint_hash,
             Profile.telegram_user_id != telegram_user_id,
         ]
         if ban_by_fp.telegram_user_id is not None:
             member_filters.append(Profile.telegram_user_id != ban_by_fp.telegram_user_id)
         member = await session.scalar(select(Profile.id).where(*member_filters).limit(1))
-        shared_with_member = member is not None
+        shared_with_member = fingerprint_weak or member is not None
         if not shared_with_member:
             decision = Decision.FLAG if preset == "open" else Decision.PENDING
         elif preset == "strict":
@@ -382,7 +402,7 @@ async def check_known_bad(
         member_by_token = await session.scalar(
             select(Profile.id)
             .where(
-                Profile.status == "approved",
+                Profile.status.in_(MEMBER_STATUSES),
                 Profile.telegram_user_id != telegram_user_id,
                 Profile.device_token_hash == device_token_hash,
             )
@@ -403,7 +423,7 @@ async def check_known_bad(
         member_by_fp = await session.scalar(
             select(Profile.id)
             .where(
-                Profile.status == "approved",
+                Profile.status.in_(MEMBER_STATUSES),
                 Profile.telegram_user_id != telegram_user_id,
                 Profile.fingerprint_hash == fingerprint_hash,
             )
@@ -425,13 +445,7 @@ async def check_known_bad(
         )
         if foreign_ban:
             factors.append(f"other_community_ban:{foreign_ban.category}")
-            outcomes.append(
-                (
-                    Decision.FLAG if preset == "open" else Decision.PENDING,
-                    "Banned by another community",
-                    foreign_ban.id,
-                )
-            )
+            outcomes.append((foreign_decision, "Banned by another community", foreign_ban.id))
 
     chain_down = False
     chain_hit = False
@@ -440,9 +454,11 @@ async def check_known_bad(
             chain_hit = True
             factors.append("chain_blacklist")
             factors.extend(await _network_origin_factors(chain, fingerprint_hash))
-            outcomes.append(
-                (Decision.PENDING, "Cross-channel network history requires review", None)
-            )
+            # An own-community fingerprint ban is already decided by R4a/R4b.
+            if not ban_by_fp:
+                outcomes.append(
+                    (foreign_decision, "Cross-channel network history requires review", None)
+                )
     except ChainUnavailableError:
         chain_down = True
         factors.append(CHAIN_UNAVAILABLE_FACTOR)
@@ -474,16 +490,28 @@ async def check_known_bad(
             )
             if network_outcome in {"block", "pending"}:
                 factors.extend(await _network_origin_factors(chain, fingerprint_hash))
-                outcomes.append((Decision.PENDING, "Network reputation review", None))
+                if not ban_by_fp:
+                    outcomes.append((foreign_decision, "Network reputation review", None))
 
     if channel_id is not None:
-        attempt_count = await _prior_rejections(
+        attempt_count, attempt_channels = await _prior_rejections(
             session,
             fingerprint_hash=fingerprint_hash,
             channel_id=channel_id,
         )
         if attempt_count:
             factors.append(f"prior_blocks:{attempt_count}")
+            if (
+                attempt_count >= get_settings().attempt_escalation_threshold
+                and attempt_channels >= 2
+            ):
+                outcomes.append(
+                    (
+                        foreign_decision,
+                        "Repeated ban-evasion attempts across protected channels",
+                        None,
+                    )
+                )
 
     # R5
     recent_ip_ban: Ban | None = None

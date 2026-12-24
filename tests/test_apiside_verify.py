@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock, patch
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -12,10 +13,14 @@ import pytest_asyncio
 from httpx import ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from telegram import User
 
-from singulr.config import VERIFICATION_SENTENCE
+import singulr.api.verify as verify_api
+from singulr.bot.handlers import on_join_request
+from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.models import Ban, Profile, VerificationToken
-from singulr.services.hashing import hash_device_token, hash_fingerprint
+from singulr.services.hashing import hash_device_token, hash_fingerprint, hash_ip
+from singulr.services.join_velocity import reset_join_velocity_tracker
 from singulr.services.matching import Decision, MatchResult
 from singulr.services.tokens import create_token
 from verify_helpers import challenge_proof_for
@@ -107,7 +112,7 @@ async def test_flag_is_registered_and_notified_as_flag(
 
     assert response.json() == {"decision": page_says}
     [profile] = await _profiles(db_session, 6001)
-    assert profile.status == "approved"
+    assert profile.status == ("approved" if bot_says == "flag" else "held")
     assert profile.identity_id
     mock_register.assert_awaited_once()
     mock_notify.assert_awaited_once()
@@ -280,6 +285,7 @@ async def test_mismatch_with_either_id_banned_blocks(
         Ban(
             telegram_user_id=1,
             fingerprint_hash=hash_fingerprint(banned_visitor),
+            ip_hash=hash_ip("127.0.0.1"),
             reason="prior",
             channel_id=42,
         )
@@ -289,7 +295,10 @@ async def test_mismatch_with_either_id_banned_blocks(
     response = await _submit_swapped(api_client, db_session, 6006)
 
     assert response.json() == {"decision": "block"}
-    assert mock_notify.await_args.args[0]["risk_factors"] == ["exact_fingerprint_match"]
+    assert mock_notify.await_args.args[0]["risk_factors"] == [
+        "exact_fingerprint_match",
+        "ip_hash_match",
+    ]
 
 
 @pytest.mark.asyncio
@@ -503,6 +512,194 @@ async def test_malformed_precheck_is_a_4xx(
     )
 
     assert 400 <= response.status_code < 500, response.text
+
+
+# --- the weak fallback fingerprint ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("visitor", "weak"), [("fb_123", True), (_VISITOR, False)])
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+@patch("singulr.api.verify.check_known_bad", new_callable=AsyncMock)
+async def test_fallback_visitor_id_is_checked_as_weak(
+    mock_check: AsyncMock,
+    _mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    visitor: str,
+    weak: bool,
+) -> None:
+    mock_check.return_value = MatchResult(Decision.PENDING, "Review", ["x"])
+    token = await create_token(db_session, telegram_user_id=6020, channel_id=42)
+    proof = await challenge_proof_for(api_client, token, visitor_id=visitor, session=db_session)
+    await api_client.post("/api/verify/precheck", json={"token": token, "visitor_id": visitor})
+    proof = await challenge_proof_for(api_client, token, visitor_id=visitor, session=db_session)
+
+    await api_client.post(
+        "/api/verify/submit", json=_body(token, proof, visitor_id=visitor)
+    )
+
+    assert [c.kwargs["fingerprint_weak"] for c in mock_check.await_args_list][-2:] == [weak, weak]
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+async def test_precheck_ban_does_not_store_a_fallback_fingerprint(
+    _mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    db_session.add(
+        Ban(
+            telegram_user_id=1,
+            fingerprint_hash="0x" + "a" * 64,
+            device_token_hash=hash_device_token(_DEVICE_TOKEN),
+            reason="prior",
+            channel_id=42,
+        )
+    )
+    await db_session.commit()
+    token = await create_token(db_session, telegram_user_id=6021, channel_id=42)
+
+    response = await api_client.post(
+        "/api/verify/precheck",
+        json={"token": token, "visitor_id": "fb_123", "device_token": _DEVICE_TOKEN},
+    )
+
+    assert response.json()["allowed"] is False
+    [ban] = await _bans(db_session, 6021)
+    assert ban.fingerprint_hash == hash_fingerprint("6021")
+    assert ban.device_token_hash == hash_device_token(_DEVICE_TOKEN)
+    assert ban.ip_hash
+
+
+# --- the stored profile matches what happened ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", [Decision.APPROVE, Decision.FLAG])
+@pytest.mark.parametrize("bot_says", ["pending", "block"])
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+@patch("singulr.api.verify.check_known_bad", new_callable=AsyncMock)
+async def test_profile_is_held_when_the_bot_did_not_admit(
+    mock_check: AsyncMock,
+    mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    bot_says: str,
+    decision: Decision,
+) -> None:
+    mock_check.return_value = MatchResult(decision, "x", [])
+    mock_notify.return_value = bot_says
+
+    response = await _submit(api_client, db_session, 6022)
+
+    assert response.json() == {"decision": bot_says}
+    [profile] = await _profiles(db_session, 6022)
+    assert profile.status == "held"
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+@patch("singulr.api.verify.check_known_bad", new_callable=AsyncMock)
+async def test_failed_admission_elsewhere_keeps_an_existing_member(
+    mock_check: AsyncMock,
+    mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    mock_check.return_value = MatchResult(Decision.APPROVE, "Clean", [])
+    mock_notify.return_value = "pending"
+    db_session.add(
+        Profile(
+            telegram_user_id=6023,
+            fingerprint_hash="0x" + "cd" * 32,
+            keystroke_profile={},
+            device_type="desktop",
+            status="approved",
+        )
+    )
+    await db_session.commit()
+
+    await _submit(api_client, db_session, 6023)
+
+    [profile] = await _profiles(db_session, 6023)
+    assert profile.status == "approved"
+
+
+# --- a join burst ---
+
+
+@pytest.mark.asyncio
+async def test_join_burst_admits_a_clean_joiner_with_one_notice(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel, alerts, log = -100777, -100778, -100779
+    monkeypatch.setenv("JOIN_BURST_THRESHOLD", "3")
+    monkeypatch.setenv("CHANNEL_ID", str(channel))
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", str(alerts))
+    monkeypatch.setenv("LOG_CHANNEL_ID", str(log))
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://singulr.example")
+    get_settings.cache_clear()
+    reset_join_velocity_tracker()
+
+    @asynccontextmanager
+    async def factory():
+        yield db_session
+
+    monkeypatch.setattr("singulr.db.SessionLocal", factory)
+    monkeypatch.setattr("singulr.bot.handlers.SessionLocal", factory)
+
+    bot_app = MagicMock()
+    bot_app.bot.send_message = AsyncMock()
+    bot_app.bot.get_chat = AsyncMock(
+        return_value=MagicMock(type="channel", title="Readers", username=None)
+    )
+    bot_app.bot.get_chat_member = AsyncMock(
+        return_value=MagicMock(status="left", is_member=False)
+    )
+    bot_app.bot.get_user_profile_photos = AsyncMock(return_value=MagicMock(total_count=1))
+    bot_app.bot.approve_chat_join_request = AsyncMock()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot_app)
+    decisions: list[dict] = []
+    real_apply = verify_api.apply_verification_decision
+
+    async def spy(app: object, **kwargs: object) -> str:
+        decisions.append(kwargs)
+        return await real_apply(app, **kwargs)
+
+    monkeypatch.setattr("singulr.api.verify.apply_verification_decision", spy)
+
+    joiners = [6100, 6101, 6102, 6103, 6104]
+    for user_id in joiners:
+        user = User(id=user_id, is_bot=False, first_name="Pat", username=f"pat{user_id}")
+        request = MagicMock(from_user=user)
+        request.chat.id = channel
+        request.chat.type = "channel"
+        await on_join_request(
+            MagicMock(chat_join_request=request), MagicMock(application=bot_app)
+        )
+    token = await db_session.scalar(
+        select(VerificationToken.token).where(VerificationToken.telegram_user_id == joiners[-1])
+    )
+    proof = await challenge_proof_for(api_client, token, visitor_id=_VISITOR, session=db_session)
+
+    response = await api_client.post("/api/verify/submit", json=_body(token, proof))
+
+    get_settings.cache_clear()
+    reset_join_velocity_tracker()
+    assert response.json() == {"decision": "approve"}
+    [decided] = decisions
+    assert decided["decision"] == "approve"
+    assert "join_burst:5" in decided["risk_factors"]
+    notes = [
+        c.kwargs["text"]
+        for c in bot_app.bot.send_message.await_args_list
+        if c.kwargs["chat_id"] == alerts
+    ]
+    assert len(notes) == 1 and "JOIN BURST" in notes[0]
 
 
 # --- the link survives a page reload ---

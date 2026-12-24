@@ -148,7 +148,8 @@ async def test_on_join_request_sends_verify_link_without_granting_access(
     await db_session.commit()
 
     user = User(id=7200, is_bot=False, first_name="Member")
-    chat = Chat(id=-100123, type=Chat.CHANNEL)
+    # Only a supergroup member can be restricted.
+    chat = Chat(id=-100123, type=Chat.SUPERGROUP)
     request = ChatJoinRequest(
         chat=chat,
         from_user=user,
@@ -192,6 +193,7 @@ async def test_submit_clears_reverification_on_approve(
             "typed_text": VERIFICATION_SENTENCE,
             "keystrokes": [{"key": "a", "down": 0, "up": 80, "flight": 0}],
             "privacy_accepted": True,
+            "env_flags": {},
             "challenge_proof": proof,
         },
     )

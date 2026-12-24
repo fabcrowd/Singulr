@@ -135,6 +135,62 @@ def _assert_deliverable(message: dict) -> None:
     assert not re.search(r"&(?!(amp|lt|gt|quot|#\d+|#x[0-9a-fA-F]+);)", text)
 
 
+# Denied DM timing
+
+
+@pytest.mark.asyncio
+async def test_denied_dm_is_sent_before_the_request_is_declined(bot_db: AsyncSession) -> None:
+    app = _app()
+    order: list[str] = []
+
+    async def send(**kwargs) -> None:
+        if kwargs["chat_id"] == USER:
+            order.append("dm")
+
+    async def decline(**_kwargs) -> None:
+        order.append("decline")
+
+    app.bot.send_message = AsyncMock(side_effect=send)
+    app.bot.decline_chat_join_request = AsyncMock(side_effect=decline)
+
+    await _decide(app, "block", reason="Known banned user ID")
+
+    assert order == ["dm", "decline"]
+    app.bot.ban_chat_member.assert_awaited_once()
+
+
+# One note when the alerts chat is the log chat
+
+
+@pytest.mark.asyncio
+async def test_flag_posts_one_message_when_alerts_and_log_share_a_chat(
+    bot_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", str(LOG))
+    get_settings.cache_clear()
+    app = _app()
+
+    await _decide(app, "flag", reason="Elevated risk", risk_factors=["ip_hash_match"])
+
+    [note] = _sent(app, LOG)
+    assert "ELEVATED RISK" in note["text"]
+    assert f"ban_{CHANNEL}_{USER}" in _buttons(note)
+
+
+@pytest.mark.asyncio
+async def test_approve_still_logs_when_alerts_and_log_share_a_chat(
+    bot_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", str(LOG))
+    get_settings.cache_clear()
+    app = _app()
+
+    await _decide(app, "approve")
+
+    [line] = _sent(app, LOG)
+    assert "VERIFIED" in line["text"]
+
+
 # 1. Lifting restrictions
 
 

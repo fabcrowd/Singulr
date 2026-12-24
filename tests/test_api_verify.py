@@ -326,7 +326,7 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Uniform keystroke rhythm is held as synthetic."""
+    """Uniform keystroke rhythm is held as synthetic (R9c)."""
     token = await create_token(db_session, telegram_user_id=229, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -344,7 +344,7 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
     assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
-    assert notify_payload["decision"] == "flag"
+    assert notify_payload["decision"] == "pending"
     assert "synthetic_keystroke" in notify_payload.get("risk_factors", [])
 
 
@@ -373,7 +373,7 @@ async def test_submit_flags_too_fast_typing(
     assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
-    assert notify_payload["decision"] == "flag"
+    assert notify_payload["decision"] == "pending"
     assert "too_fast_verify" in notify_payload.get("risk_factors", [])
 
 
@@ -704,7 +704,7 @@ async def test_submit_flags_env_anomaly_when_webdriver(
     assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
-    assert notify_payload["decision"] == "flag"
+    assert notify_payload["decision"] == "pending"
     assert any("env_anomaly" in factor for factor in notify_payload["risk_factors"])
 
 

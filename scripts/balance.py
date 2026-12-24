@@ -413,7 +413,8 @@ class Sim:
         )
         self.bot.photos[who.user_id] = who.photo
         start = len(self.bot.calls)
-        request = SimpleNamespace(chat=SimpleNamespace(id=who.channel), from_user=user)
+        chat = SimpleNamespace(id=who.channel, type="channel")
+        request = SimpleNamespace(chat=chat, from_user=user)
         await self.handlers.on_join_request(
             SimpleNamespace(chat_join_request=request), SimpleNamespace(application=self.app)
         )
@@ -512,11 +513,13 @@ class Sim:
         }
         status, data = await self.post(who, "/api/verify/submit", body)
         if status != 200:
-            outcome.kind = f"error:{status}/{data['detail']}"
+            # Empty telemetry is expected to be refused; any other failure is an error.
+            prefix = "refused" if who.empty and 400 <= status < 500 else "error"
+            outcome.kind = f"{prefix}:{status}/{data['detail']}"
             return
+        # A FLAG answers "approve" too; the admin note is counted in `alerts`.
         outcome.kind = {
             "approve": "member",
-            "flag": "flag-held",
             "pending": "pending-held",
             "block": "blocked",
         }[data["decision"]]
@@ -942,12 +945,15 @@ def normalise(factors: list[str]) -> str:
 
 
 def table_row(group: str, outcomes: list[Outcome]) -> str:
-    kinds = Counter(o.kind.split(":")[0] for o in outcomes)
+    kinds = Counter(
+        "member+note" if o.kind == "member" and o.alerts else o.kind.split(":")[0]
+        for o in outcomes
+    )
     reason = Counter(o.reason or "(none)" for o in outcomes).most_common(1)[0]
     return (
-        f"| {group} | {len(outcomes)} | {kinds['member']} | {kinds['flag-held']} "
-        f"| {kinds['pending-held']} | {kinds['blocked']} | {kinds['error']} "
-        f"| {plain(reason[0])} ({reason[1]}) |"
+        f"| {group} | {len(outcomes)} | {kinds['member']} | {kinds['member+note']} "
+        f"| {kinds['pending-held']} | {kinds['blocked']} | {kinds['refused']} "
+        f"| {kinds['error']} | {plain(reason[0])} ({reason[1]}) |"
     )
 
 
@@ -964,14 +970,22 @@ def grouped(result: Result) -> list[tuple[str, list[Outcome]]]:
 def summary_lines(result: Result) -> list[str]:
     clean = sum(o.clean_member for o in result.legit)
     through = [o.persona.label for _, o in result.rungs if o.clean_member]
+    def noted(o: Outcome) -> bool:
+        return o.kind == "member" and o.alerts > 0
+
+    legit_noted = sum(noted(o) for o in result.legit)
+    through_noted = [o.persona.label for _, o in result.rungs if noted(o)]
     burst_only = sum(
-        o.kind == "flag-held" and all(f.startswith("join_burst:") for f in o.factors)
+        noted(o) and all(f.startswith("join_burst:") for f in o.factors)
         for o in result.legit
     )
     return [
         f"legitimate joiners admitted with zero admin actions: {clean} of {len(result.legit)}",
         f"evader rungs that became members without an admin: {', '.join(through) or 'none'}",
-        f"(of the legitimate holds, flag-held with join_burst as the only factor: {burst_only})",
+        f"(legitimate joiners admitted with an admin note: {legit_noted}; of those, "
+        f"join_burst as the only factor: {burst_only})",
+        f"(evader rungs that became members with an admin note: "
+        f"{', '.join(through_noted) or 'none'})",
     ]
 
 
@@ -992,9 +1006,9 @@ def causes_lines(result: Result) -> list[str]:
 
 def policy_report(name: str, result: Result) -> list[str]:
     lines = [f"## Policy: {name}", ""]
-    lines.append("| group | count | member | flag-held | pending-held | blocked | error "
-                 "| most common reason |")
-    lines.append("|---|---|---|---|---|---|---|---|")
+    lines.append("| group | count | member | member+note | pending-held | blocked | refused "
+                 "| error | most common reason |")
+    lines.append("|---|---|---|---|---|---|---|---|---|")
     lines += [table_row(group, outcomes) for group, outcomes in grouped(result)]
     lines += ["", *summary_lines(result), "", "Not admitted cleanly (count x reason | factors):"]
     lines += causes_lines(result)

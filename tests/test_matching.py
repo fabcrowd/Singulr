@@ -777,7 +777,7 @@ async def test_prior_block_in_other_channel_is_recorded(db_session: AsyncSession
 async def test_repeated_cross_channel_attempts_never_deny_on_their_own(
     db_session: AsyncSession,
 ) -> None:
-    """Earlier catches score at most 20: a fingerprint alone must not deny."""
+    """Three catches in two other communities hold at balanced (R10) and never deny."""
     fingerprint = "0x" + "a2" * 32
     db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1))
     db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1, action="pending"))
@@ -794,7 +794,7 @@ async def test_repeated_cross_channel_attempts_never_deny_on_their_own(
         policy=replace(_DEFAULT_POLICY, channel_id=2),
     )
 
-    assert result.decision == Decision.APPROVE
+    assert result.decision == Decision.PENDING
     assert "prior_blocks:3" in result.risk_factors
 
 

@@ -29,6 +29,7 @@ from singulr.services.identity import resolve_identity
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
 from singulr.services.reverification import (
+    MEMBER_STATUSES,
     STATUS_APPROVED,
     STATUS_HELD,
     get_profile,
@@ -200,9 +201,14 @@ def _enforce_verify_rate_limit(request: Request) -> None:
         raise HTTPException(status_code=429, detail="rate_limited")
 
 
+def _is_fallback_visitor_id(visitor_id: str) -> bool:
+    """True for the page's fallback id, which many people share."""
+    return visitor_id.startswith("fb_")
+
+
 def _allow_visitor_id_rebind(bound: str, visitor_id: str) -> bool:
     """Allow upgrading from fallback fingerprint visitor id to FingerprintJS id."""
-    return bound.startswith("fb_") and not visitor_id.startswith("fb_")
+    return _is_fallback_visitor_id(bound) and not _is_fallback_visitor_id(visitor_id)
 
 
 def _channel_link_fallback(channel_id: int) -> str:
@@ -368,6 +374,7 @@ async def _deny(
     fingerprint_hash: str,
     ip_hash: str,
     device_token_hash: str | None,
+    store_fingerprint: bool = True,
 ) -> None:
     """Persist the ban for a BLOCK result and tell the bot."""
     category, severity, ban_reason = block_ban_taxonomy(result)
@@ -378,7 +385,8 @@ async def _deny(
         reason=ban_reason,
         category=category,
         severity=severity,
-        fingerprint_hash=fingerprint_hash,
+        # Without a fingerprint the ban is stored for the account alone.
+        fingerprint_hash=fingerprint_hash if store_fingerprint else None,
         ip_hash=ip_hash,
         device_token_hash=device_token_hash,
         username_snapshot=token_row.join_username,
@@ -409,7 +417,7 @@ async def _store_profile(
 ) -> None:
     """Create or refresh the user's profile for one device type.
 
-    A held submission never overwrites an approved profile.
+    A held submission never overwrites a member's profile.
     """
     profile = await get_profile(
         session, token_row.telegram_user_id, device_type=device_type
@@ -422,7 +430,7 @@ async def _store_profile(
         )
         session.add(profile)
     elif status == STATUS_HELD:
-        if profile.status == STATUS_APPROVED:
+        if profile.status in MEMBER_STATUSES:
             return
         profile.status = STATUS_HELD
     elif is_reverification_required(profile) or profile.status == STATUS_HELD:
@@ -436,6 +444,24 @@ async def _store_profile(
     profile.display_name_snapshot = token_row.join_display_name
     if device_token_hash:
         profile.device_token_hash = device_token_hash
+    await session.commit()
+
+
+async def _withdraw_admission(
+    session: AsyncSession,
+    telegram_user_id: int,
+    device_type: str,
+    *,
+    previous_status: str | None,
+) -> None:
+    """Undo the approved status of a profile the bot did not admit.
+
+    An admission that failed leaves an earlier member a member.
+    """
+    profile = await get_profile(session, telegram_user_id, device_type=device_type)
+    if profile is None:
+        return
+    profile.status = previous_status if previous_status in MEMBER_STATUSES else STATUS_HELD
     await session.commit()
 
 
@@ -481,6 +507,7 @@ async def precheck(
         policy=policy,
         token_row=token_row,
         device_token_hash=device_token_hash,
+        fingerprint_weak=_is_fallback_visitor_id(body.visitor_id),
     )
 
     if result.decision == Decision.BLOCK:
@@ -512,6 +539,7 @@ async def precheck(
                 fingerprint_hash=fingerprint_hash,
                 ip_hash=ip_hash,
                 device_token_hash=device_token_hash,
+                store_fingerprint=not _is_fallback_visitor_id(body.visitor_id),
             )
         return {"allowed": False, "reason": "unavailable"}
 
@@ -586,7 +614,7 @@ async def submit(
     # single language), so it needs to know the device class.
     env_flags["device_type"] = body.device_type
 
-    async def _check(checked_hash: str) -> MatchResult:
+    async def _check(checked_hash: str, visitor_id: str) -> MatchResult:
         return await check_known_bad(
             session,
             _chain,
@@ -600,12 +628,14 @@ async def submit(
             policy=policy,
             token_row=token_row,
             device_token_hash=device_token_hash,
+            fingerprint_weak=_is_fallback_visitor_id(visitor_id),
         )
 
-    result = await _check(fingerprint_hash)
+    result = await _check(fingerprint_hash, body.visitor_id)
     if visitor_mismatch:
-        bound_hash = hash_fingerprint(token_row.bound_visitor_id, body.request_id)
-        result = _combine_mismatch(result, await _check(bound_hash))
+        bound_id = token_row.bound_visitor_id
+        bound_hash = hash_fingerprint(bound_id, body.request_id)
+        result = _combine_mismatch(result, await _check(bound_hash, bound_id))
 
     session.add(
         IPSession(
@@ -641,6 +671,10 @@ async def submit(
         return {"decision": "block"}
 
     held = result.decision == Decision.PENDING
+    previous = await get_profile(
+        session, token_row.telegram_user_id, device_type=body.device_type
+    )
+    previous_status = previous.status if previous else None
     await _store_profile(
         session,
         token_row,
@@ -676,6 +710,12 @@ async def submit(
     # The engine admitted, but the user is only told so when Telegram admitted them.
     effective_decision = await _notify_bot(payload)
     if effective_decision in ("pending", "block"):
+        await _withdraw_admission(
+            session,
+            token_row.telegram_user_id,
+            body.device_type,
+            previous_status=previous_status if effective_decision == "pending" else None,
+        )
         return {"decision": effective_decision}
     return {"decision": "approve"}
 

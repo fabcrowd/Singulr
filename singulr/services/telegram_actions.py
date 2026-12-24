@@ -581,20 +581,8 @@ async def log_to_ops_channel(
         logger.warning("Failed to log to ops channel: %s", exc)
 
 
-async def log_to_channel(
-    app: Application,
-    event_type: str,
-    body: str | None = None,
-    *,
-    channel_id: int | None = None,
-    user_id: int | None = None,
-    reason: str | None = None,
-    risk_factors: list[str] | None = None,
-    fingerprint_hash: str | None = None,
-    match_score: float | None = None,
-    ban_fingerprint: str | None = None,
-) -> None:
-    """Post structured alert to the tenant's log channel, else the global one."""
+async def resolve_log_chat_id(channel_id: int | None) -> int | None:
+    """The tenant's log chat, else the global one."""
     settings = get_settings()
     log_chat = settings.log_channel_id
     if channel_id:
@@ -613,6 +601,24 @@ async def log_to_channel(
             # Multi-tenant: don't leak a secondary tenant's events into the
             # primary tenant's global log channel.
             log_chat = None
+    return log_chat
+
+
+async def log_to_channel(
+    app: Application,
+    event_type: str,
+    body: str | None = None,
+    *,
+    channel_id: int | None = None,
+    user_id: int | None = None,
+    reason: str | None = None,
+    risk_factors: list[str] | None = None,
+    fingerprint_hash: str | None = None,
+    match_score: float | None = None,
+    ban_fingerprint: str | None = None,
+) -> None:
+    """Post structured alert to the tenant's log channel, else the global one."""
+    log_chat = await resolve_log_chat_id(channel_id)
     if not log_chat:
         return
     prefix = {

@@ -126,21 +126,23 @@ def test_join_request_to_member(journey, profile, app, fake, browsers, playwrigh
     admin_alerts = [m.text for m in fake.messages(alerts)]
     audit = [m.text for m in fake.messages(log)]
     assert shown == "success", f"page showed {shown!r}; alerts={admin_alerts}; log={audit}"
-    assert admin_alerts == [f"APPROVED\n\nUser {user} verified successfully."]
+    assert admin_alerts == [], "an admission asks nothing of the admins"
     assert audit == [f"\u2705 VERIFIED\n\nUser {user} verified successfully."]
 
-    # The person only ever receives the invite: once the request is processed Telegram
-    # no longer lets the bot write to someone who never pressed Start.
-    assert [m.message_id for m in fake.messages(user)] == [invite.message_id]
+    # The invite, then the admitted DM. It is sent before the request is approved, while
+    # Telegram still lets the bot write to someone who never pressed Start.
+    received = fake.messages(user)
+    assert len(received) == 2, [m.text for m in received]
+    assert received[0].message_id == invite.message_id
+    assert "You're in!" in received[1].text, received[1].text
     refused = [
         (c["method"], c["rule_id"], c["params"].get("chat_id"))
         for c in fake.calls()
         if not c["ok"]
     ]
-    expected = [("sendMessage", "send.no_private_chat", user)]
+    assert refused == []
     if chat_type == "channel":
-        expected.insert(0, ("restrictChatMember", "restrict.not_supergroup", protected))
-    assert refused == expected
+        assert not [c for c in fake.calls() if c["method"] == "restrictChatMember"]
 
     assert fake.pending_requests(protected) == []
     assert fake.unknown_calls() == []

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
@@ -546,14 +547,15 @@ async def test_no_username_and_empty_name_stay_below_the_hold_line() -> None:
 # --- Client values ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("preset", PRESETS)
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(NOTE, HOLD, HOLD))
 async def test_e6_low_fingerprint_confidence_changes_nothing(
-    db_session: AsyncSession, preset: str
+    db_session: AsyncSession, preset: str, expected: Decision
 ) -> None:
     await _add(db_session, _ban())
     plain = await _check(db_session, preset, fingerprint_hash=FP)
     low = await _check(db_session, preset, fingerprint_hash=FP, fingerprint_confidence=0.01)
-    assert low.decision == plain.decision
+    assert plain.decision == expected
+    assert low.decision == expected
 
 
 # --- Legitimate joiners and evaders at balanced -----------------------------
@@ -742,3 +744,296 @@ async def test_rhythm_on_r4a_is_recorded_only(db_session: AsyncSession) -> None:
     assert result.decision == NOTE
     assert "rhythm_ranks_linked_ban" in result.risk_factors
     assert not any(f.startswith("evasion_signal:") for f in result.risk_factors)
+
+
+# --- The weak fallback fingerprint ------------------------------------------
+
+
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, HOLD))
+async def test_weak_fingerprint_r3_holds_instead_of_denying(
+    db_session: AsyncSession, preset: str, expected: Decision
+) -> None:
+    await _add(db_session, _ban())
+    result = await _check(
+        db_session, preset, fingerprint_hash=FP, ip_hash=IP, fingerprint_weak=True
+    )
+    assert result.decision == expected
+    assert "exact_fingerprint_match" in result.risk_factors
+    assert "ip_hash_match" in result.risk_factors
+
+
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(ADMIT, NOTE, HOLD))
+async def test_weak_fingerprint_r4a_is_treated_as_r4b(
+    db_session: AsyncSession, preset: str, expected: Decision
+) -> None:
+    await _add(db_session, _ban())
+    result = await _check(db_session, preset, fingerprint_hash=FP, fingerprint_weak=True)
+    assert result.decision == expected
+    scored = "evasion_signal:shared_fingerprint_ban_match:+40" in result.risk_factors
+    assert scored == (preset != "open")
+
+
+async def test_weak_fingerprint_does_not_soften_a_device_token_ban(
+    db_session: AsyncSession,
+) -> None:
+    await _add(db_session, _ban())
+    result = await _check(
+        db_session, device_token_hash=TOKEN, fingerprint_hash=FP, fingerprint_weak=True
+    )
+    assert result.decision == DENY
+
+
+# --- A named capture method skips nothing -----------------------------------
+
+# First flight 0, as the page records the first event.
+_CONSTANT = [0.0] + [200.0] * 29
+
+
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, DENY))
+@pytest.mark.parametrize("method", ["input_timing", "key_events"])
+@pytest.mark.parametrize(
+    "flights", [_CONSTANT, [0.0] + [40.0, 90.0] * 8], ids=["constant", "too_fast"]
+)
+async def test_r9c_applies_to_every_capture_method(
+    db_session: AsyncSession, flights: list[float], method: str, preset: str, expected: Decision
+) -> None:
+    profile = _typing(flights, "mobile", method)
+    result = await _check(db_session, preset, keystroke_profile=profile)
+    assert result.decision == expected
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+async def test_swipe_typing_with_one_event_per_word_is_admitted(
+    db_session: AsyncSession, preset: str
+) -> None:
+    rng = random.Random(9)
+    flights = [0.0] + [rng.uniform(450, 1600) for _ in range(24)]
+    profile = _typing(flights, "mobile", "input_timing")
+    assert profile["duration_ms"] > 20_000
+    result = await _check(db_session, preset, keystroke_profile=profile)
+    assert result.decision == ADMIT
+
+
+# --- R10: foreign evidence --------------------------------------------------
+
+THIRD_CHANNEL = -100888
+
+
+def _attempts(channels: list[int], fingerprint: str = FP) -> list[IPSession]:
+    return [
+        IPSession(
+            ip_hash="0x" + "12" * 32,
+            telegram_user_id=4000 + index,
+            channel_id=channel,
+            action="block" if index % 2 else "pending",
+            fingerprint_hash=fingerprint,
+            shared=True,
+            timestamp=datetime.now(UTC),
+        )
+        for index, channel in enumerate(channels)
+    ]
+
+
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(NOTE, HOLD, HOLD))
+async def test_r10_repeated_attempts_in_other_communities(
+    db_session: AsyncSession, preset: str, expected: Decision
+) -> None:
+    await _add(db_session, *_attempts([OTHER_CHANNEL, OTHER_CHANNEL, THIRD_CHANNEL]))
+    result = await _check(db_session, preset, fingerprint_hash=FP)
+    assert result.decision == expected
+    assert "prior_blocks:3" in result.risk_factors
+
+
+@pytest.mark.parametrize(
+    "channels",
+    [[OTHER_CHANNEL] * 3, [OTHER_CHANNEL, THIRD_CHANNEL]],
+    ids=["one_community", "two_attempts"],
+)
+async def test_r10_too_few_attempts_change_nothing(
+    db_session: AsyncSession, channels: list[int]
+) -> None:
+    await _add(db_session, *_attempts(channels))
+    assert (await _check(db_session, "strict", fingerprint_hash=FP)).decision == ADMIT
+
+
+def _listed_chain(kind: str) -> MagicMock:
+    chain = _chain()
+    if kind == "blacklist":
+        chain.is_banned = AsyncMock(return_value=True)
+    else:
+        chain.get_reputation = AsyncMock(return_value={"score": 100, "active_bans": 1})
+    return chain
+
+
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(NOTE, HOLD, HOLD))
+@pytest.mark.parametrize("kind", ["blacklist", "reputation"])
+async def test_r10_chain_evidence_follows_the_column(
+    db_session: AsyncSession, kind: str, preset: str, expected: Decision
+) -> None:
+    result = await check_known_bad(
+        db_session,
+        _listed_chain(kind),
+        telegram_user_id=JOINER,
+        fingerprint_hash=FP,
+        ip_hash=OTHER_IP,
+        channel_id=CHANNEL,
+        policy=_policy(preset),
+        token_row=_token_row(),
+    )
+    assert result.decision == expected
+
+
+@pytest.mark.parametrize(
+    ("member_has_phone", "preset", "expected"),
+    [(True, "open", ADMIT), (True, "balanced", NOTE), (False, "open", NOTE)],
+)
+@pytest.mark.parametrize("kind", ["blacklist", "reputation"])
+async def test_r10_chain_adds_nothing_to_an_own_fingerprint_decision(
+    db_session: AsyncSession,
+    kind: str,
+    member_has_phone: bool,
+    preset: str,
+    expected: Decision,
+) -> None:
+    await _add(db_session, _ban())
+    if member_has_phone:
+        await _add(db_session, _member(fingerprint_hash=FP))
+    result = await check_known_bad(
+        db_session,
+        _listed_chain(kind),
+        telegram_user_id=JOINER,
+        fingerprint_hash=FP,
+        ip_hash=OTHER_IP,
+        channel_id=CHANNEL,
+        policy=_policy(preset),
+        token_row=_token_row(),
+    )
+    assert result.decision == expected
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+async def test_r10_a_foreign_ban_ip_alone_changes_nothing(
+    db_session: AsyncSession, preset: str
+) -> None:
+    await _add(db_session, _ban(channel_id=OTHER_CHANNEL))
+    result = await _check(db_session, preset, ip_hash=IP)
+    assert result.decision == ADMIT
+    assert "ip_hash_match" not in result.risk_factors
+
+
+# --- Default column ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("member_has_phone", "expected"), [(False, HOLD), (True, NOTE)], ids=["r4a", "r4b"]
+)
+async def test_unknown_preset_behaves_as_balanced(
+    db_session: AsyncSession, member_has_phone: bool, expected: Decision
+) -> None:
+    await _add(db_session, _ban())
+    if member_has_phone:
+        await _add(db_session, _member(fingerprint_hash=FP))
+    result = await _check(db_session, "no-such-preset", fingerprint_hash=FP)
+    assert result.decision == expected
+
+
+@pytest.mark.parametrize(
+    ("member_has_phone", "expected"), [(False, HOLD), (True, NOTE)], ids=["r4a", "r4b"]
+)
+async def test_no_policy_row_behaves_as_balanced(
+    db_session: AsyncSession, member_has_phone: bool, expected: Decision
+) -> None:
+    await _add(db_session, _ban())
+    if member_has_phone:
+        await _add(db_session, _member(fingerprint_hash=FP))
+    result = await _check(db_session, fingerprint_hash=FP, policy=None)
+    assert result.decision == expected
+
+
+# --- R5 as clarified --------------------------------------------------------
+
+
+async def test_r5_open_ip_of_an_own_ban_alone_admits(db_session: AsyncSession) -> None:
+    await _add(db_session, _ban())
+    assert (await _check(db_session, "open", ip_hash=IP)).decision == ADMIT
+
+
+async def test_r5_open_sparse_account_is_a_note_never_a_hold(db_session: AsyncSession) -> None:
+    await _add(db_session, _ban())
+    result = await _check(
+        db_session, "open", ip_hash=IP, token_row=_token_row(username=None, photo=False)
+    )
+    assert result.decision == NOTE
+
+
+@pytest.mark.parametrize(
+    ("age", "sparse", "expected"),
+    [(6, False, HOLD), (8, False, ADMIT), (8, True, NOTE)],
+)
+async def test_r5_strict_by_age_then_score(
+    db_session: AsyncSession, age: int, sparse: bool, expected: Decision
+) -> None:
+    await _add(db_session, _ban(banned_at=datetime.now(UTC) - timedelta(days=age)))
+    token_row = _token_row(username=None, photo=False) if sparse else _token_row()
+    result = await _check(db_session, "strict", ip_hash=IP, token_row=token_row)
+    assert result.decision == expected
+
+
+# --- Who counts as a member -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "r4b", "r6", "r7"),
+    [
+        ("approved", True, HOLD, True),
+        ("reverification_required", True, HOLD, True),
+        ("held", False, ADMIT, False),
+        ("banned", False, ADMIT, False),
+    ],
+)
+async def test_which_profiles_count_as_members(
+    db_session: AsyncSession, status: str, r4b: bool, r6: Decision, r7: bool
+) -> None:
+    await _add(db_session, _member(fingerprint_hash=OTHER_FP, status=status))
+    r7_result = await _check(db_session, fingerprint_hash=OTHER_FP)
+    assert ("shared_fingerprint_with_member" in r7_result.risk_factors) == r7
+
+    await _add(db_session, _member(2001, device_token_hash=TOKEN, status=status))
+    assert (await _check(db_session, device_token_hash=TOKEN)).decision == r6
+
+    await _add(db_session, _ban(), _member(2002, fingerprint_hash=FP, status=status))
+    r4_result = await _check(db_session, fingerprint_hash=FP)
+    assert r4_result.decision == (NOTE if r4b else HOLD)
+
+
+async def test_rhythm_member_pool_is_limited_in_sql(db_session: AsyncSession) -> None:
+    banned, rng = await _rhythm_world(
+        db_session, ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)}
+    )
+    # Newer profiles that cannot be compared must not use up the pool.
+    await _add(
+        db_session,
+        *[
+            _member(
+                7000 + index,
+                keystroke_profile=_typing(_flights(rng), "desktop", "input_timing"),
+                created_at=datetime.now(UTC) + timedelta(days=1),
+            )
+            for index in range(45)
+        ],
+    )
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        statements.append(statement)
+
+    engine = db_session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        result = await _check(db_session, ip_hash=IP, keystroke_profile=_typing(banned))
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert "rhythm_ranks_linked_ban" in result.risk_factors
+    [pool] = [s for s in statements if "profiles.telegram_user_id NOT IN" in s]
+    assert "LIMIT" in pool

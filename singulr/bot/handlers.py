@@ -49,6 +49,8 @@ from singulr.services.telegram_actions import (
     log_to_ops_channel,
     notify_user_denied,
     notify_user_result,
+    resolve_admin_ops_chat_id,
+    resolve_log_chat_id,
     restrict_member,
     send_verification_dm,
 )
@@ -854,12 +856,18 @@ async def apply_verification_decision(
                 "\n⚠️ On-chain registry was unreachable — the network ban check "
                 "was skipped for this approval."
             )
-        await log_to_channel(
-            app,
-            "APPROVED",
-            body,
-            channel_id=channel_id,
-        )
+        # When the alerts chat is the log chat, the note with its buttons is enough.
+        note_only = False
+        if decision == "flag":
+            ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
+            note_only = bool(ops_chat) and ops_chat == await resolve_log_chat_id(channel_id)
+        if not note_only:
+            await log_to_channel(
+                app,
+                "APPROVED",
+                body,
+                channel_id=channel_id,
+            )
         if decision == "flag":
             await log_to_ops_channel(
                 app,
@@ -887,8 +895,10 @@ async def apply_verification_decision(
         )
         await notify_user_result(app, telegram_user_id, approved=False, held=True)
     else:
-        await ban_member(app, channel_id, telegram_user_id)
+        # DM first: Telegram lets a bot message a join requester only until the
+        # request is processed. Sending is best-effort and never stops the ban.
         await notify_user_result(app, telegram_user_id, approved=False)
+        await ban_member(app, channel_id, telegram_user_id)
         event_type = "BAN_EVASION" if "evasion" in reason.lower() else "BLOCKED"
         await log_to_ops_channel(
             app,

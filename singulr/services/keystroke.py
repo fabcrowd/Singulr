@@ -9,6 +9,7 @@ from singulr.services.hashing import hash_payload
 from singulr.services.keystroke_validation import (
     extract_flight_times,
     flight_coefficient_of_variation,
+    gap_flights,
     typing_duration_ms,
 )
 
@@ -66,7 +67,7 @@ def build_keystroke_profile(
         "error_count": error_count,
         "hold_avg": sum(hold_times) / len(hold_times) if hold_times else None,
         "flight_avg": sum(flights) / len(flights) if flights else None,
-        "flight_cv": flight_coefficient_of_variation(flights),
+        "flight_cv": flight_coefficient_of_variation(gap_flights(flights)),
         "duration_ms": typing_duration_ms(keystrokes),
         "keystroke_count": len(keystrokes),
     }

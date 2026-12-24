@@ -11,6 +11,8 @@ STATUS_REVERIFICATION_REQUIRED = "reverification_required"
 STATUS_APPROVED = "approved"
 # A held joiner's evidence is kept under this status until an admin approves or bans them.
 STATUS_HELD = "held"
+# A member asked to reverify is still a member; held and banned profiles are not.
+MEMBER_STATUSES = (STATUS_APPROVED, STATUS_REVERIFICATION_REQUIRED)
 
 
 async def get_profile(
