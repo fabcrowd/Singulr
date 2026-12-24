@@ -199,17 +199,6 @@ async def _close_one(
         title = chat.title or "your community"
     except TelegramError:
         title = "your community"
-    # The message first: Telegram lets a bot write to a requester only until the request
-    # is processed.
-    try:
-        await app.bot.send_message(
-            chat_id=user_id,
-            text=(
-                f"Your request to join {title} timed out. Ask to join again to get a new link."
-            ),
-        )
-    except TelegramError as exc:
-        logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
     from singulr.bot.handlers import _request_is_gone
 
     try:
@@ -222,6 +211,16 @@ async def _close_one(
             )
             return False
         logger.info("No join request declined for %s in %s: %s", user_id, channel_id, exc)
+    # Only once the request is closed: a decline that keeps failing is retried every day.
+    try:
+        await app.bot.send_message(
+            chat_id=user_id,
+            text=(
+                f"Your request to join {title} timed out. Ask to join again to get a new link."
+            ),
+        )
+    except TelegramError as exc:
+        logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
     async with session_factory() as session:
         await session.execute(
             update(Profile)

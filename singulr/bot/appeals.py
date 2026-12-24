@@ -42,7 +42,7 @@ from singulr.services.telegram_actions import (
     get_channel_title,
     log_to_ops_channel,
 )
-from singulr.services.waiting import APPEAL, Waiting, forget_appeal, record_waiting
+from singulr.services.waiting import APPEAL, Waiting, forget_appeal, record_waiting, utc
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,8 @@ async def _asked_until(session: AsyncSession, bans: list[Ban]) -> datetime | Non
         .order_by(AppealRecord.id.desc())
         .limit(1)
     )
-    if latest is None:
+    # A ban holds one row per device: the oldest is when it began.
+    if latest is None or predates(latest, min(utc(ban.banned_at) for ban in bans)):
         return None
     # SQLite returns naive UTC timestamps.
     asked = latest.created_at.replace(tzinfo=latest.created_at.tzinfo or UTC)

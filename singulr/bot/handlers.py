@@ -339,6 +339,8 @@ async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
+    # The link got through, so an earlier "no link" wait is over.
+    await remove_waiting(channel_id, user_id)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1072,9 +1074,8 @@ async def _let_in(
         return
     await _approve_held_profiles(channel_id, user_id)
     if query.message:
-        await query.message.reply_text(
-            f"User {user_id} approved — they can now message the channel."
-        )
+        title = await get_channel_title(app, channel_id)
+        await query.message.reply_text(f"Approved. They are in {title}.")
 
 
 async def _decline(query, app: Application, channel_id: int, user_id: int) -> None:

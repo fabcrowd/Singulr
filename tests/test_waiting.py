@@ -334,11 +334,12 @@ async def test_let_in_without_a_check(db: AsyncSession, monkeypatch: pytest.Monk
     monkeypatch.setattr(handlers, "grant_access", admit)
     await _wait_row(db)
     app = _admin_app()
+    app.bot.get_chat.return_value = SimpleNamespace(title="Harbor")
 
     replies = await _press(f"letin_{CHANNEL_A}_{JOINER}", app)
 
     admit.assert_awaited_once_with(app, CHANNEL_A, JOINER)
-    assert replies == [f"User {JOINER} approved — they can now message the channel."]
+    assert replies == ["Approved. They are in Harbor."]
     assert await _rows(db) == []
 
 
