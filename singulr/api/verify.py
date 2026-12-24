@@ -704,7 +704,7 @@ async def submit(
         device_token_hash=device_token_hash,
     )
 
-    if policy.network_registry_mode != "off":
+    if policy.network_registry_mode != "off" and not _is_fallback_visitor_id(body.visitor_id):
         await _chain.register_fingerprint(fingerprint_hash, token_row.channel_id)
 
     # The engine admitted, but the user is only told so when Telegram admitted them.

@@ -934,6 +934,6 @@ async def test_chain_unavailable_does_not_mask_other_risk(
         ip_hash=banned_ip,
     )
 
-    assert result.decision == Decision.APPROVE
+    assert result.decision == Decision.FLAG
     assert "chain_unavailable" in result.risk_factors
     assert "ip_hash_match" in result.risk_factors

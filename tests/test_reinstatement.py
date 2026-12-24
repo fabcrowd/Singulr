@@ -236,6 +236,7 @@ async def test_record_ban_reactivates_overturned_row(db_session: AsyncSession) -
     db_session.add(
         Ban(
             telegram_user_id=91009,
+            channel_id=1,
             fingerprint_hash=fingerprint,
             status=BAN_STATUS_OVERTURNED,
             overturned_at=datetime.now(UTC),

@@ -17,10 +17,21 @@ _FP_A = "0x" + "d1" * 32
 _FP_B = "0x" + "d2" * 32
 
 
-def _profile(user_id: int, fingerprint: str, *, device: str = "desktop", identity_id: str | None = None) -> Profile:
+_TOKEN = "0x" + "d3" * 32
+
+
+def _profile(
+    user_id: int,
+    fingerprint: str,
+    *,
+    device: str = "desktop",
+    identity_id: str | None = None,
+    token: str | None = None,
+) -> Profile:
     return Profile(
         telegram_user_id=user_id,
         fingerprint_hash=fingerprint,
+        device_token_hash=token,
         keystroke_profile={},
         device_type=device,
         identity_id=identity_id,
@@ -47,14 +58,18 @@ async def test_new_verification_creates_identity(db_session: AsyncSession) -> No
 async def test_same_device_new_account_joins_existing_identity(
     db_session: AsyncSession,
 ) -> None:
-    """Same fingerprint on a fresh Telegram account links to the same person."""
-    db_session.add(_profile(1002, _FP_A))
+    """Same device token on a fresh Telegram account links to the same person."""
+    db_session.add(_profile(1002, _FP_A, token=_TOKEN))
     await db_session.commit()
-    first = await resolve_identity(db_session, telegram_user_id=1002, fingerprint_hash=_FP_A)
+    first = await resolve_identity(
+        db_session, telegram_user_id=1002, fingerprint_hash=_FP_A, device_token_hash=_TOKEN
+    )
 
-    db_session.add(_profile(1003, _FP_A, device="mobile"))
+    db_session.add(_profile(1003, _FP_A, device="mobile", token=_TOKEN))
     await db_session.commit()
-    second = await resolve_identity(db_session, telegram_user_id=1003, fingerprint_hash=_FP_A)
+    second = await resolve_identity(
+        db_session, telegram_user_id=1003, fingerprint_hash=_FP_A, device_token_hash=_TOKEN
+    )
 
     assert second == first
 
@@ -64,7 +79,7 @@ async def test_bridging_verification_merges_identities_with_audit(
     db_session: AsyncSession,
 ) -> None:
     """A verification connecting two identities merges them and logs evidence."""
-    db_session.add(_profile(1004, _FP_A))
+    db_session.add(_profile(1004, _FP_A, token=_TOKEN))
     await db_session.commit()
     identity_a = await resolve_identity(db_session, telegram_user_id=1004, fingerprint_hash=_FP_A)
 
@@ -74,9 +89,11 @@ async def test_bridging_verification_merges_identities_with_audit(
     assert identity_a != identity_b
 
     # Account 1005 now verifies on device A — hard bridge between both identities.
-    db_session.add(_profile(1005, _FP_A, device="mobile"))
+    db_session.add(_profile(1005, _FP_A, device="mobile", token=_TOKEN))
     await db_session.commit()
-    merged = await resolve_identity(db_session, telegram_user_id=1005, fingerprint_hash=_FP_A)
+    merged = await resolve_identity(
+        db_session, telegram_user_id=1005, fingerprint_hash=_FP_A, device_token_hash=_TOKEN
+    )
 
     assert merged in {identity_a, identity_b}
     survivors = {
@@ -92,8 +109,8 @@ async def test_bridging_verification_merges_identities_with_audit(
 @pytest.mark.asyncio
 async def test_backfill_groups_legacy_profiles(db_session: AsyncSession) -> None:
     """Backfill assigns identities to pre-existing profiles, grouping by device."""
-    db_session.add(_profile(1006, _FP_A))
-    db_session.add(_profile(1007, _FP_A, device="mobile"))
+    db_session.add(_profile(1006, _FP_A, token=_TOKEN))
+    db_session.add(_profile(1007, _FP_A, device="mobile", token=_TOKEN))
     db_session.add(_profile(1008, _FP_B))
     await db_session.commit()
 
@@ -111,10 +128,12 @@ async def test_backfill_groups_legacy_profiles(db_session: AsyncSession) -> None
 @pytest.mark.asyncio
 async def test_linked_accounts_for_user(db_session: AsyncSession) -> None:
     """Linked accounts lists every Telegram account on the person's identity."""
-    db_session.add(_profile(1009, _FP_A))
-    db_session.add(_profile(1010, _FP_A, device="mobile"))
+    db_session.add(_profile(1009, _FP_A, token=_TOKEN))
+    db_session.add(_profile(1010, _FP_A, device="mobile", token=_TOKEN))
     await db_session.commit()
-    await resolve_identity(db_session, telegram_user_id=1009, fingerprint_hash=_FP_A)
+    await resolve_identity(
+        db_session, telegram_user_id=1009, fingerprint_hash=_FP_A, device_token_hash=_TOKEN
+    )
 
     accounts = await linked_accounts_for_user(db_session, 1009)
 

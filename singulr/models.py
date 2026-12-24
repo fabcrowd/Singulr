@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -93,6 +93,10 @@ class Ban(Base):
     """Local ban registry mirrored to chain when configured."""
 
     __tablename__ = "bans"
+    # Each community holds its own record for a fingerprint.
+    __table_args__ = (
+        Index("uq_bans_fingerprint_channel", "fingerprint_hash", "channel_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
@@ -101,7 +105,7 @@ class Ban(Base):
     # Whether this ban participates in cross-channel intel (snapshot of the
     # channel's sharing setting at ban time). Legacy rows default to shared.
     shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
-    fingerprint_hash: Mapped[str] = mapped_column(String(66), unique=True, index=True)
+    fingerprint_hash: Mapped[str] = mapped_column(String(66), index=True)
     device_token_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     stylometry_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)

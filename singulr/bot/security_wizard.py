@@ -15,6 +15,7 @@ from telegram.ext import (
     ConversationHandler,
 )
 
+from singulr.bot.callbacks import answer_callback
 from singulr.bot.chat_setup import ROLE_CHANNEL
 from singulr.config import get_settings
 from singulr.models import ChatRole
@@ -582,7 +583,7 @@ async def channel_pick_selected(update: Update, context: ContextTypes.DEFAULT_TY
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     try:
         channel_id = int(query.data.removeprefix("sec_chan_"))
     except ValueError:
@@ -601,7 +602,7 @@ async def delta_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -813,7 +814,7 @@ async def on_setup_policy_callback(update: Update, context: ContextTypes.DEFAULT
     query = update.callback_query
     if not query or not query.data or not query.message:
         return
-    await query.answer()
+    await answer_callback(query)
     if query.message.chat.type != ChatType.PRIVATE:
         return
 
@@ -852,7 +853,7 @@ async def preset_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     preset = query.data.removeprefix("sec_preset_")
@@ -872,7 +873,7 @@ async def evasion_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     evasion = query.data.removeprefix("sec_evasion_")
@@ -892,7 +893,7 @@ async def ops_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     settings = get_settings()
@@ -939,7 +940,7 @@ async def network_mode_selected(update: Update, context: ContextTypes.DEFAULT_TY
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     mode = query.data.removeprefix("sec_net_")
@@ -970,7 +971,7 @@ async def network_categories_selected(
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -1017,7 +1018,7 @@ async def instant_ban_selected(update: Update, context: ContextTypes.DEFAULT_TYP
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -1067,7 +1068,7 @@ async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -1107,7 +1108,7 @@ async def automation_selected(update: Update, context: ContextTypes.DEFAULT_TYPE
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -1136,7 +1137,7 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
-    await query.answer()
+    await answer_callback(query)
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     if query.data == "sec_confirm_restart":

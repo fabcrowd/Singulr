@@ -11,6 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from telegram import Update
 
 from singulr.api.admin import router as admin_router
 from singulr.api.verify import router as verify_router
@@ -29,6 +30,18 @@ _bot_app = None
 _bot_task: asyncio.Task | None = None
 _app_started_at: float | None = None
 
+# Every update type a handler needs. Telegram sends chat_member only when it is named.
+ALLOWED_UPDATES = [
+    Update.MESSAGE,
+    Update.EDITED_MESSAGE,
+    Update.CHANNEL_POST,
+    Update.EDITED_CHANNEL_POST,
+    Update.CALLBACK_QUERY,
+    Update.MY_CHAT_MEMBER,
+    Update.CHAT_MEMBER,
+    Update.CHAT_JOIN_REQUEST,
+]
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -44,7 +57,10 @@ async def lifespan(app: FastAPI):
         await _bot_app.initialize()
         await _bot_app.start()
         if _bot_app.updater:
-            await _bot_app.updater.start_polling(drop_pending_updates=True)
+            # Updates queued while the app was down are handled, not dropped.
+            await _bot_app.updater.start_polling(
+                drop_pending_updates=False, allowed_updates=ALLOWED_UPDATES
+            )
         logger.info("Telegram bot started")
     yield
     if _bot_app:

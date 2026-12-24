@@ -71,43 +71,53 @@ async def local_unban(
     ban_id: int | None = None,
     telegram_user_id: int | None = None,
 ) -> Ban | None:
-    """Mark a ban overturned locally and on-chain when configured."""
+    """Mark bans overturned locally and on-chain when configured; returns the first.
+
+    ``ban_id`` names one community's record. ``telegram_user_id`` alone is the
+    operator, who has no community: every active ban of the account is overturned.
+    """
     if ban_id is not None:
         ban = await session.get(Ban, ban_id)
+        bans = [ban] if ban is not None and ban.status == BAN_STATUS_ACTIVE else []
     elif telegram_user_id is not None:
-        ban = await session.scalar(
-            select(Ban).where(
-                Ban.telegram_user_id == telegram_user_id,
-                Ban.status == BAN_STATUS_ACTIVE,
+        bans = list(
+            await session.scalars(
+                select(Ban)
+                .where(
+                    Ban.telegram_user_id == telegram_user_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                )
+                .order_by(Ban.id)
             )
         )
     else:
         return None
 
-    if ban is None:
+    if not bans:
         return None
 
-    if ban.status != BAN_STATUS_ACTIVE:
-        return None
+    for ban in bans:
+        ban.status = BAN_STATUS_OVERTURNED
+        ban.overturned_at = datetime.now(UTC)
 
-    ban.status = BAN_STATUS_OVERTURNED
-    ban.overturned_at = datetime.now(UTC)
+        if ban.telegram_user_id is not None:
+            profiles = await session.scalars(
+                select(Profile).where(
+                    Profile.telegram_user_id == ban.telegram_user_id,
+                    Profile.status == "banned",
+                )
+            )
+            for profile in profiles:
+                profile.status = "approved"
 
-    if ban.telegram_user_id is not None:
-        profile = await session.scalar(
-            select(Profile).where(Profile.telegram_user_id == ban.telegram_user_id)
-        )
-        if profile is not None and profile.status == "banned":
-            profile.status = "approved"
-
-    if ban.chain_tx:
-        tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
-        if tx:
-            ban.chain_tx = tx
+        if ban.chain_tx:
+            tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+            if tx:
+                ban.chain_tx = tx
 
     await session.commit()
-    await session.refresh(ban)
-    return ban
+    await session.refresh(bans[0])
+    return bans[0]
 
 
 async def apply_decay(

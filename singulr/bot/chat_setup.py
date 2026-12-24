@@ -15,6 +15,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import MessageEntityType
 from telegram.ext import ContextTypes
 
+from singulr.bot.callbacks import answer_callback
 from singulr.config import get_settings
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.db import SessionLocal
@@ -760,7 +761,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
     query = update.callback_query
     if not query or not query.data:
         return
-    await query.answer()
+    await answer_callback(query)
     payload = query.data.removeprefix("chatsetup_")
     role, _, chat_id_str = payload.partition("_")
     try:
@@ -871,7 +872,7 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
     query = update.callback_query
     if not query or not query.data:
         return
-    await query.answer()
+    await answer_callback(query)
     parts = query.data.removeprefix("chatattach_").split("_")
     if len(parts) != 3:
         return
@@ -1083,7 +1084,7 @@ async def on_setup_remove_callback(update: Update, context: ContextTypes.DEFAULT
     query = update.callback_query
     if not query or not query.data or not query.from_user:
         return
-    await query.answer()
+    await answer_callback(query)
     if not query.message or query.message.chat.type != "private":
         return
 

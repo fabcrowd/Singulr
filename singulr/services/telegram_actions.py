@@ -9,10 +9,11 @@ from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import TelegramError
 from telegram.ext import Application
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
-from singulr.services.identity import linked_accounts_for_user
+from singulr.services.identity import find_linked_members, linked_accounts_for_user
 from singulr.copy.member import (
     APPROVE_DM,
     PENDING_DM,
@@ -440,6 +441,48 @@ def _build_log_body(
             ban_fingerprint=ban_fingerprint,
         )
     return body or ""
+
+
+MAX_LINKED_ACCOUNTS = 10
+
+
+async def notify_linked_accounts(
+    app: Application,
+    session: AsyncSession,
+    channel_id: int,
+    user_id: int,
+    *,
+    admin_ops_chat_id: int | None = None,
+) -> None:
+    """List members linked to a banned account in the alerts chat, for the admins to judge."""
+    try:
+        linked = await find_linked_members(session, user_id, channel_id)
+        if not linked:
+            return
+        ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
+        if not ops_chat:
+            return
+        lines = [f"🔗 Linked accounts of banned user {user_id}. They are still members:"]
+        rows = []
+        for account, username, link in linked[:MAX_LINKED_ACCOUNTS]:
+            name = f" (@{username})" if username else ""
+            lines.append(f"• {account}{name}: {link}")
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"Ban {account}", callback_data=f"ban_{channel_id}_{account}"
+                    )
+                ]
+            )
+        if len(linked) > MAX_LINKED_ACCOUNTS:
+            lines.append(f"and {len(linked) - MAX_LINKED_ACCOUNTS} more")
+        await app.bot.send_message(
+            chat_id=ops_chat,
+            text="\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+    except Exception as exc:  # noqa: BLE001 — the ban itself must never fail on this
+        logger.warning("Could not list accounts linked to %s: %s", user_id, exc)
 
 
 async def notify_user_denied(app: Application, user_id: int, reason: str) -> None:
