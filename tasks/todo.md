@@ -12,9 +12,9 @@ Slices:
 
 - [x] A. Admit on approve: `grant_access` approves the pending join request unless the user is already in, then lifts the restriction outside broadcast channels; a Telegram error becomes an `ADMIT_FAILED` alert and "under review" on the verify page; `ban_member` declines a pending request. Check: new tests failed first, then `scripts/verify.ps1` passed (466 pytest, Ruff, 6 Hardhat).
 - [x] B. Shared-host deploy files: `deploy/docker-compose.shared-host.yml` (no published ports, joins the host's proxy network, generated database password, memory caps), `.dockerignore`, `docs/DEPLOY_SHARED_HOST.md`, tests in `tests/test_launch_deploy_artifacts.py`. Check: `docker compose config --quiet` exit 0; the stack started locally on Postgres twice with a blank `BOT_TOKEN`, and `/health` reported `db_ok: true` directly and through a Caddy with the documented site block.
-- [ ] C. Cold review of A and B (three rounds: two rejections fixed, then accepted), pull request, CI green, merge.
-- [ ] D. TelPoker repo: a Caddy site block for Singulr behind an env value, as a pull request there. Rolled out with a poker host update, never by a hand edit on the host.
-- [ ] E. Stage on the VPS with a blank `BOT_TOKEN` (image built on the PC and loaded over SSH).
+- [x] C. Cold review of A and B (three rounds: two rejections fixed, then accepted), pull request 1, CI green, merged as `717910a`. CI first failed on Ruff 0.17.8's larger default rule set; the rule set is now stated in `pyproject.toml`.
+- [ ] D. TelPoker repo: a Caddy site block for Singulr behind an env value, as a pull request there. Rolled out with a poker host update, never by a hand edit on the host. Not started: it is outside this repo, and another session had uncommitted edits to the same compose file on 2026-12-24. Waits for the owner's word.
+- [x] E. Staged on the VPS with a blank `BOT_TOKEN` (image built on the PC and loaded over SSH). `/opt/singulr`, both containers healthy, `/health` `db_ok: true` from inside and from the poker Caddy container, no new host port, poker `healthz` and `readyz` 200 before and after.
 - [ ] F. Owner: a host name with a DNS A record to the VPS, the bot token on the host, the live walkthrough of `docs/PHASE_A_CHECKLIST.md` section 7.
 
 # Launch-ready gaps (2026-07-20)
