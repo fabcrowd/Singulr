@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatMemberStatus, ChatType
@@ -13,7 +14,6 @@ from singulr.config import get_settings
 from singulr.services.identity import linked_accounts_for_user
 from singulr.copy.member import (
     APPROVE_DM,
-    JOIN_DM_TEMPLATE,
     PENDING_DM,
     RESTRICTED_DM,
 )
@@ -49,22 +49,11 @@ async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
         await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
     if chat.type == ChatType.CHANNEL:
         return
+    # Telegram lifts a restriction only when every permission is passed as True.
     await app.bot.restrict_chat_member(
         chat_id=channel_id,
         user_id=user_id,
-        permissions=ChatPermissions(
-            can_send_messages=True,
-            can_send_audios=True,
-            can_send_documents=True,
-            can_send_photos=True,
-            can_send_videos=True,
-            can_send_video_notes=True,
-            can_send_voice_notes=True,
-            can_send_polls=True,
-            can_send_other_messages=True,
-            can_add_web_page_previews=True,
-            can_invite_users=False,
-        ),
+        permissions=ChatPermissions.all_permissions(),
     )
 
 
@@ -103,11 +92,15 @@ async def send_verification_dm(
     channel_name: str,
 ) -> None:
     """DM the user a one-time verification link."""
-    text = JOIN_DM_TEMPLATE.format(channel_name=channel_name, verify_url=verify_url)
+    # HTML, with every value escaped: chat titles may hold any character.
+    text = (
+        f"Finish joining <b>{escape(channel_name, quote=False)}</b>:\n\n"
+        f'<a href="{escape(verify_url)}">Complete verification</a>'
+    )
     await app.bot.send_message(
         chat_id=user_id,
         text=text,
-        parse_mode="Markdown",
+        parse_mode="HTML",
         disable_web_page_preview=False,
     )
 
@@ -124,7 +117,7 @@ async def notify_user_result(
     if approved:
         link = await channel_open_link(app, channel_id) if channel_id else None
         if link:
-            text = f"{APPROVE_DM}\n\n[Open channel]({link})"
+            text = f'{escape(APPROVE_DM, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
         else:
             text = APPROVE_DM
     elif held:
@@ -138,7 +131,7 @@ async def notify_user_result(
         await app.bot.send_message(
             chat_id=user_id,
             text=text,
-            parse_mode="Markdown" if approved and channel_id else None,
+            parse_mode="HTML" if approved and channel_id else None,
         )
     except TelegramError as exc:
         logger.warning("Could not notify user %s: %s", user_id, exc)
@@ -525,8 +518,10 @@ async def log_to_ops_channel(
         "PENDING_REVIEW": "⏳ PENDING REVIEW — action required",
         "BAN_EVASION": "🚫 BAN EVASION DETECTED",
         "BLOCKED": "🛑 BLOCKED",
-        "ELEVATED_RISK": "⚠️ ELEVATED RISK",
+        "ELEVATED_RISK": "⚠️ ELEVATED RISK — admitted",
         "ADMIT_FAILED": "⚠️ COULD NOT ADMIT — action required",
+        "VERIFY_DM_FAILED": "⚠️ VERIFY LINK NOT SENT — action required",
+        "JOIN_BURST": "📈 JOIN BURST",
     }.get(event_type, event_type)
     message_body = _build_log_body(
         event_type,
@@ -553,6 +548,11 @@ async def log_to_ops_channel(
     if user_id and event_type == "ADMIT_FAILED":
         rows.append(
             [InlineKeyboardButton("Approve (retry)", callback_data=f"permit_{channel_id}_{user_id}")]
+        )
+    if user_id and event_type == "ELEVATED_RISK":
+        # The user is already in; the only action left is the existing ban flow.
+        rows.append(
+            [InlineKeyboardButton("Ban", callback_data=f"ban_{channel_id}_{user_id}")]
         )
     if user_id and include_details_button:
         rows.append(

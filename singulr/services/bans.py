@@ -160,6 +160,34 @@ async def record_ban(
     stylo = await session.get(StylometryProfile, telegram_user_id)
     stylo_hash = stylometry_hash(stylo.feature_vector) if stylo and stylo.feature_vector else None
 
+    banned_users = {telegram_user_id, *(p.telegram_user_id for p in profiles)}
+
+    async def _ensure_account_bans() -> None:
+        # A fingerprint holds one row, which may belong to another account. Each banned
+        # account still needs an active ban that a lookup by its Telegram id finds.
+        for user_id in banned_users:
+            found = await session.scalar(
+                select(Ban.id)
+                .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+                .limit(1)
+            )
+            if found is not None:
+                continue
+            await _upsert_ban_for_fingerprint(
+                session,
+                telegram_user_id=user_id,
+                fingerprint_hash=hash_fingerprint(str(user_id)),
+                stylo_hash=stylo_hash,
+                ip_hash=ip_hash,
+                reason=reason,
+                category=category,
+                severity=severity,
+                channel_id=channel_id,
+                device_token_hash=device_token_hash,
+                username_snapshot=username_snapshot,
+                display_name_snapshot=display_name_snapshot,
+            )
+
     if not profiles:
         device_hash = fingerprint_hash or hash_fingerprint(str(telegram_user_id))
         await _upsert_ban_for_fingerprint(
@@ -176,6 +204,7 @@ async def record_ban(
             username_snapshot=username_snapshot,
             display_name_snapshot=display_name_snapshot,
         )
+        await _ensure_account_bans()
         return device_hash
 
     primary_hash = profiles[0].fingerprint_hash
@@ -198,5 +227,6 @@ async def record_ban(
         )
         profile.status = "banned"
 
+    await _ensure_account_bans()
     await session.commit()
     return primary_hash

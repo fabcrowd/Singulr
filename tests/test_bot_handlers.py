@@ -78,14 +78,14 @@ async def test_apply_verification_decision_approve_grants_access(
     grant_access.assert_awaited_once_with(app, 100, 5002)
     notify.assert_awaited_once_with(app, 5002, approved=True, channel_id=100)
     log_channel.assert_awaited_once()
-    log_ops.assert_awaited_once()
+    log_ops.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_apply_verification_decision_flag_holds_without_ban(
+async def test_apply_verification_decision_flag_admits_without_ban(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Flag decision logs elevated risk and holds the user without banning."""
+    """Flag decision admits the user and sends the admins a note without banning."""
     ban_member = AsyncMock()
     grant_access = AsyncMock()
     notify = AsyncMock()
@@ -109,9 +109,8 @@ async def test_apply_verification_decision_flag_holds_without_ban(
     )
 
     ban_member.assert_not_awaited()
-    grant_access.assert_not_awaited()
-    notify.assert_awaited_once()
-    assert notify.await_args.kwargs.get("held") is True
+    grant_access.assert_awaited_once_with(app, 100, 5003)
+    notify.assert_awaited_once_with(app, 5003, approved=True, channel_id=100)
     log_channel.assert_awaited_once()
     log_ops.assert_awaited_once()
 
@@ -134,7 +133,7 @@ async def test_on_join_request_restricts_and_dms_verify_link(
     user = User(id=5004, is_bot=False, first_name="Joiner")
     request = MagicMock()
     request.from_user = user
-    request.chat = Chat(id=-100200, type=ChatType.CHANNEL)
+    request.chat = Chat(id=-100200, type=ChatType.SUPERGROUP)
     update = MagicMock()
     update.chat_join_request = request
     context = MagicMock()

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
+from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatType
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -51,10 +54,15 @@ from singulr.services.telegram_actions import (
 )
 from singulr.services.channel_policy import get_effective_channel_policy
 from singulr.services.join_velocity import record_join_request
-from singulr.services.reverification import require_reverification
+from singulr.services.reverification import (
+    STATUS_APPROVED,
+    STATUS_HELD,
+    require_reverification,
+)
 from singulr.services.social_profile import SocialProfileContext, analyze_social_profile
 from singulr.services.tokens import TokenRateLimitError, create_token
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.watcher import find_watcher_matches
 
@@ -83,17 +91,72 @@ def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
     return settings.channel_id, int(payload)
 
 
+def _rate_limit_text(retry_at: datetime | None) -> str:
+    """Plain-words reply for a user who has used up their verification links."""
+    if retry_at is None:
+        when = "Please try again later"
+    else:
+        minutes = max(1, ceil((retry_at - datetime.now(UTC)).total_seconds() / 60))
+        hours, minutes = divmod(minutes, 60)
+        parts = []
+        if hours:
+            parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+        if minutes:
+            parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
+        when = f"You can ask again in about {' and '.join(parts)}"
+    return (
+        "You have requested too many verification links today. "
+        f"{when}, or contact the channel admin."
+    )
+
+
+async def _admit_and_tell(
+    app: Application, channel_id: int, user_id: int, *, link_in_dm: bool = False
+) -> None:
+    """DM the user that they are in, then admit them; correct the DM if admitting fails.
+
+    The DM goes first because Telegram lets a bot message a join requester only
+    until the request is processed.
+    """
+    link = {"channel_id": channel_id} if link_in_dm else {}
+    await notify_user_result(app, user_id, approved=True, **link)
+    try:
+        await grant_access(app, channel_id, user_id)
+    except TelegramError:
+        await notify_user_result(app, user_id, approved=False, held=True)
+        raise
+
+
+async def _approve_held_profiles(channel_id: int, user_id: int) -> None:
+    """Mark a held user's stored evidence as an approved member's profile."""
+    try:
+        async with SessionLocal() as session:
+            profiles = (
+                await session.scalars(
+                    select(Profile).where(
+                        Profile.telegram_user_id == user_id,
+                        Profile.status == STATUS_HELD,
+                        or_(Profile.channel_id == channel_id, Profile.channel_id.is_(None)),
+                    )
+                )
+            ).all()
+            for profile in profiles:
+                profile.status = STATUS_APPROVED
+            if profiles:
+                await session.commit()
+    except SQLAlchemyError:
+        # The user is already in; the admin still gets the confirmation.
+        logger.exception("Could not mark held profile approved for user %s", user_id)
+
+
 async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
     """Create a verification token and reply with the verify URL."""
     settings = get_settings()
     try:
         async with SessionLocal() as session:
             token = await create_token(session, user_id, channel_id)
-    except TokenRateLimitError:
-        await message.reply_text(
-            "You have requested too many verification links today. "
-            "Please try again later or contact the channel admin."
-        )
+    except TokenRateLimitError as exc:
+        await message.reply_text(_rate_limit_text(exc.retry_at))
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
@@ -191,10 +254,12 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     channel_id = request.chat.id
     user = request.from_user
 
-    try:
-        await restrict_member(context.application, channel_id, user.id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not restrict member: %s", exc)
+    # The Bot API restricts users in supergroups only, never in broadcast channels.
+    if request.chat.type != ChatType.CHANNEL:
+        try:
+            await restrict_member(context.application, channel_id, user.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not restrict member: %s", exc)
 
     title = await get_channel_title(context.application, channel_id)
     display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
@@ -207,7 +272,18 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     except Exception as exc:  # noqa: BLE001 — enrichment must not block joining
         logger.info("Could not inspect profile photo for %s: %s", user.id, exc)
 
-    record_join_request(channel_id)
+    velocity = record_join_request(channel_id)
+    if velocity.burst_started:
+        await log_to_ops_channel(
+            context.application,
+            "JOIN_BURST",
+            channel_id=channel_id,
+            body=(
+                f"{velocity.join_count} join requests in "
+                f"{velocity.window_seconds / 60:g} minutes; "
+                "joiners are still verified one by one"
+            ),
+        )
 
     try:
         async with SessionLocal() as session:
@@ -221,14 +297,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 join_has_profile_photo=has_profile_photo,
                 join_channel_title=title,
             )
-    except TokenRateLimitError:
+    except TokenRateLimitError as limit:
         try:
             await context.application.bot.send_message(
                 chat_id=user.id,
-                text=(
-                    "You have requested too many verification links today. "
-                    "Please try again later or contact the channel admin."
-                ),
+                text=_rate_limit_text(limit.retry_at),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
@@ -239,6 +312,19 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await send_verification_dm(context.application, user.id, url, title)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not DM user %s: %s", user.id, exc)
+        who = display_name or "(no name)"
+        if user.username:
+            who = f"{who} (@{user.username})"
+        await log_to_ops_channel(
+            context.application,
+            "VERIFY_DM_FAILED",
+            channel_id=channel_id,
+            body=(
+                f"I could not send the verification link to {who}, user ID {user.id}.\n"
+                "Their join request is waiting. You can approve it by hand in the "
+                "chat's join requests."
+            ),
+        )
 
 
 async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -380,7 +466,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
         try:
-            await grant_access(context.application, channel_id, user_id)
+            await _admit_and_tell(context.application, channel_id, user_id)
         except TelegramError as exc:
             logger.exception("Could not admit user %s to %s", user_id, channel_id)
             if query.message:
@@ -389,7 +475,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     "the Invite Users and Restrict Members rights, then try again."
                 )
             return
-        await notify_user_result(context.application, user_id, approved=True)
+        await _approve_held_profiles(channel_id, user_id)
         if query.message:
             await query.message.reply_text(
                 f"User {user_id} approved — they can now message the channel."
@@ -401,7 +487,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
         try:
-            await grant_access(context.application, channel_id, user_id)
+            await _admit_and_tell(context.application, channel_id, user_id)
         except TelegramError as exc:
             logger.exception("Could not admit user %s to %s", user_id, channel_id)
             if query.message:
@@ -410,7 +496,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     "the Invite Users and Restrict Members rights, then try again."
                 )
             return
-        await notify_user_result(context.application, user_id, approved=True)
+        await _approve_held_profiles(channel_id, user_id)
         if query.message:
             await query.message.reply_text(
                 f"User {user_id} approved — they can now message the channel."
@@ -740,9 +826,9 @@ async def apply_verification_decision(
 ) -> str:
     """Execute bot action after verification API returns; return the decision that took effect."""
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash)
-    if decision == "approve":
+    if decision in ("approve", "flag"):
         try:
-            await grant_access(app, channel_id, telegram_user_id)
+            await _admit_and_tell(app, channel_id, telegram_user_id, link_in_dm=True)
         except TelegramError as exc:
             logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
             failure_body = (
@@ -761,52 +847,31 @@ async def apply_verification_decision(
                 user_id=telegram_user_id,
             )
             await log_to_channel(app, "ADMIT_FAILED", failure_body, channel_id=channel_id)
-            await notify_user_result(app, telegram_user_id, approved=False, held=True)
             return "pending"
-        await notify_user_result(
-            app, telegram_user_id, approved=True, channel_id=channel_id
-        )
         body = f"User {telegram_user_id} verified successfully."
         if risk_factors and "chain_unavailable" in risk_factors:
             body += (
                 "\n⚠️ On-chain registry was unreachable — the network ban check "
                 "was skipped for this approval."
             )
-        await log_to_ops_channel(
-            app,
-            "APPROVED",
-            channel_id=channel_id,
-            admin_ops_chat_id=admin_ops_chat_id,
-            body=body,
-            user_id=telegram_user_id,
-        )
         await log_to_channel(
             app,
             "APPROVED",
             body,
             channel_id=channel_id,
         )
-    elif decision == "flag":
-        await log_to_channel(
-            app,
-            "ELEVATED_RISK",
-            channel_id=channel_id,
-            user_id=telegram_user_id,
-            reason=reason,
-            risk_factors=risk_factors,
-        )
-        await log_to_ops_channel(
-            app,
-            "ELEVATED_RISK",
-            channel_id=channel_id,
-            admin_ops_chat_id=admin_ops_chat_id,
-            user_id=telegram_user_id,
-            reason=reason,
-            risk_factors=risk_factors,
-            include_details_button=True,
-            ban_history=ban_history,
-        )
-        await notify_user_result(app, telegram_user_id, approved=False, held=True)
+        if decision == "flag":
+            await log_to_ops_channel(
+                app,
+                "ELEVATED_RISK",
+                channel_id=channel_id,
+                admin_ops_chat_id=admin_ops_chat_id,
+                user_id=telegram_user_id,
+                reason=reason,
+                risk_factors=risk_factors,
+                include_details_button=True,
+                ban_history=ban_history,
+            )
     elif decision == "pending":
         await log_to_ops_channel(
             app,

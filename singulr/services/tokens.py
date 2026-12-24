@@ -5,39 +5,49 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.models import VerificationToken
 
-MAX_TOKENS_PER_USER_PER_24H = 3
+MAX_TOKENS_PER_USER_CHANNEL_PER_24H = 5
 
 
 class TokenRateLimitError(Exception):
-    """Raised when a user exceeds the per-day token generation limit."""
+    """Raised when a user exceeds the per-day token generation limit for one chat."""
+
+    def __init__(self, message: str, retry_at: datetime | None = None) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
 
 
-async def _count_recent_tokens(session: AsyncSession, telegram_user_id: int) -> int:
-    """Count tokens issued to this user in the rolling 24-hour window."""
+async def _recent_token_times(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> list[datetime]:
+    """Issue times, oldest first, of this user's tokens for one chat in the last 24 hours."""
     window_start = datetime.now(UTC) - timedelta(hours=24)
-    count = await session.scalar(
-        select(func.count())
-        .select_from(VerificationToken)
+    rows = await session.scalars(
+        select(VerificationToken.created_at)
         .where(
             VerificationToken.telegram_user_id == telegram_user_id,
+            VerificationToken.channel_id == channel_id,
             VerificationToken.created_at >= window_start,
         )
+        .order_by(VerificationToken.created_at)
     )
-    return int(count or 0)
+    return list(rows.all())
 
 
-async def _invalidate_stale_tokens(session: AsyncSession, telegram_user_id: int) -> None:
-    """Mark unused tokens for this user consumed so only the latest link works."""
+async def _invalidate_stale_tokens(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> None:
+    """Mark unused tokens for this user and chat consumed so only the latest link works."""
     rows = (
         await session.scalars(
             select(VerificationToken).where(
                 VerificationToken.telegram_user_id == telegram_user_id,
+                VerificationToken.channel_id == channel_id,
                 VerificationToken.used.is_(False),
             )
         )
@@ -60,12 +70,18 @@ async def create_token(
     join_channel_title: str | None = None,
 ) -> str:
     """Create a single-use verification token."""
-    if await _count_recent_tokens(session, telegram_user_id) >= MAX_TOKENS_PER_USER_PER_24H:
+    issued = await _recent_token_times(session, telegram_user_id, channel_id)
+    if len(issued) >= MAX_TOKENS_PER_USER_CHANNEL_PER_24H:
+        oldest_counted = issued[-MAX_TOKENS_PER_USER_CHANNEL_PER_24H]
         raise TokenRateLimitError(
-            f"User {telegram_user_id} exceeded {MAX_TOKENS_PER_USER_PER_24H} tokens per 24h"
+            f"User {telegram_user_id} exceeded {MAX_TOKENS_PER_USER_CHANNEL_PER_24H} "
+            f"tokens per 24h for chat {channel_id}",
+            # SQLite returns naive UTC timestamps.
+            retry_at=oldest_counted.replace(tzinfo=oldest_counted.tzinfo or UTC)
+            + timedelta(hours=24),
         )
 
-    await _invalidate_stale_tokens(session, telegram_user_id)
+    await _invalidate_stale_tokens(session, telegram_user_id, channel_id)
 
     settings = get_settings()
     token = secrets.token_urlsafe(32)

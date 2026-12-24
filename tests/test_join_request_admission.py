@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from telegram import ChatPermissions
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, TimedOut
 
@@ -65,8 +66,7 @@ async def test_grant_access_approves_then_lifts_restriction() -> None:
     kwargs = app.bot.restrict_chat_member.await_args.kwargs
     assert kwargs["chat_id"] == CHANNEL_ID
     assert kwargs["user_id"] == USER_ID
-    assert kwargs["permissions"].can_send_messages is True
-    assert kwargs["permissions"].can_invite_users is False
+    assert kwargs["permissions"] == ChatPermissions.all_permissions()
     assert [c[0] for c in order.mock_calls] == [
         "approve_chat_join_request",
         "restrict_chat_member",
@@ -196,7 +196,10 @@ async def test_approve_decision_alerts_ops_when_admission_fails(
     assert result == "pending"
     log_ops.assert_awaited_once()
     assert log_ops.await_args.args[1] == "ADMIT_FAILED"
-    notify.assert_awaited_once_with(app, 5002, approved=False, held=True)
+    assert notify.await_args_list == [
+        call(app, 5002, approved=True, channel_id=100),
+        call(app, 5002, approved=False, held=True),
+    ]
     log_channel.assert_awaited_once()
     assert log_channel.await_args.args[1] == "ADMIT_FAILED"
     assert log_channel.await_args.args[2] == log_ops.await_args.kwargs["body"]
@@ -245,7 +248,10 @@ async def test_callback_reports_admission_failure_to_admin(
 
     query.message.reply_text.assert_awaited_once()
     assert "Could not admit" in query.message.reply_text.await_args.args[0]
-    notify.assert_not_awaited()
+    assert notify.await_args_list == [
+        call(context.application, 501, approved=True),
+        call(context.application, 501, approved=False, held=True),
+    ]
 
 
 @pytest.mark.asyncio
@@ -380,6 +386,7 @@ async def test_submit_reports_pending_when_admission_fails(
                 {"key": "e", "down": 3200, "up": 3280, "flight": 720},
             ],
             "privacy_accepted": True,
+            "env_flags": {},
             "challenge_proof": proof,
         },
     )

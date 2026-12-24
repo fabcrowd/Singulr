@@ -142,7 +142,7 @@ async def test_profile_details_show_linked_accounts(monkeypatch: pytest.MonkeyPa
 @pytest.mark.asyncio
 async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Approval during a chain outage tells admins the network check was skipped."""
-    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")
+    monkeypatch.setenv("LOG_CHANNEL_ID", "-100999888")
     get_settings.cache_clear()
     app = _mock_app()
     grant_access = AsyncMock()
@@ -162,7 +162,7 @@ async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.Monkey
     grant_access.assert_awaited_once_with(app, 42, 603)
     texts = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
     assert any("on-chain registry" in text.lower() for text in texts)
-    assert all("on-chain registry" in text.lower() for text in texts if "APPROVED" in text)
+    assert all("on-chain registry" in text.lower() for text in texts if "VERIFIED" in text)
 
 
 @pytest.mark.asyncio
