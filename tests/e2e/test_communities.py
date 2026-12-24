@@ -53,7 +53,7 @@ def _dashboard(community) -> None:
     fake = community.fake
     before = len(fake.messages(community.admin))
     fake.send(community.admin, "/setup")
-    a.wait_new(fake, community.admin, before, "Setup complete")
+    a.wait_new(fake, community.admin, before, "Current setup")
 
 
 def test_x13_forged_callbacks_for_the_other_community(app, fake):
@@ -92,7 +92,8 @@ def test_x15_attach_the_other_communitys_chat(app, fake):
         f"chatattach_log_{two.b.log}_{two.a.protected}",
     ):
         said[data] = _forge(two.a, data, chat_id=two.a.admin)
-    taken = {d: t for d, t in said.items() if any("set as" in x for x in t)}
+    attached = ("now go to", "now keeps the record", "is now protected")
+    taken = {d: t for d, t in said.items() if any(w in x for x in t for w in attached)}
     user = a.new_user(fake)
     a.settle(fake)
     before = len(fake.messages(two.b.log))

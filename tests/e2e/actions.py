@@ -157,29 +157,29 @@ def install(
 
     protected = fake.create_chat(chat_type, title, owner_id=admin)
     fake.set_bot(protected, by_user_id=admin, rights=rights_for(chat_type))
-    press_and_wait(fake, admin, f"chatsetup_channel_{protected}", "protected channel")
+    # One tap protects the chat and hands over the invite link; the rest is optional.
+    shared = press_and_wait(fake, admin, f"chatsetup_channel_{protected}", "is now protected")
+    found = LINK_IN_TEXT.search(shared.text)
+    assert found, f"no invite link in the answer to Protect this chat: {shared.text!r}"
+    link = found.group()
 
     alerts = admin
     if alerts_chat:
         alerts = fake.create_chat("supergroup", f"{short} Staff", owner_id=admin)
         fake.set_bot(alerts, by_user_id=admin)
-        press_and_wait(fake, admin, f"chatsetup_ops_{alerts}", "Admin alerts group")
+        press_and_wait(fake, admin, f"chatsetup_ops_{alerts}", "now go to")
     else:
         preset = None
 
     log = fake.create_chat("channel", f"{short} Audit", owner_id=admin)
     fake.set_bot(log, by_user_id=admin, rights=("can_post_messages",))
-    press_and_wait(fake, admin, f"chatsetup_log_{log}", "Log chat")
+    press_and_wait(fake, admin, f"chatsetup_log_{log}", "now keeps the record")
 
-    before = len(fake.messages(admin))
     if preset is not None:
+        fake.send(admin, "/security")
         for data in wizard_steps(preset):
             press(fake, admin, data)
         fake.wait_for_message(admin, "Security settings saved")
-    else:
-        fake.send(admin, "/setup")
-        press(fake, admin, f"setup_link_{protected}")
-    link = invite_link(fake, admin, before)
     return Community(fake, chat_type, title, admin, protected, alerts, log, invite=link)
 
 

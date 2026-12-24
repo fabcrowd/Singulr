@@ -82,49 +82,25 @@ class Admin:
         self.fake.set_bot(chat, by_user_id=self.user, rights=rights)
         return chat
 
-    def install(self, rights: tuple[str, ...], *, wizard: bool, **chat_options):
-        """Follow the bot to the end; return (protected chat, alerts chat, invite link)."""
+    def install(self, rights: tuple[str, ...], **chat_options) -> tuple[int, str, str]:
+        """One chat, one tap. Return (protected chat, the answer to the tap, the invite link)."""
         before = self.command("/start")
-        guide = self.says("Install Singulr", after=before)
-        assert "Add " in guide and "Protected channel" in guide, guide
+        guide = self.says("Install me in your chat", after=before)
+        assert "Protect this chat" in guide and "That is all you need" in guide, guide
 
         before = self.count()
         protected = self.add_bot(self.chat_type, TITLE, rights, **chat_options)
-        self.says("What role should this chat play?", after=before)
-        before = self.tap("Protected channel")
-        step = self.says("registered as your protected channel", after=before)
-        assert "Admin alerts group" in step and "add me" in step, f"no next step: {step!r}"
-
-        before = self.count()
-        alerts = self.add_bot("supergroup", "Harbor Staff", ())
-        self.says("Harbor Staff", after=before)
-        before = self.tap("Admin alerts group")
-        step = self.says("set as Admin alerts group", after=before)
-        assert "Log chat" in step and "add me" in step, f"no next step: {step!r}"
-
-        before = self.count()
-        self.add_bot("channel", "Harbor Audit", ("can_post_messages",))
-        self.says("Harbor Audit", after=before)
-        before = self.tap("Log chat")
-        done = self.says("set as Log chat", after=before)
-        assert "Setup complete" in done and "I make your invite link" in done, done
-        assert "next message" in done, done
-        self.says("Step 1 of", after=before)
-
-        if wizard:
-            for label in WIZARD:
-                self.tap(label)
-            self.says("Security settings saved")
-        else:
-            self.command("/setup")
-            self.tap("Get invite link")
+        self.says("What is this chat for?", after=before)
+        before = self.tap("Protect this chat")
+        done = self.says("is now protected", after=before)
         link = None
         if "can_invite_users" in rights:
-            link = a.invite_link(self.fake, self.user)
+            found = a.LINK_IN_TEXT.search(done)
+            assert found, f"one tap should end with a usable link: {done!r}"
+            link = found.group()
         else:
-            self.says("I could not make the invite link")
-        self.record()
-        return protected, alerts, link
+            assert "I could not make the invite link" in done, done
+        return protected, done, link
 
     def write(self, row: str) -> None:
         self.record()
@@ -135,25 +111,99 @@ class Admin:
         )
 
 
-def _join_is_admitted(fake, admin: Admin, protected: int, alerts: int, link: str) -> None:
-    community = a.Community(
-        fake, admin.chat_type, TITLE, admin.user, protected, alerts, invite=link
+def _community(fake, admin: Admin, protected: int, link: str, alerts: int = 0) -> a.Community:
+    return a.Community(
+        fake, admin.chat_type, TITLE, admin.user, protected, alerts or admin.user, invite=link
     )
+
+
+def _join_is_admitted(fake, admin: Admin, protected: int, link: str, alerts: int = 0) -> None:
+    community = _community(fake, admin, protected, link, alerts)
+    a.settle(fake)
     before = admin.count()
     user, answer = a.join_by_api(community)
     assert answer.decision == "approve", answer
-    a.assert_outcome(community, user, "ADMIT", "the first joiner after install")
-    assert admin.count() == before, "the admin's DM got a message for a join"
+    a.assert_outcome(community, user, "ADMIT", "the first joiner after install", since=before)
+    assert admin.count() == before, "the admin's DM got a message for an ordinary join"
 
 
-@pytest.mark.parametrize("wizard", [True, False], ids=["balanced-wizard", "no-wizard"])
+def _hold_reaches(fake, admin: Admin, protected: int, link: str, alerts: int = 0) -> None:
+    """A second account on the first one's device: the card arrives where decisions go."""
+    community = _community(fake, admin, protected, link, alerts)
+    device = a.Device()
+    a.join_by_api(community, device)
+    a.settle(fake)
+    since = len(fake.messages(community.alerts))
+    second, answer = a.join_by_api(community, device, first_name="Sam")
+    a.assert_outcome(community, second, "HOLD", f"R6 ({answer})", since=since)
+    a.press_and_wait(
+        fake, admin.user, f"permit_{protected}_{second}", "Approved",
+        chat_id=community.alerts,
+    )
+    assert fake.member(protected, second)["status"] == "member"
+
+
 @pytest.mark.parametrize("chat_type", ["supergroup", "channel"])
-def test_admin_installs(chat_type, wizard, app, fake, row_name):
+def test_one_chat_install(chat_type, app, fake, row_name):
     admin = Admin(fake, chat_type)
     try:
-        protected, alerts, link = admin.install(a.rights_for(chat_type), wizard=wizard)
+        protected, done, link = admin.install(a.rights_for(chat_type))
+        assert "comes to you here" in done, done
+        assert "Still needed" not in done and "Setup complete" not in done, done
+        a.settle(fake)
+        admin.record()
+        assert not [t for t in admin.heard if "Step 1 of" in t], "/security started by itself"
         assert not [t for t in admin.heard if "Warning:" in t or "I am missing" in t], admin.heard
-        _join_is_admitted(fake, admin, protected, alerts, link)
+        _join_is_admitted(fake, admin, protected, link)
+        _hold_reaches(fake, admin, protected, link)
+    finally:
+        admin.write(row_name)
+
+
+@pytest.mark.parametrize("chat_type", ["supergroup", "channel"])
+def test_optional_chats_attached_afterwards(chat_type, app, fake, row_name):
+    admin = Admin(fake, chat_type)
+    try:
+        protected, _, link = admin.install(a.rights_for(chat_type))
+        before = admin.count()
+        alerts = admin.add_bot("supergroup", "Harbor Staff", ())
+        admin.says("Harbor Staff", after=before)
+        before = admin.tap("Alerts group")
+        said = admin.says("now go to", after=before)
+        assert said == f"Alerts for {TITLE} now go to Harbor Staff.", said
+        before = admin.count()
+        log = admin.add_bot("channel", "Harbor Audit", ("can_post_messages",))
+        admin.says("Harbor Audit", after=before)
+        before = admin.tap("Log chat")
+        said = admin.says("now keeps the record", after=before)
+        assert said == f"Harbor Audit now keeps the record for {TITLE}.", said
+        before = admin.command("/setup")
+        status = admin.says("Current setup", after=before)
+        assert "Harbor Staff" in status and "Harbor Audit" in status, status
+        _hold_reaches(fake, admin, protected, link, alerts)
+        a.settle(fake)
+        assert [m for m in fake.messages(log) if "VERIFIED" in m.text], "nothing in the log chat"
+    finally:
+        admin.write(row_name)
+
+
+@pytest.mark.parametrize("chat_type", ["supergroup", "channel"])
+def test_security_on_demand(chat_type, app, fake, row_name):
+    admin = Admin(fake, chat_type)
+    try:
+        protected, _, link = admin.install(a.rights_for(chat_type))
+        admin.command("/security")
+        for label in WIZARD:
+            admin.tap(label)
+        admin.says("Security settings saved")
+        before = admin.command("/setup")
+        status = admin.says("Current setup", after=before)
+        assert "Level" in status, status
+        a.settle(fake)
+        admin.record()
+        links = {found.group() for t in admin.heard for found in a.LINK_IN_TEXT.finditer(t)}
+        assert links == {link}, f"the wizard should send no second link: {links}"
+        _join_is_admitted(fake, admin, protected, link)
     finally:
         admin.write(row_name)
 
@@ -171,8 +221,9 @@ def test_missing_right_is_reported(chat_type, right, words, app, fake, row_name)
     admin = Admin(fake, chat_type)
     rights = tuple(r for r in a.rights_for(chat_type) if r != right)
     try:
-        protected, alerts, _ = admin.install(rights, wizard=True)
+        protected, _, _ = admin.install(rights)
         # The install guide lists the rights for everyone; a report has to be its own message.
+        admin.says("I am missing")
         reports = [
             t for t in admin.heard
             if "I am missing" in t and words in t.lower() and TITLE in t
@@ -181,11 +232,11 @@ def test_missing_right_is_reported(chat_type, right, words, app, fake, row_name)
         admin.note(f"turns on {right}")
         fake.set_bot(protected, by_user_id=admin.user, rights=a.rights_for(chat_type))
         before = admin.command("/setup")
-        status = admin.says("Setup complete", after=before)
+        status = admin.says("Current setup", after=before)
         assert "I am missing" not in status, status
         before = admin.tap("Get invite link")
         admin.says("Here is the invite link", after=before)
-        _join_is_admitted(fake, admin, protected, alerts, a.invite_link(fake, admin.user, before))
+        _join_is_admitted(fake, admin, protected, a.invite_link(fake, admin.user, before))
     finally:
         admin.write(row_name)
 
@@ -202,14 +253,16 @@ def test_missing_right_is_reported(chat_type, right, words, app, fake, row_name)
 def test_public_chat_warning(chat_type, options, words, app, fake, row_name):
     admin = Admin(fake, chat_type)
     try:
-        admin.install(a.rights_for(chat_type), wizard=True, **options)
+        admin.install(a.rights_for(chat_type), **options)
         if words:
             warning = admin.says("Warning:")
             assert words in warning and "@harbor_public" in warning, warning
         else:
             # A later command is answered only after the link and any warning are out.
             before = admin.command("/help")
-            admin.says("Other commands", after=before)
+            admin.says("Install me in your chat", after=before)
+        a.settle(fake)
+        admin.record()
         warnings = [t for t in admin.heard if "Warning:" in t]
         assert len(warnings) == (1 if words else 0), warnings
     finally:
@@ -219,7 +272,8 @@ def test_public_chat_warning(chat_type, options, words, app, fake, row_name):
 def test_right_turned_off_later_is_reported(app, fake, row_name):
     admin = Admin(fake, "supergroup")
     try:
-        protected, _, _ = admin.install(a.rights_for("supergroup"), wizard=True)
+        protected, _, _ = admin.install(a.rights_for("supergroup"))
+        a.settle(fake)
         before = admin.count()
         admin.note("turns off Invite Users for the bot")
         fake.set_bot(protected, by_user_id=admin.user,

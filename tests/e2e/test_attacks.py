@@ -342,7 +342,7 @@ HOSTILE_NAME = '[tap](http://evil.example) <a href="http://evil.example">me</a> 
 def test_x18_hostile_titles_and_names(chat_type, app, fake):
     community = a.install(fake, chat_type, title=HOSTILE_TITLE, short=HOSTILE[:22])
     fake.send(community.admin, "/setup")
-    fake.wait_for_message(community.admin, "Setup complete \u2014")
+    fake.wait_for_message(community.admin, "Current setup")
     device = a.Device()
     user, answer = a.join_by_api(community, device, first_name=HOSTILE_NAME)
     invite = fake.messages(user)[0]

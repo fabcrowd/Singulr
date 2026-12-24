@@ -86,7 +86,7 @@ def test_another_communitys_admin_cannot_decide_an_appeal(app, fake):
     # A forged press rides on a message with buttons; give their admin one in private.
     mark = len(fake.messages(other.admin))
     fake.send(other.admin, "/setup")
-    a.wait_new(fake, other.admin, mark, "Setup complete")
+    a.wait_new(fake, other.admin, mark, "Current setup")
     # They can see the card: a plain member of this community's alerts chat.
     fake.set_member(community.alerts, other.admin, by_user_id=community.admin, status="member")
     for data in buttons.values():

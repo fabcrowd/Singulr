@@ -39,9 +39,18 @@ _INHERITED_ENV = (
 
 
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """A random unused port below the range the system hands to outgoing connections.
+
+    A port from bind(0) was taken again by another worker before the child could listen.
+    """
+    while True:
+        port = 20_000 + secrets.randbelow(12_000)
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
 
 
 def child_env(extra: dict[str, str]) -> dict[str, str]:
