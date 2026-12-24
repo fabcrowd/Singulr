@@ -167,6 +167,9 @@ class FakeTelegramClient:
     def block(self, user_id: int) -> None:
         self._call("POST", f"/users/{user_id}/block")
 
+    def unblock(self, user_id: int) -> None:
+        self._call("DELETE", f"/users/{user_id}/block")
+
     def calls(self) -> list[dict]:
         return self._call("GET", "/calls")
 

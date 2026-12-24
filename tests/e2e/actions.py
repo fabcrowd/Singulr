@@ -261,6 +261,23 @@ def settle(fake: FakeTelegramClient, quiet: float = 0.7, limit: float = 20) -> N
             seen, since = now, time.monotonic()
 
 
+def being_let_in(message: str) -> bool:
+    """The joiner is told they are being let in, without a claim that they already are."""
+    said = message.lower()
+    return "letting you into" in said and "you're in" not in said and "you are in " not in said
+
+
+def told_approved(message: str) -> bool:
+    """The DM a joiner gets when an admin approves them."""
+    return "An admin approved your request" in message and being_let_in(message)
+
+
+def told_not_let_in(message: str) -> bool:
+    """The DM after an approval failed: not in yet, and the admins have it."""
+    said = message.lower()
+    return "could not let you in yet" in said and "admins have been told" in said
+
+
 def outcome_problems(
     community: Community, user: int, expected: str, *, since: int = 0,
 ) -> list[str]:
@@ -285,7 +302,8 @@ def outcome_problems(
     if expected in ("ADMIT", "ADMIT+NOTE"):
         need(member["status"] == "member", f"not a member (status {member['status']})")
         need(not pending, "join request still open")
-        need("You're in" in last, f"user was last told {last!r}")
+        # Sent before the approval, so it says they are being let in, never that they are in.
+        need(being_let_in(last), f"user was last told {last!r}")
         if expected == "ADMIT":
             need(not cards, f"admins got {len(cards)} message(s) about an ordinary admission")
         else:

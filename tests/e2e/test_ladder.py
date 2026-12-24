@@ -88,7 +88,7 @@ def test_e3_storage_cleared_other_network(preset, member, app, fake, web):
         other, _ = _come_back(community, _fresh(web, community, banned))
         if preset != "open":
             a.press_and_wait(
-                fake, community.admin, f"permit_{community.protected}_{other}", "approved",
+                fake, community.admin, f"permit_{community.protected}_{other}", "Approved",
                 chat_id=community.alerts,
             )
         assert fake.member(community.protected, other)["status"] == "member"

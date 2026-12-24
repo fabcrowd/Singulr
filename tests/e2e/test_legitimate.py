@@ -85,7 +85,7 @@ def test_l5_same_phone_model_as_a_banned_person(name, app, fake, web, row_name):
     a.observe(row_name, f"FingerprintJS ids of the banned {name} context and another: {ids}")
     a.assert_outcome(community, first, "HOLD", f"L5/R4a, no member has that phone, ids {ids}")
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{first}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{first}", "Approved",
         chat_id=community.alerts,
     )
     second, seen = _browser_join(community, web, profile, two)

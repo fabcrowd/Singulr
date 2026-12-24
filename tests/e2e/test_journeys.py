@@ -86,14 +86,14 @@ def test_hold_then_approve(chat_type, name, app, fake, web):
     )
     assert "sam_second" in details.text, details.text
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{second}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{second}", "Approved",
         chat_id=community.alerts,
     )
     member = fake.member(community.protected, second)
     assert member["status"] == "member", a.describe(community, second)
     assert second not in fake.pending_requests(community.protected)
-    assert "You're in" in a.dms(fake, second)[-1], (
-        f"approved, but never told they are in: {a.dms(fake, second)}"
+    assert a.told_approved(a.dms(fake, second)[-1]), (
+        f"approved, but not told they are being let in: {a.dms(fake, second)}"
     )
 
 
@@ -142,25 +142,23 @@ def test_admit_failed_then_retry(chat_type, name, app, fake, web, row_name):
     assert page.evaluate(a.SHOWN) == "pending", a.describe(community, user)
     assert user in fake.pending_requests(community.protected)
     assert fake.member(community.protected, user)["status"] != "member"
-    assert "under review" in a.dms(fake, user)[-1].lower(), a.dms(fake, user)
+    assert a.told_not_let_in(a.dms(fake, user)[-1]), a.dms(fake, user)
     a.settle(fake)
     cards = [m for m in a.alerts_about(community, user) if "COULD NOT ADMIT" in m.text]
     assert len(cards) == 1, a.describe(community, user)
     assert "Invite Users" in cards[0].text and "Approve (retry)" in cards[0].text, cards[0].text
     assert f"permit_{community.protected}_{user}" in cards[0].buttons, cards[0].buttons
-    if any("You're in" in text for text in a.dms(fake, user)):
-        a.observe(row_name, "admit failed, yet the user was first told: "
-                  f"{a.dms(fake, user)[1:]!r}")
+    assert not [t for t in a.dms(fake, user) if "you're in" in t.lower()], a.dms(fake, user)
 
     fake.set_bot(community.protected, by_user_id=community.admin, rights=a.rights_for(chat_type))
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{user}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{user}", "Approved",
         chat_id=community.alerts,
     )
     assert fake.member(community.protected, user)["status"] == "member", a.describe(community, user)
     assert user not in fake.pending_requests(community.protected)
-    assert "You're in" in a.dms(fake, user)[-1], (
-        f"approved, but never told they are in: {a.dms(fake, user)}"
+    assert a.told_approved(a.dms(fake, user)[-1]), (
+        f"approved, but not told they are being let in: {a.dms(fake, user)}"
     )
 
 

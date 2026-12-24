@@ -134,7 +134,7 @@ def test_second_press_says_already_done(button, app, fake):
     community = a.install(fake)
     held = _held(community)
     data = f"{button}_{community.protected}_{held}"
-    first = "approved" if button == "permit" else "denied and banned"
+    first = "Approved" if button == "permit" else "denied and banned"
     a.press_and_wait(fake, community.admin, data, first, chat_id=community.alerts)
     member = fake.member(community.protected, held)
     before = len(fake.messages(community.alerts))
@@ -150,7 +150,7 @@ def test_no_alerts_chat_alerts_go_to_the_installer(app, fake):
     card = a.alerts_about(community, held)
     assert len(card) == 1, a.describe(community, held)
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{held}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{held}", "Approved",
         chat_id=community.admin,
     )
     assert fake.member(community.protected, held)["status"] == "member"
@@ -200,7 +200,10 @@ def test_held_person_gone_in_telegram_leaves_held(how, app, fake):
 def test_other_community_removes_the_bot_while_a_check_is_pending(decision, start_app, fake):
     # The first chats the fake makes are A's; A is the primary chat of the deployment,
     # so anything that falls back to the global settings would reach A.
-    start_app(CHANNEL_ID="-1001000000001", ADMIN_OPS_CHAT_ID="-1001000000002")
+    start_app(
+        CHANNEL_ID="-1001000000001", ADMIN_OPS_CHAT_ID="-1001000000002",
+        LOG_CHANNEL_ID="-1001000000003",
+    )
     first = a.install(fake, title="Harbor Readers")
     assert (first.protected, first.alerts) == (-1001000000001, -1001000000002)
     other = a.install(fake, title="Cedar Club", admin_name="Robin", short="Cedar")

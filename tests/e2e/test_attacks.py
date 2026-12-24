@@ -143,8 +143,19 @@ def test_x6_oversize_requests(app, fake):
     results["1 MB visitor_id at precheck"] = a.precheck(
         link, a.Device(), visitor_id=big
     ).status_code
-    wrong = {label: status for label, status in results.items() if not 400 <= status < 500}
-    assert not wrong, f"X6: not refused with a 4xx: {wrong} (all: {results})"
+    expected = dict.fromkeys(results, 413)  # over the body cap
+    link = a.ask_to_join(community, a.new_user(fake))
+    results["129-character visitor_id"] = a.precheck(
+        link, a.Device(), visitor_id="v" * 129
+    ).status_code
+    results["513-character renderer"] = a.api_verify(
+        a.ask_to_join(community, a.new_user(fake)),
+        env_flags=a.OK_ENV | {"webgl_renderer": "r" * 513},
+    ).status
+    expected |= {"129-character visitor_id": 422, "513-character renderer": 422}
+    wrong = {label: (status, expected[label]) for label, status in results.items()
+             if status != expected[label]}
+    assert not wrong, f"X6: wrong status (got, wanted): {wrong}"
     assert "Traceback" not in app.log_text()
 
 
@@ -345,7 +356,7 @@ def test_x18_hostile_titles_and_names(chat_type, app, fake):
     )
     assert HOSTILE_NAME in details.text, details.text
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{second}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{second}", "Approved",
         chat_id=community.alerts,
     )
     failed = [(c["method"], c["description"]) for c in fake.calls() if not c["ok"]]
@@ -358,9 +369,6 @@ def test_x18_hostile_titles_and_names(chat_type, app, fake):
     assert not injected, injected
 
 
-LOSSES = ["invite", "restrict"]
-
-
 def _lose(community, what: str) -> None:
     fake = community.fake
     if what == "bot-removed":
@@ -370,49 +378,70 @@ def _lose(community, what: str) -> None:
             lambda: fake._call("GET", "/status")["queued_updates"] == 0,
         )
         return
-    gone = "can_invite_users" if what == "invite" else "can_restrict_members"
+    gone = "can_invite_users" if what == "invite" else "can_restrict_members"  # "Ban Users"
     rights = tuple(r for r in a.rights_for(community.chat_type) if r != gone)
     fake.set_bot(community.protected, by_user_id=community.admin, rights=rights)
 
 
 @pytest.mark.parametrize("when", ["before-the-page", "while-typing"])
-@pytest.mark.parametrize("what", LOSSES)
-def test_x19_bot_loses_a_right_mid_flow(what, when, app, fake, row_name):
+def test_x19_bot_loses_a_right_mid_flow(when, app, fake, row_name):
     community = a.install(fake)
     user = a.new_user(fake)
     link = a.ask_to_join(community, user)
     if when == "before-the-page":
-        _lose(community, what)
+        _lose(community, "invite")
         answer = a.api_verify(link)
     else:
-        answer = a.api_verify(link, between=lambda: _lose(community, what))
+        answer = a.api_verify(link, between=lambda: _lose(community, "invite"))
     a.settle(fake)
-    a.observe(row_name, f"{what} {when}: page decision {answer.decision!r}, DMs "
+    a.observe(row_name, f"{when}: page decision {answer.decision!r}, DMs "
               f"{a.dms(fake, user)[1:]!r}, alerts "
               f"{[m.text for m in a.alerts_about(community, user)]!r}")
     state = a.describe(community, user)
-    member = fake.member(community.protected, user)
-    can_take_part = member["status"] == "member" or (
-        member["status"] == "restricted" and member.get("can_send_messages") is True
-    )
     told_in = [t for t in a.dms(fake, user) if "you're in" in t.lower() or "you are in" in t.lower()]
-    assert can_take_part or not told_in, f"X19: told {told_in} while unable to take part. {state}"
-    if what == "restrict" and can_take_part:
-        # Approving needs no restrict right any more, so this loss may not fail anything.
-        assert answer.decision == "approve" and told_in, f"X19: let in but told {answer}. {state}"
-        return
+    assert not told_in, f"X19: told {told_in} while not in the chat. {state}"
     assert answer.decision == "pending", f"X19: the page was told {answer}. {state}"
-    assert "under review" in a.dms(fake, user)[-1].lower(), f"X19: {state}"
+    assert a.told_not_let_in(a.dms(fake, user)[-1]), f"X19: {state}"
     cards = [m for m in a.alerts_about(community, user)
              if f"permit_{community.protected}_{user}" in m.buttons]
     assert cards, f"X19: the admins were not told what to tap. {state}"
     fake.set_bot(community.protected, by_user_id=community.admin,
                  rights=a.rights_for(community.chat_type))
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{user}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{user}", "Approved",
         chat_id=community.alerts,
     )
     assert fake.member(community.protected, user)["status"] == "member", state
+
+
+def test_x19_lost_ban_right_does_not_stop_admissions(app, fake):
+    community = a.install(fake)
+    link_user = a.new_user(fake)
+    link = a.ask_to_join(community, link_user)
+    _lose(community, "ban")
+    user, answer = a.join_by_api(community, first_name=a.NOTED_NAME)
+    a.assert_outcome(community, user, "ADMIT+NOTE", f"X19, no Ban Users right ({answer})")
+    a.assert_outcome(community, link_user, "ADMIT", f"({a.api_verify(link, a.Device())})")
+    a.press_and_wait(
+        fake, community.admin, f"ban_{community.protected}_{user}", "choose category",
+        chat_id=community.alerts,
+    )
+    a.press_and_wait(
+        fake, community.admin, a.offered(fake, community.alerts, "ban_cat_spam_"),
+        "choose severity", chat_id=community.alerts,
+    )
+    last = a.offered(fake, community.alerts, "ban_sev_high_")
+    before = len(fake.messages(community.alerts))
+    calls = len(fake.calls())
+    a.press(fake, community.admin, last, chat_id=community.alerts)
+    fake.wait_for("the bot to try the ban", lambda: any(
+        c["method"] == "banChatMember" for c in fake.calls()[calls:]))
+    a.settle(fake, quiet=2)
+    replies = [m.text for m in fake.messages(community.alerts)[before:]]
+    assert any("Ban Users" in text for text in replies), (
+        f"the ban failed for want of the Ban Users switch and the admin was told: {replies}"
+    )
+    assert fake.member(community.protected, user)["status"] == "member"
 
 
 @pytest.mark.parametrize("when", ["before-the-page", "while-typing"])
@@ -464,11 +493,11 @@ def test_x19_right_lost_before_admin_approves(app, fake, row_name):
     assert held in fake.pending_requests(community.protected)
     a.observe(row_name, f"approve without the right: admin reads {reply.text!r}; the user's "
               f"DMs are {a.dms(fake, held)[1:]!r}")
-    assert "under review" in a.dms(fake, held)[-1].lower(), a.dms(fake, held)
+    assert a.told_not_let_in(a.dms(fake, held)[-1]), a.dms(fake, held)
     fake.set_bot(community.protected, by_user_id=community.admin,
                  rights=a.rights_for(community.chat_type))
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{held}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{held}", "Approved",
         chat_id=community.alerts,
     )
     assert fake.member(community.protected, held)["status"] == "member"
@@ -484,7 +513,7 @@ def test_x20_restart_then_same_link(app, fake):
     a.assert_outcome(community, second, "HOLD", f"X20, restart while typing ({answer})")
     app.restart()
     a.press_and_wait(
-        fake, community.admin, f"permit_{community.protected}_{second}", "approved",
+        fake, community.admin, f"permit_{community.protected}_{second}", "Approved",
         chat_id=community.alerts,
     )
     assert fake.member(community.protected, second)["status"] == "member"

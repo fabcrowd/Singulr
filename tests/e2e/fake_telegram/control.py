@@ -204,6 +204,11 @@ def control_router(state: State) -> APIRouter:
         state.blocked.add(user_id)
         return {}
 
+    @router.delete("/users/{user_id}/block")
+    async def unblock(user_id: int) -> dict:
+        state.blocked.discard(user_id)
+        return {}
+
     @router.post("/messages")
     async def user_message(body: UserMessageBody) -> dict:
         """A person writes to the bot in private (chat_id omitted) or in a group."""

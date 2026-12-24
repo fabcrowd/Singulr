@@ -172,6 +172,8 @@ def fake(tmp_path):
     client = FakeTelegramClient(server.url)
     try:
         yield client
+        restricted = [c["params"] for c in client.calls() if c["method"] == "restrictChatMember"]
+        assert not restricted, f"the bot must restrict nobody, yet it called: {restricted}"
     finally:
         client.close()
         server.stop()
