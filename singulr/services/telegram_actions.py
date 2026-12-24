@@ -739,7 +739,7 @@ async def _send_not_shown_summary(app: Application, channel_id: int) -> None:
             app,
             channel_id,
             f"{count} more alerts were not shown in the last hour.\n"
-            "To get all of them, add me to a group and pick Admin alerts group. "
+            "To get all of them, add me to a group and pick Alerts group. "
             "That removes the limit.",
         )
 

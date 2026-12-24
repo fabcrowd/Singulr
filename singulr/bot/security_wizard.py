@@ -350,43 +350,6 @@ def _set_security_wizard_state(
                 return
 
 
-async def _security_wizard_reply(update: Update, text: str, **kwargs) -> None:
-    """Send a wizard prompt into the admin's private chat."""
-    query = update.callback_query
-    if query and query.message:
-        await query.message.reply_text(text, **kwargs)
-        return
-    if update.message:
-        await update.message.reply_text(text, **kwargs)
-
-
-async def prompt_security_wizard_if_needed(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    *,
-    channel_id: int,
-) -> bool:
-    """Start /security automatically after onboarding when policy is not saved yet."""
-    chat = update.effective_chat
-    if not chat or chat.type != ChatType.PRIVATE:
-        return False
-
-    async with SessionLocal() as session:
-        existing = await session.get(ChannelSecuritySettings, channel_id)
-    if existing is not None and existing.wizard_completed_at is not None:
-        if existing.wizard_version >= CURRENT_WIZARD_VERSION:
-            return False
-
-    _clear_wizard_user_data(context)
-
-    async def send(text: str, **kwargs) -> None:
-        await _security_wizard_reply(update, text, **kwargs)
-
-    state = await _begin_wizard(send, context, channel_id)
-    _set_security_wizard_state(context, update, state)
-    return True
-
-
 async def security_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Start /security wizard in a private chat."""
     if not update.message or not update.effective_chat:
@@ -807,12 +770,14 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def _finish_setup(message, context: ContextTypes.DEFAULT_TYPE, channel_id: int) -> None:
-    """End of first setup: the invite link and any open door. Never blocks the save."""
+    """End of first setup for a chat that has no link yet. Never blocks the save."""
     try:
         async with SessionLocal() as session:
             row = await session.get(ChatRole, channel_id)
-        title = (row.title if row else "") or "your chat"
-        await send_share_link(context.bot, message.reply_text, channel_id, title)
+        # A registered chat got its link when Protect this chat was tapped.
+        if row is not None:
+            return
+        await send_share_link(context.bot, message.reply_text, channel_id, "your chat")
     except Exception as exc:  # noqa: BLE001 — /setup offers the link again
         logger.warning("Could not send the invite link for %s: %s", channel_id, exc)
 

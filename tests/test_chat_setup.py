@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from telegram.error import Forbidden
+from telegram.error import BadRequest, Forbidden
 
 from singulr.bot.chat_setup import (
     ROLE_CHANNEL,
@@ -90,9 +90,16 @@ def _member_update(
     return update
 
 
+INVITE_LINK = "https://t.me/+abc123"
+
+
 def _context() -> MagicMock:
     context = MagicMock()
     context.bot.send_message = AsyncMock()
+    context.bot.create_chat_invite_link = AsyncMock(
+        return_value=MagicMock(invite_link=INVITE_LINK)
+    )
+    context.bot.get_chat = AsyncMock(return_value=MagicMock(username=None))
     return context
 
 
@@ -115,7 +122,132 @@ def _callback_update(
         return_value=MagicMock(status=status)
     )
     query.message.reply_text = AsyncMock()
+    query.message.chat.type = "private"
     return update
+
+
+def _replies(update: MagicMock) -> list[str]:
+    return [c.args[0] for c in update.callback_query.message.reply_text.await_args_list]
+
+
+def test_role_question_uses_plain_labels() -> None:
+    from singulr.bot.chat_setup import _prompt_text, role_keyboard
+
+    text = _prompt_text("Harbor")
+    for line in (
+        "Protect this chat: new members are checked before they get in",
+        "Alerts group: I post here when something needs your decision",
+        "Log chat: I keep a record of every decision here",
+        "Bans you make are shared with other communities that use me, so they are warned "
+        "about the same people. You can turn this off in /security.",
+    ):
+        assert line in text
+    assert "intel" not in text and "audit" not in text
+    buttons = [b for row in role_keyboard(-5).inline_keyboard for b in row]
+    assert [(b.text, b.callback_data) for b in buttons] == [
+        ("🛡 Protect this chat", "chatsetup_channel_-5"),
+        ("🛎 Alerts group", "chatsetup_ops_-5"),
+        ("📋 Log chat", "chatsetup_log_-5"),
+        ("Skip — not one of these", "chatsetup_skip_-5"),
+    ]
+
+
+async def _pending_harbor(session_factory) -> None:
+    async with session_factory() as session:
+        session.add(
+            ChatRole(
+                chat_id=CHANNEL_CHAT_ID,
+                role=ROLE_PENDING,
+                title="Harbor",
+                chat_type="supergroup",
+                assigned_by=ADDER_ID,
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_protect_tap_answers_once_with_the_invite_link(session_factory) -> None:
+    await _pending_harbor(session_factory)
+    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}")
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    context.bot.create_chat_invite_link.assert_awaited_once_with(
+        chat_id=CHANNEL_CHAT_ID, name="Singulr verified", creates_join_request=True
+    )
+    [text] = _replies(update)
+    parts = [
+        '"Harbor" is now protected.',
+        INVITE_LINK,
+        "Share this link. Everyone who uses it is checked before they get in.",
+        "Anything that needs your decision comes to you here.",
+        "Optional, any time:",
+        "Alerts group",
+        "Log chat",
+        "/security changes how careful I am. It is now at Balanced.",
+    ]
+    positions = [text.index(part) for part in parts]
+    assert positions == sorted(positions)
+    assert "Still needed" not in text and "Setup complete" not in text
+    assert len(text) < 4096
+    context.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_protect_tap_without_invite_right_names_the_switch(session_factory) -> None:
+    await _pending_harbor(session_factory)
+    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}")
+    context = _context()
+    context.bot.create_chat_invite_link.side_effect = BadRequest("Not enough rights")
+    context.bot.get_me = AsyncMock(return_value=MagicMock(id=999))
+    context.bot.get_chat_member = AsyncMock(
+        return_value=MagicMock(
+            status="administrator", can_invite_users=False, can_restrict_members=True
+        )
+    )
+
+    await on_chat_setup_callback(update, context)
+
+    first, rights = _replies(update)
+    assert '"Harbor" is now protected.' in first
+    assert "I could not make the invite link" in first
+    assert "Invite Users via Link" in first
+    assert "Share this link" not in first
+    assert "Anything that needs your decision comes to you here." in first
+    assert "I am missing: Invite Users via Link" in rights
+
+
+@pytest.mark.asyncio
+async def test_protect_tap_on_a_public_chat_still_warns(session_factory) -> None:
+    await _pending_harbor(session_factory)
+    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}")
+    context = _context()
+    context.bot.get_chat.return_value = MagicMock(
+        type="supergroup", username="harbor", join_by_request=None
+    )
+
+    await on_chat_setup_callback(update, context)
+
+    first, warning = _replies(update)
+    assert INVITE_LINK in first
+    assert "@harbor" in warning
+
+
+@pytest.mark.asyncio
+async def test_protect_tap_in_the_group_does_not_post_the_link_there(session_factory) -> None:
+    await _pending_harbor(session_factory)
+    update = _callback_update(f"chatsetup_channel_{CHANNEL_CHAT_ID}")
+    update.callback_query.message.chat.type = "supergroup"
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    context.bot.create_chat_invite_link.assert_not_awaited()
+    [text] = _replies(update)
+    assert '"Harbor" is now protected.' in text
+    assert "private chat" in text and "/setup" in text
 
 
 @pytest.mark.asyncio
@@ -338,7 +470,7 @@ async def test_admin_group_gets_ops_and_log_when_both_missing(session_factory) -
     text = context.bot.send_message.await_args.kwargs["text"]
     assert "What role should" in text
     assert "Singulr-test-main" in text
-    assert "admin alerts" in text.lower()
+    assert "alerts group" in text.lower()
     assert "log chat" in text.lower()
     buttons = [
         b
@@ -568,33 +700,48 @@ async def test_ops_assignment_with_multiple_channels_prompts_pick(session_factor
 
 
 @pytest.mark.asyncio
-async def test_final_assignment_sends_completion_steps(session_factory) -> None:
-    """Attaching the last missing support chat sends completion text and starts /security."""
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ("chatsetup_ops_-30", "Alerts for my channel now go to Staff."),
+        ("chatsetup_log_-30", "Staff now keeps the record for my channel."),
+    ],
+)
+async def test_attaching_a_chat_confirms_in_one_sentence(session_factory, data, expected) -> None:
+    async with session_factory() as session:
+        session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="my channel", assigned_by=ADDER_ID))
+        session.add(
+            ChatRole(chat_id=-30, role=ROLE_PENDING, title="Staff", assigned_by=ADDER_ID)
+        )
+        await session.commit()
+    update = _callback_update(data)
+    context = _context()
+
+    await on_chat_setup_callback(update, context)
+
+    assert _replies(update) == [expected]
+    context.bot.create_chat_invite_link.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_last_attachment_starts_no_wizard_and_sends_no_link(session_factory) -> None:
     async with session_factory() as session:
         session.add(ChatRole(chat_id=-10, role=ROLE_CHANNEL, title="my channel", assigned_by=ADDER_ID))
         session.add(
             ChatRole(chat_id=-20, role=ROLE_OPS, assigned_by=ADDER_ID, attached_channel_id=-10)
         )
-        session.add(ChatRole(chat_id=-30, role=ROLE_PENDING, assigned_by=ADDER_ID))
+        session.add(
+            ChatRole(chat_id=-30, role=ROLE_PENDING, title="Audit", assigned_by=ADDER_ID)
+        )
         await session.commit()
     update = _callback_update("chatsetup_log_-30")
     context = _context()
 
-    with patch(
-        "singulr.bot.security_wizard.prompt_security_wizard_if_needed",
-        new_callable=AsyncMock,
-        return_value=True,
-    ) as prompt_security:
-        with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
-            await on_chat_setup_callback(update, context)
+    await on_chat_setup_callback(update, context)
 
-    text = update.callback_query.message.reply_text.await_args.args[0]
-    assert "Setup complete" in text
-    assert "my channel" in text
-    assert "invite link" in text
-    assert "Security policy setup starts in the next message" in text
+    assert _replies(update) == ["Audit now keeps the record for my channel."]
+    context.bot.create_chat_invite_link.assert_not_awaited()
     assert get_settings().log_channel_id == -30
-    prompt_security.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -931,8 +1078,9 @@ async def test_setup_status_shows_policy_controls_when_fully_configured(
             ]
         )
 
-    assert "Setup complete" in text
-    assert "Policy:" in text
+    assert "Current setup:" in text
+    assert "Alerts: ops" in text and "Log chat: log" in text
+    assert "Level: Balanced" in text
     assert keyboard is not None
     payloads = {button.callback_data for row in keyboard.inline_keyboard for button in row}
     assert "setup_pv_-10" in payloads

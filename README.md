@@ -36,13 +36,20 @@ What the check can and cannot do:
 
 You need the bot running somewhere (next section). Then, in Telegram:
 
-1. Add the bot to your group or channel as an administrator with **Invite Users via Link** and, in a group,
+1. Send `/start` to the bot in a private chat, so it can message you.
+2. Add the bot to your group or channel as an administrator with **Invite Users via Link** and, in a group,
    **Ban Users**. The bot tells you in plain words if a switch is missing.
-2. Send `/setup` to the bot in a private chat and follow the buttons. Optionally attach a second group for
-   alerts; without one, anything that needs a decision comes to you in private.
-3. Send `/security` to pick how careful the bot should be: Open, Balanced (recommended) or Strict. It is four
-   taps and a confirmation. Skipping it gives you Balanced.
-4. Tap **Get invite link** in `/setup` and share that link. Everyone who uses it is checked before they get in.
+3. The bot messages you in private. Tap **Protect this chat**. It answers with your invite link.
+4. Share that link. Everyone who uses it is checked before they get in.
+
+That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private. Optional,
+at any time:
+
+- Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.
+- Add the bot to a group or channel and tap **Log chat**, to keep a record of every decision.
+- Send `/security` to pick how careful the bot should be: Open, Balanced or Strict. It is four taps and a
+  confirmation. Without it you get Balanced.
+- Send `/setup` to see the status of each chat or to get the invite link again.
 
 Commands:
 
