@@ -9,6 +9,8 @@ from singulr.models import Profile
 
 STATUS_REVERIFICATION_REQUIRED = "reverification_required"
 STATUS_APPROVED = "approved"
+# A held joiner's evidence is kept under this status until an admin approves or bans them.
+STATUS_HELD = "held"
 
 
 async def get_profile(
