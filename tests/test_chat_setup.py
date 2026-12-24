@@ -480,7 +480,9 @@ async def test_admin_group_gets_ops_and_log_when_both_missing(session_factory) -
     payloads = {b.callback_data for b in buttons}
     assert f"chatsetup_ops_{-200}" in payloads
     assert f"chatsetup_log_{-200}" in payloads
-    assert f"chatsetup_channel_{-200}" not in payloads
+    # Seen live: an admin with one protected chat could not protect a second group.
+    assert f"chatsetup_channel_{-200}" in payloads
+    assert "Protect this chat too" in text
 
 
 @pytest.mark.asyncio

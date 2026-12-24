@@ -100,6 +100,8 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
 _LOG_LINE = "📋 Log chat: I keep a record of every decision here"
+# An admin who already protects one chat may want this one protected as well.
+_PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
 
 
 def _prompt_text(title: str) -> str:
@@ -145,6 +147,11 @@ async def _join_setup_reply(
     skip_row = [
         InlineKeyboardButton("Skip — not one of these", callback_data=f"chatsetup_skip_{chat_id}")
     ]
+    protect_row = [
+        InlineKeyboardButton(
+            "🛡 Protect this chat too", callback_data=f"chatsetup_channel_{chat_id}"
+        )
+    ]
 
     if len(owned_channels) == 1:
         channel = owned_channels[0]
@@ -158,7 +165,8 @@ async def _join_setup_reply(
             return (
                 f'What role should "{title}" play for "{channel_name}"?\n\n'
                 f"{_ALERTS_LINE}\n"
-                f"{_LOG_LINE}",
+                f"{_LOG_LINE}\n"
+                f"{_PROTECT_TOO_LINE}",
                 InlineKeyboardMarkup(
                     [
                         [
@@ -173,6 +181,7 @@ async def _join_setup_reply(
                                 callback_data=f"chatsetup_log_{chat_id}",
                             )
                         ],
+                        protect_row,
                         skip_row,
                     ]
                 ),
@@ -180,7 +189,8 @@ async def _join_setup_reply(
         if can_be_ops:
             return (
                 f'Use "{title}" as the alerts group for "{channel_name}"?\n\n'
-                f"{_ALERTS_LINE}",
+                f"{_ALERTS_LINE}\n"
+                f"{_PROTECT_TOO_LINE}",
                 InlineKeyboardMarkup(
                     [
                         [
@@ -189,6 +199,7 @@ async def _join_setup_reply(
                                 callback_data=f"chatsetup_ops_{chat_id}",
                             )
                         ],
+                        protect_row,
                         skip_row,
                     ]
                 ),
@@ -196,7 +207,8 @@ async def _join_setup_reply(
         if can_be_log:
             return (
                 f'Use "{title}" as the log chat for "{channel_name}"?\n\n'
-                f"{_LOG_LINE}",
+                f"{_LOG_LINE}\n"
+                f"{_PROTECT_TOO_LINE}",
                 InlineKeyboardMarkup(
                     [
                         [
@@ -205,6 +217,7 @@ async def _join_setup_reply(
                                 callback_data=f"chatsetup_log_{chat_id}",
                             )
                         ],
+                        protect_row,
                         skip_row,
                     ]
                 ),
