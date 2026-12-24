@@ -91,6 +91,7 @@ EXPECTED: dict[tuple[str, str], int] = {
     ("install", "test_security_on_demand"): 2,
     ("install", "test_group_upgraded_during_install"): 3,
     ("install", "test_one_admin_protects_two_groups"): 1,
+    ("install", "test_card_sent_before_the_upgrade_still_admits"): 1,
     ("install", "test_missed_migrate_message"): 1,
     ("waiting", "test_link_not_sent_then_let_in"): 1,
     ("waiting", "test_link_not_sent_then_declined_can_ask_again"): 1,

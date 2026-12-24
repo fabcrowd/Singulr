@@ -132,7 +132,8 @@ class State:
             "id": new_id,
             "type": "supergroup",
             "members": members,
-            "pending": {},
+            # Assumed, not observed: open join requests move with the chat.
+            "pending": dict(old["pending"]),
             "invite_links": {},
         }
         absent = self.member(new_id, self.bot_id)

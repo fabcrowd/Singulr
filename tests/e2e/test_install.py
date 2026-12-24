@@ -447,6 +447,36 @@ def test_group_upgraded_during_install(updates, app, fake, row_name):
         admin.write(row_name)
 
 
+def test_card_sent_before_the_upgrade_still_admits(app, fake, row_name):
+    """The Approve button of an old card names the old chat id."""
+    admin = Admin(fake, "group")
+    try:
+        group, _, link = admin.install(a.rights_for("supergroup"))
+        community = _community(fake, admin, group, link)
+        device = a.Device()
+        a.join_by_api(community, device)
+        a.settle(fake)
+        since = len(fake.messages(admin.user))
+        held, answer = a.join_by_api(community, device, first_name="Sam")
+        a.assert_outcome(community, held, "HOLD", f"R6 ({answer})", since=since)
+
+        supergroup = _promote(fake, admin, group, ("to", "from", "member"))
+        admin.says("It is still protected", after=since)
+        a.settle(fake)
+        before = admin.count()
+        admin.note("taps Approve on the card sent before the upgrade")
+        fake.press(admin.user, f"permit_{group}_{held}", chat_id=admin.user)
+        a.settle(fake, quiet=1.5)
+        said = [m.text for m in fake.messages(admin.user)[before:]]
+        status = fake.member(supergroup, held)["status"]
+        assert status == "member", (
+            f"Approve on the old card did not admit in the new chat: status={status}, "
+            f"the admin read {said}"
+        )
+    finally:
+        admin.write(row_name)
+
+
 def test_missed_migrate_message(app, fake, row_name):
     """Nothing announces the upgrade; the refused call to the old id is the only word."""
     admin = Admin(fake, "group")
