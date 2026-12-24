@@ -6,6 +6,8 @@ joiner comes through the invite link the bot made.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 import actions as a
@@ -15,6 +17,15 @@ pytestmark = pytest.mark.e2e
 
 WIZARD = ("Balanced", "Share my bans", "Continue", "Hold them", "Confirm")
 TITLE = "Harbor Readers"
+
+
+def _assert_registered_only(done: str) -> None:
+    """A tap without the invite right: registered, not "protected", and the link promised."""
+    assert done.startswith(
+        f'"{TITLE}" is registered. One step is left before I can protect it.'
+    ), done
+    assert "I could not make the invite link" in done and "now protected" not in done, done
+    assert "When that is done I will send you the invite link here." in done, done
 
 
 class Admin:
@@ -108,14 +119,15 @@ class Admin:
         self.says("What is this chat for?", after=before)
         before = self.tap("Protect this chat")
         self.after_tap = before
-        done = self.says("is now protected", after=before)
         link = None
         if "can_invite_users" in rights:
+            done = self.says("is now protected", after=before)
             found = a.LINK_IN_TEXT.search(done)
             assert found, f"one tap should end with a usable link: {done!r}"
             link = found.group()
         else:
-            assert "I could not make the invite link" in done, done
+            done = self.says("One step is left", after=before)
+            _assert_registered_only(done)
         return protected, done, link
 
     def write(self, row: str) -> None:
@@ -249,14 +261,26 @@ def test_missing_right_is_reported(chat_type, right, words, app, fake, row_name)
         assert len(said) == 1, f"after the tap the missing right is said once: {said}"
         if right == "can_invite_users":
             assert a.INVITE_RIGHT in said[0], said[0]
+        before = admin.count()
         admin.note(f"turns on {right}")
         fake.set_bot(protected, by_user_id=admin.user, rights=a.rights_for(chat_type))
+        if right == "can_invite_users":
+            # The promised link comes by itself, once.
+            done = admin.says("is now protected", after=before)
+            a.settle(fake)
+            linked = [
+                m.text for m in fake.messages(admin.user) if a.LINK_IN_TEXT.search(m.text)
+            ]
+            assert linked == [done], f"one link in total: {linked}"
+            link = a.LINK_IN_TEXT.search(done).group()
         before = admin.command("/setup")
         status = admin.says("Current setup", after=before)
         assert "I am missing" not in status, status
-        before = admin.tap("Get invite link")
-        admin.says("Here is the invite link", after=before)
-        _join_is_admitted(fake, admin, protected, a.invite_link(fake, admin.user, before))
+        if right != "can_invite_users":
+            before = admin.tap("Get invite link")
+            admin.says("Here is the invite link", after=before)
+            link = a.invite_link(fake, admin.user, before)
+        _join_is_admitted(fake, admin, protected, link)
     finally:
         admin.write(row_name)
 
@@ -363,6 +387,7 @@ def test_one_admin_protects_two_groups(app, fake, row_name):
 
 UPGRADED = f'"{TITLE}" was upgraded by Telegram to a supergroup. It is still protected.'
 IGNORE = "You can ignore my earlier question about this chat."
+QUESTION_DELAY_SECONDS = 3  # UPGRADE_QUESTION_DELAY_SECONDS of singulr/bot/chat_setup.py
 ADD_ADMIN = (
     f'Open "{TITLE}", tap its name, tap Edit, tap Administrators, tap Add Admin and pick me. '
     "Turn on what is named above and save."
@@ -379,8 +404,8 @@ def _protect_as_plain_member(admin: Admin) -> int:
     group = admin.add_bot("group", TITLE, (), status="member")
     admin.says("What is this chat for?", after=before)
     before = admin.tap("Protect this chat")
-    done = admin.says("is now protected", after=before)
-    assert "I could not make the invite link" in done, done
+    done = admin.says("One step is left", after=before)
+    _assert_registered_only(done)
     said = admin.rights_reports(before)
     assert len(said) == 1, f"after the tap the missing rights are said once: {said}"
     assert MISSING in said[0] and ADD_ADMIN in said[0], said[0]
@@ -397,20 +422,22 @@ def _promote(fake, admin: Admin, group: int, updates: tuple[str, ...]) -> int:
 
 
 def _upgraded_end_state(
-    fake, admin: Admin, group: int, supergroup: int, before: int, asked: bool
+    fake, admin: Admin, group: int, supergroup: int, before: int
 ) -> None:
-    """One notice with a working link, one protected chat, then a real join."""
+    """One notice with a working link, no question, one protected chat, then a real join."""
     notice = admin.says("It is still protected", after=before)
+    # A role question is held back this long; a late one must not slip past the checks.
+    time.sleep(QUESTION_DELAY_SECONDS + 1)
     a.settle(fake)
     admin.record()
     since = [m.text for m in fake.messages(admin.user)[before:]]
     assert notice.startswith(UPGRADED), notice
-    assert (IGNORE in notice) is asked, notice
+    assert IGNORE not in notice, notice
     assert len([t for t in since if "upgraded by Telegram" in t]) == 1, since
     questions = [t for t in since if "What role should" in t or "What is this chat for?" in t]
-    assert len(questions) == int(asked), since
-    linked = [t for t in since if a.LINK_IN_TEXT.search(t)]
-    assert linked == [notice], f"one message with one link: {since}"
+    assert not questions, f"no role question during an upgrade: {since}"
+    linked = [m.text for m in fake.messages(admin.user) if a.LINK_IN_TEXT.search(m.text)]
+    assert linked == [notice], f"one link in total: {linked}"
     link = a.LINK_IN_TEXT.search(notice).group()
 
     before = admin.command("/setup")
@@ -435,14 +462,7 @@ def test_group_upgraded_during_install(updates, app, fake, row_name):
         a.settle(fake)
         before = admin.count()
         supergroup = _promote(fake, admin, group, updates)
-        _upgraded_end_state(
-            fake, admin, group, supergroup, before, asked=updates[0] != "to"
-        )
-        if updates[0] == "plain":
-            question = next(
-                m.text for m in fake.messages(admin.user)[before:] if "What role" in m.text
-            )
-            assert MISSING in question and ADD_ADMIN in question, question
+        _upgraded_end_state(fake, admin, group, supergroup, before)
     finally:
         admin.write(row_name)
 
@@ -486,7 +506,7 @@ def test_missed_migrate_message(app, fake, row_name):
         before = admin.count()
         supergroup = _promote(fake, admin, group, ())
         admin.command("/setup")
-        _upgraded_end_state(fake, admin, group, supergroup, before, asked=False)
+        _upgraded_end_state(fake, admin, group, supergroup, before)
         refused = [c for c in fake.calls() if c.get("rule_id") == "chat.upgraded"]
         assert refused, "no call named the old id, so this row proved nothing"
     finally:

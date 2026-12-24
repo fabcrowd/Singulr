@@ -419,7 +419,8 @@ def test_x19_lost_ban_right_does_not_stop_admissions(app, fake):
     link_user = a.new_user(fake)
     link = a.ask_to_join(community, link_user)
     _lose(community, "ban")
-    user, answer = a.join_by_api(community, first_name=a.NOTED_NAME)
+    device = a.Device()
+    user, answer = a.join_by_api(community, device, first_name=a.NOTED_NAME)
     a.assert_outcome(community, user, "ADMIT+NOTE", f"X19, no Ban Users right ({answer})")
     a.assert_outcome(community, link_user, "ADMIT", f"({a.api_verify(link, a.Device())})")
     a.press_and_wait(
@@ -438,10 +439,20 @@ def test_x19_lost_ban_right_does_not_stop_admissions(app, fake):
         c["method"] == "banChatMember" for c in fake.calls()[calls:]))
     a.settle(fake, quiet=2)
     replies = [m.text for m in fake.messages(community.alerts)[before:]]
-    assert any("Ban Users" in text for text in replies), (
+    told = (
+        f'Ban recorded. I could not remove them from "{community.title}" because Ban Users '
+        "is turned off for me."
+    )
+    assert any(text.startswith(told) for text in replies), (
         f"the ban failed for want of the Ban Users switch and the admin was told: {replies}"
     )
+    assert not [t for t in replies if "permanently banned" in t], replies
     assert fake.member(community.protected, user)["status"] == "member"
+    # The ban was recorded: a new account on the same device is not let in.
+    second, answer = a.join_by_api(community, device, first_name="Sam")
+    a.settle(fake)
+    assert answer.decision != "approve", answer
+    assert fake.member(community.protected, second)["status"] != "member"
 
 
 @pytest.mark.parametrize("when", ["before-the-page", "while-typing"])
