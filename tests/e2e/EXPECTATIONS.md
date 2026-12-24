@@ -42,14 +42,14 @@ API with invented values, a new account and a new address is not covered, and th
 | R3 | Fingerprint of a ban and the IP address of the same ban | DENY | DENY | DENY |
 | R4a | Fingerprint of a ban only, and no admitted member shares that fingerprint | ADMIT+NOTE | HOLD | HOLD |
 | R4b | Fingerprint of a ban only, and at least one admitted member (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
-| R5 | IP address of a ban only | ADMIT | by score, below | by score, below |
+| R5 | IP address of a ban of this community only | ADMIT; the score can add a note, never a hold | by score, below | HOLD when the ban is at most 7 days old, else by score |
 | R6 | Device token of an admitted, not banned, other account (second account in one browser) | ADMIT+NOTE | HOLD | HOLD |
 | R7 | Fingerprint only of an admitted member (identical phone) | ADMIT | ADMIT | ADMIT |
 | R8 | Second person on one IP in a day; a join burst; no username or photo; each alone | ADMIT | ADMIT | ADMIT |
 | R9a | `webdriver` or a headless user agent | HOLD | HOLD | DENY |
 | R9b | Only weak automation signs (one language, no plugins, software renderer) | ADMIT | ADMIT | ADMIT |
 | R9c | Constant typing timing, or the sentence typed in under 3 seconds | HOLD | HOLD | DENY |
-| R10 | A ban made by another community (any identifier) | ADMIT+NOTE | HOLD | HOLD |
+| R10 | A ban made by another community, matched by account, device token or fingerprint (its IP address counts for nothing). An on-chain blacklist hit is treated the same way. Three or more earlier blocked or held attempts in at least two other communities are treated the same way. | ADMIT+NOTE | HOLD | HOLD |
 | R11 | Profile text on the social blocklist's hard categories | DENY | DENY | DENY |
 
 Score for R5 and for supporting evidence (existing lines: note at 40, hold at 70):
@@ -58,7 +58,10 @@ ban first among at least 20 comparable members 35; earlier blocked attempts up t
 no username 7; no photo 8.
 
 Further rules:
-- A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome.
+- A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome. One accepted exception: typing rhythm is compared only between samples of the same device type and capture method, so a client that lies about them loses the supporting points.
+- "A ban of this community" means a ban made in this chat, a ban made by the operator (no chat), or a ban made in a chat the operator listed in `TRUSTED_CHANNEL_IDS`. Each community that bans someone gets its own ban record, also when another community banned the same account or device first.
+- The fallback id (`fb_...`, used before the fingerprint script has loaded and by people who block it) is a hash of browser version, language, screen and time zone, so many people share it. It is a weak fingerprint: R3 with it gives HOLD instead of DENY, R4a is treated as R4b, and a ban recorded at the first precheck does not store it.
+- A ban covers the banned account and that account's own devices. Other accounts are never banned automatically because they share a fingerprint or a browser with it; they are listed for the admins (last rule below).
 - Precheck and submit decide the same way. A DENY at precheck declines the join request and produces the one record.
 - If the visitor id at submit differs from the one at precheck, both are checked against bans.
 - Typing rhythm alone never holds or denies anyone, at any preset.
@@ -82,7 +85,7 @@ Further rules:
 | L10 | Second try after an expired link or a typo; a fourth link in one day | ADMIT; the fourth request gets a clear message with the time to wait, or a link |
 | L11 | One person joining two protected chats on one day | ADMIT in both; one link does not cancel the other |
 | L12 | Names that merely contain "mod", "admin", "support" (Modi, Raymond, Adminov) | ADMIT |
-| L13 | Same IP as a banned person, own device | ADMIT |
+| L13 | Same IP as a banned person, own device | ADMIT; ADMIT+NOTE when the banned person used that address within the last day (35 + 10 on the score) |
 | L14 | Desktop Safari or Firefox with one language | ADMIT |
 | L15 | Sixty joiners in five minutes | ADMIT for each; one burst notice |
 
