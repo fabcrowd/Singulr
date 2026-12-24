@@ -692,11 +692,17 @@ def send_to_chat(
     *,
     reply_markup: InlineKeyboardMarkup | None = None,
     on_done: Callable[[int | None], Awaitable[None]] | None = None,
+    message_thread_id: int | None = None,
 ) -> asyncio.Future:
     """Queue a message for one chat and nowhere else."""
 
     async def _send() -> None:
-        await app.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+        await app.bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            reply_markup=reply_markup,
+            message_thread_id=message_thread_id,
+        )
 
     async def route() -> AsyncIterator[Destination]:
         yield Destination(chat_id, _send)

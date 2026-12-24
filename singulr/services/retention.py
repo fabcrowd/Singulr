@@ -21,7 +21,8 @@ from singulr.models import IPSession, MessageLog, Profile, VerificationToken, Wa
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.markers import ALERT_MARK
 from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
-from singulr.services.waiting import forget_waiting
+from singulr.services.telegram_actions import is_in_chat
+from singulr.services.waiting import forget_waiting, utc
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,34 @@ async def _old_waits(session_factory, model, age, conditions):
         await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
 
 
+async def _latest_activity(session, channel_id: int, user_id: int) -> datetime | None:
+    """The newest of: held, asked to join and got no link, or was given a link, here."""
+    queries = (
+        select(func.max(func.coalesce(Profile.held_at, Profile.created_at))).where(
+            Profile.telegram_user_id == user_id,
+            Profile.status == STATUS_HELD,
+            of_this_chat(Profile.channel_id, channel_id),
+        ),
+        select(func.max(WaitingPerson.created_at)).where(
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+        ),
+        select(func.max(VerificationToken.created_at)).where(
+            VerificationToken.telegram_user_id == user_id,
+            of_this_chat(VerificationToken.channel_id, channel_id),
+        ),
+    )
+    moments = [await session.scalar(query) for query in queries]
+    return max((utc(moment) for moment in moments if moment), default=None)
+
+
+async def _record_let_in(channel_id: int, user_id: int) -> None:
+    """An admin let them in by hand: the same steps as after the Approve button."""
+    from singulr.bot.handlers import _approve_held_profiles
+
+    await _approve_held_profiles(channel_id, user_id)
+
+
 async def _close_one(
     app: Application,
     session_factory: async_sessionmaker,
@@ -148,16 +177,22 @@ async def _close_one(
     user_id: int,
     cutoff: datetime,
 ) -> bool:
-    """End one expired wait; False when a newer request of theirs is still open."""
+    """End one expired wait; False when it is not closed.
+
+    It is not when they were active here lately, are already in the chat, or Telegram
+    cannot say whether they are (the next run asks again).
+    """
     async with session_factory() as session:
-        newer = await session.scalar(
-            select(WaitingPerson.id).where(
-                WaitingPerson.telegram_user_id == user_id,
-                WaitingPerson.channel_id == channel_id,
-                WaitingPerson.created_at >= cutoff,
-            )
-        )
-    if newer is not None:
+        latest = await _latest_activity(session, channel_id, user_id)
+    if latest is not None and latest >= cutoff:
+        return False
+    try:
+        member = await is_in_chat(app, channel_id, user_id)
+    except TelegramError as exc:
+        logger.info("Could not check membership of %s in %s: %s", user_id, channel_id, exc)
+        return False
+    if member:
+        await _record_let_in(channel_id, user_id)
         return False
     try:
         chat = await app.bot.get_chat(channel_id)

@@ -99,6 +99,7 @@ from singulr.services.reverification import (
 from singulr.services.social_profile import SocialProfileContext, analyze_social_profile
 from singulr.services.tokens import TokenRateLimitError, create_token
 from sqlalchemy import select
+from sqlalchemy import update as sql_update
 from sqlalchemy.exc import SQLAlchemyError
 from singulr.services.admission import record_admission
 from singulr.services.blockchain import ChainClient
@@ -306,6 +307,24 @@ async def _mark_no_longer_waiting(channel_id: int, user_id: int) -> None:
             profile.status = STATUS_LEFT
         if profiles:
             await session.commit()
+
+
+async def _mark_missed_departure(channel_id: int, user_id: int) -> None:
+    """Only a non-member can ask to join: an approved row here is a departure not seen.
+
+    Left as approved, a held result would not be stored and the person would wait unseen.
+    """
+    async with SessionLocal() as session:
+        await session.execute(
+            sql_update(Profile)
+            .where(
+                Profile.telegram_user_id == user_id,
+                Profile.status == STATUS_APPROVED,
+                of_this_chat(Profile.channel_id, channel_id),
+            )
+            .values(status=STATUS_LEFT)
+        )
+        await session.commit()
 
 
 async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
@@ -548,6 +567,8 @@ async def held_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not chats:
         await message.reply_text(NOT_ADMIN_TEXT)
         return
+    # Only a forum topic's thread id can be sent to; elsewhere it names a chain of replies.
+    topic = message.message_thread_id if message.is_topic_message else None
     people = await _held_people(chats)
     if not people:
         await message.reply_text("Nobody is held right now.")
@@ -560,6 +581,7 @@ async def held_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             text,
             reply_markup=keyboard,
             on_done=partial(_card_delivered, person),
+            message_thread_id=topic,
         )
     remaining = len(people) - HELD_SHOWN
     if remaining > 0:
@@ -567,7 +589,7 @@ async def held_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         closing = f"{more} held. Decide these, then send /held again."
     else:
         closing = "That is everyone who is held. Tap a button under each one."
-    send_to_chat(context.application, chat.id, closing)
+    send_to_chat(context.application, chat.id, closing, message_thread_id=topic)
 
 
 async def run_waiting_reminder(app: Application) -> None:
@@ -717,6 +739,8 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
     except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
         logger.info("Could not check membership of %s: %s", user.id, exc)
+
+    await _mark_missed_departure(channel_id, user.id)
 
     if await _has_active_ban(user.id, channel_id):
         logger.debug("Declined the join request of banned user %s in %s", user.id, channel_id)
