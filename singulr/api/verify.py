@@ -188,12 +188,12 @@ def _enforce_precheck_token_rate_limit(token: str) -> None:
         raise HTTPException(status_code=429, detail="rate_limited")
 
 
-async def _notify_bot(payload: dict[str, Any]) -> None:
+async def _notify_bot(payload: dict[str, Any]) -> str:
     """Apply Telegram bot action when verification completes."""
     app = get_application()
     if not app:
-        return
-    await apply_verification_decision(
+        return payload["decision"]
+    return await apply_verification_decision(
         app,
         decision=payload["decision"],
         telegram_user_id=int(payload["telegram_user_id"]),
@@ -518,8 +518,9 @@ async def submit(
         policy=policy,
         result=result,
     )
-    await _notify_bot(payload)
-    return {"decision": "approve"}
+    # The engine approved, but the user is only told so when Telegram admitted them.
+    effective_decision = await _notify_bot(payload)
+    return {"decision": "pending" if effective_decision == "pending" else "approve"}
 
 
 @router.post("/internal/ban")

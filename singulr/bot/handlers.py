@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from singulr.bot.chat_setup import (
@@ -378,7 +379,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
-        await grant_access(context.application, channel_id, user_id)
+        try:
+            await grant_access(context.application, channel_id, user_id)
+        except TelegramError as exc:
+            logger.exception("Could not admit user %s to %s", user_id, channel_id)
+            if query.message:
+                await query.message.reply_text(
+                    f"Could not admit user {user_id}: {exc}. Check that I am an admin with "
+                    "the Invite Users and Restrict Members rights, then try again."
+                )
+            return
         await notify_user_result(context.application, user_id, approved=True)
         if query.message:
             await query.message.reply_text(
@@ -390,7 +400,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             if query.message:
                 await query.message.reply_text("Only channel administrators can use this action.")
             return
-        await grant_access(context.application, channel_id, user_id)
+        try:
+            await grant_access(context.application, channel_id, user_id)
+        except TelegramError as exc:
+            logger.exception("Could not admit user %s to %s", user_id, channel_id)
+            if query.message:
+                await query.message.reply_text(
+                    f"Could not admit user {user_id}: {exc}. Check that I am an admin with "
+                    "the Invite Users and Restrict Members rights, then try again."
+                )
+            return
         await notify_user_result(context.application, user_id, approved=True)
         if query.message:
             await query.message.reply_text(
@@ -715,11 +734,32 @@ async def apply_verification_decision(
     fingerprint_hash: str | None = None,
     admin_ops_chat_id: int | None = None,
     matched_ban_id: int | None = None,
-) -> None:
-    """Execute bot action after verification API returns."""
+) -> str:
+    """Execute bot action after verification API returns; return the decision that took effect."""
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash)
     if decision == "approve":
-        await grant_access(app, channel_id, telegram_user_id)
+        try:
+            await grant_access(app, channel_id, telegram_user_id)
+        except TelegramError as exc:
+            logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
+            failure_body = (
+                f"User {telegram_user_id} passed verification but admitting them "
+                f"did not complete: {exc}\n"
+                "Fix the bot's admin rights (Invite Users, Restrict Members), then press "
+                "Approve (retry) in the admin alerts chat. Without that chat, approve the "
+                "join request by hand and lift the user's restriction."
+            )
+            await log_to_ops_channel(
+                app,
+                "ADMIT_FAILED",
+                channel_id=channel_id,
+                admin_ops_chat_id=admin_ops_chat_id,
+                body=failure_body,
+                user_id=telegram_user_id,
+            )
+            await log_to_channel(app, "ADMIT_FAILED", failure_body, channel_id=channel_id)
+            await notify_user_result(app, telegram_user_id, approved=False, held=True)
+            return "pending"
         await notify_user_result(
             app, telegram_user_id, approved=True, channel_id=channel_id
         )
@@ -794,3 +834,4 @@ async def apply_verification_decision(
             ban_history=ban_history,
             include_details_button=True,
         )
+    return decision

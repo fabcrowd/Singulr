@@ -73,7 +73,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
             "",
             "Steps:",
             f"1. Add {bot_ref} as admin of your protected channel "
-            "(restrict members + read messages).",
+            "(restrict members + invite users + read messages).",
             "2. I'll DM you — tap 🛡 Protected channel.",
             "3. Add me to your admin alerts group → pick 🛎 Admin alerts group.",
             "4. Add me to your log group/channel → pick 📋 Log chat.",

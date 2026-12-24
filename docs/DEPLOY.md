@@ -56,7 +56,7 @@ Production deployment for the FastAPI + Telegram bot stack using Docker Compose.
 
 ## Telegram setup (multi-tenant onboarding — primary path)
 
-24. Add the bot to your protected channel as admin with permission to restrict members and read messages (for The Watcher). The bot DMs whoever added it with a role prompt — pick **Protected channel**. The channel is now a tenant owned by that user; no env vars required.
+24. Add the bot to your protected channel as admin with permission to restrict members, invite users and read messages (for The Watcher). Telegram sends join requests only to a bot that has the invite-users right, and the bot needs it to approve them. The bot DMs whoever added it with a role prompt — pick **Protected channel**. The channel is now a tenant owned by that user; no env vars required.
 25. Add the bot to your admin group and pick **Admin alerts group**; add it to your **log group or channel** and pick **Log chat**. Each attaches to a specific protected channel (a channel picker appears if you own several). The bot confirms with a per-channel setup status.
 26. Send `/setup` in a private chat with the bot at any time to re-prompt pending chats or review per-channel setup status; run `/security` to walk the policy wizard for a channel.
 27. In the protected channel invite link settings, enable **Request admin approval**, then join with a test account to exercise the verify flow end-to-end.

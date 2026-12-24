@@ -414,7 +414,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-re
 
 Use **phone** for verify when possible (real mobile path).
 
-1. Add the bot as admin to your **protected channel** (restrict members + read messages).  
+1. Add the bot as admin to your **protected channel** (restrict members + invite users + read messages).  
    Bot DMs you → tap **🛡 Protected channel**.
 2. Add bot to **admin alerts group** → **🛎 Admin alerts group**.
 3. Add bot to **log group or channel** → **📋 Log chat**.
