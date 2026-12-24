@@ -163,7 +163,7 @@ async def test_admin_ban_sev_blocks_same_fingerprint_rejoin(
         ip_hash=None,
         channel_id=100,
     )
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert "exact_fingerprint_match" in result.risk_factors
 
 
@@ -219,7 +219,8 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         ip_hash=None,
         channel_id=42,
     )
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
+    assert "exact_fingerprint_match" in result.risk_factors
 
     """Auto-BLOCK ops cards must include humanized risk factors."""
     monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -17,8 +18,26 @@ from singulr.services.channel_policy import EffectivePolicy
 
 logger = logging.getLogger(__name__)
 
-SUSPICIOUS_USERNAME_PARTS = ("support", "official", "admin", "helpdesk", "verify", "mod")
+SUSPICIOUS_USERNAME_PARTS = (
+    "support",
+    "official",
+    "admin",
+    "administrator",
+    "helpdesk",
+    "verify",
+    "mod",
+    "moderator",
+)
 DEFAULT_PENDING_SCORE_THRESHOLD = 40
+# A role word alone: admitted with a note. A role word with a brand word: held.
+ROLE_WORD_SCORE = 30
+BRAND_ROLE_SCORE = 50
+MIN_BRAND_WORD_LENGTH = 4
+
+_CHUNK_RE = re.compile(r"[^\W_]+")
+_BOUNDARY_RE = re.compile(
+    r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[^\W\d])(?=\d)|(?<=\d)(?=[^\W\d])"
+)
 
 
 class SocialProfileProviderError(Exception):
@@ -107,9 +126,18 @@ class SocialProfileProvider(Protocol):
         """Return social profile scoring for verify decisions."""
 
 
-def _normalize_text(value: str) -> str:
-    """Lowercase and trim for heuristic comparisons."""
-    return value.lower().strip()
+def _words(value: str | None) -> set[str]:
+    """Lowercase whole words, also split on case and digit boundaries."""
+    words: set[str] = set()
+    for chunk in _CHUNK_RE.findall(value or ""):
+        words.add(chunk.lower())
+        words.update(part.lower() for part in _BOUNDARY_RE.split(chunk) if part)
+    return words
+
+
+def _first_role_word(words: set[str]) -> str | None:
+    """The first role word present, in the order the list declares them."""
+    return next((part for part in SUSPICIOUS_USERNAME_PARTS if part in words), None)
 
 
 class TelegramNativeProvider:
@@ -124,28 +152,28 @@ class TelegramNativeProvider:
             soft_signals.append("no_username")
             score = max(score, 25)
 
-        if ctx.username:
-            username = _normalize_text(ctx.username)
-            for part in SUSPICIOUS_USERNAME_PARTS:
-                if part in username:
-                    soft_signals.append(f"username_{part}_pattern")
-                    score = max(score, 45)
-                    break
+        username_words = _words(ctx.username)
+        display_words = _words(ctx.display_name)
+        role_found = False
+        for field_name, words in (("username", username_words), ("display_name", display_words)):
+            role = _first_role_word(words)
+            if role:
+                soft_signals.append(f"{field_name}_{role}_pattern")
+                score = max(score, ROLE_WORD_SCORE)
+                role_found = True
 
         if not ctx.display_name or not ctx.display_name.strip():
             soft_signals.append("empty_display_name")
             score = max(score, 20)
 
-        if ctx.channel_title and ctx.display_name:
-            title_words = [
-                word
-                for word in _normalize_text(ctx.channel_title).split()
-                if len(word) >= 4
-            ]
-            display = _normalize_text(ctx.display_name)
-            if title_words and any(word in display for word in title_words):
-                soft_signals.append("display_name_brand_overlap")
-                score = max(score, 50)
+        brand_words = {
+            word
+            for word in _words(ctx.channel_title)
+            if len(word) >= MIN_BRAND_WORD_LENGTH and word not in SUSPICIOUS_USERNAME_PARTS
+        }
+        if role_found and brand_words & (username_words | display_words):
+            soft_signals.append("display_name_brand_overlap")
+            score = max(score, BRAND_ROLE_SCORE)
 
         if not soft_signals:
             return SocialProfileResult(sources=["telegram_native"])

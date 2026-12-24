@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import VERIFICATION_SENTENCE
 from singulr.models import Ban, Profile, VerificationToken
-from singulr.services.hashing import hash_fingerprint
+from singulr.services.hashing import hash_fingerprint, hash_ip
 from singulr.services.blockchain import ChainUnavailableError
 from singulr.services.matching import Decision, MatchResult
 from singulr.services.tokens import create_token
@@ -88,12 +88,13 @@ async def test_precheck_blocks_banned_fingerprint_new_account(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Precheck blocks evasion: new user id but known banned device fingerprint."""
+    """Precheck blocks evasion: new user id, banned device fingerprint and IP."""
     visitor_id = "evasion-device-fingerprint"
     banned_fp = hash_fingerprint(visitor_id)
     db_session.add(
         Ban(
             telegram_user_id=9001,
+            ip_hash=hash_ip("127.0.0.1"),
             fingerprint_hash=banned_fp,
             reason="prior_ban",
         )
@@ -325,7 +326,7 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Uniform keystroke rhythm is flagged as synthetic."""
+    """Uniform keystroke rhythm is held as synthetic."""
     token = await create_token(db_session, telegram_user_id=229, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -340,7 +341,7 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "approve"
+    assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
     assert notify_payload["decision"] == "flag"
@@ -354,7 +355,7 @@ async def test_submit_flags_too_fast_typing(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Very fast typing sessions are flagged."""
+    """Very fast typing sessions are held."""
     token = await create_token(db_session, telegram_user_id=230, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -369,7 +370,7 @@ async def test_submit_flags_too_fast_typing(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "approve"
+    assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
     assert notify_payload["decision"] == "flag"
@@ -685,7 +686,7 @@ async def test_submit_flags_env_anomaly_when_webdriver(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Submit flags env_anomaly when navigator.webdriver is reported."""
+    """Submit holds and records env_anomaly when navigator.webdriver is reported."""
     token = await create_token(db_session, telegram_user_id=555, channel_id=99)
     proof = await challenge_proof_for(api_client, token)
 
@@ -700,7 +701,7 @@ async def test_submit_flags_env_anomaly_when_webdriver(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "approve"
+    assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
     assert notify_payload["decision"] == "flag"

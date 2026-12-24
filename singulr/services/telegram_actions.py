@@ -11,6 +11,7 @@ from telegram.error import TelegramError
 from telegram.ext import Application
 
 from singulr.config import get_settings
+from singulr.domain.ban_taxonomy import BanCategory
 from singulr.services.identity import linked_accounts_for_user
 from singulr.copy.member import (
     APPROVE_DM,
@@ -152,6 +153,14 @@ _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_device_token_match": "Browser device token matches a banned user",
     "multi_account_fingerprint": "Another Telegram account already verified on this device",
     "ip_hash_match": "IP address matches an active ban",
+    "shared_fingerprint_with_member": "Same device model as an admitted member",
+    "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
+    **{
+        f"other_community_ban:{category.value}": (
+            f"Banned by another community: {category.value.replace('_', ' ')}"
+        )
+        for category in BanCategory
+    },
     "low_confidence_fingerprint_match": (
         "Low-confidence device fingerprint resembles a banned user"
     ),
@@ -184,6 +193,8 @@ _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "moderate_keystroke_similarity": (
         "Same-device typing rhythm resembles a banned user"
     ),
+    "shared_fingerprint_ban_match": "Device model matches a banned user's",
+    "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
     "prior_blocks": "Prior cross-channel verification denials",
     "no_username": "Telegram account has no username",
