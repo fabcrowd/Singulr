@@ -95,7 +95,8 @@ async def get_updates(state: State, params: dict) -> list[dict]:
         state.updates = [u for u in state.updates if u["update_id"] >= offset]
     elif offset < 0:
         state.updates = state.updates[offset:]
-    deadline = asyncio.get_running_loop().time() + params.get("timeout", 0)
+    # A long poll may return empty at any time; capping it lets the app stop quickly.
+    deadline = asyncio.get_running_loop().time() + min(params.get("timeout", 0), 1)
     while not state.updates:
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:

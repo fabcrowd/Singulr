@@ -99,9 +99,25 @@ class FakeTelegramClient:
         body = {"user_id": user_id, "text": text, "chat_id": chat_id}
         return self._call("POST", "/messages", json=body)
 
-    def press(self, user_id: int, callback_data: str, *, chat_id: int | None = None) -> dict:
-        body = {"user_id": user_id, "callback_data": callback_data, "chat_id": chat_id}
+    def press(
+        self,
+        user_id: int,
+        callback_data: str,
+        *,
+        chat_id: int | None = None,
+        forged: bool = False,
+    ) -> dict:
+        body = {
+            "user_id": user_id,
+            "callback_data": callback_data,
+            "chat_id": chat_id,
+            "forged": forged,
+        }
         return self._call("POST", "/callbacks", json=body)
+
+    def set_member(self, chat_id: int, user_id: int, *, by_user_id: int, status: str) -> dict:
+        body = {"by_user_id": by_user_id, "status": status}
+        return self._call("PUT", f"/chats/{chat_id}/members/{user_id}", json=body)
 
     def messages(self, chat_id: int) -> list[BotMessage]:
         return [

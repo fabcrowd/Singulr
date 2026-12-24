@@ -6,10 +6,12 @@ process never loads the repo's settings for it.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
 import random
+import re
 import signal
 import socket
 import subprocess
@@ -105,9 +107,27 @@ def start_fake(workdir: Path) -> Server:
 
 
 def database_url(workdir: Path) -> str:
-    return os.environ.get("E2E_DATABASE_URL") or (
-        f"sqlite+aiosqlite:///{(workdir / 'e2e.db').as_posix()}"
+    external = os.environ.get("E2E_DATABASE_URL")
+    if not external:
+        return f"sqlite+aiosqlite:///{(workdir / 'e2e.db').as_posix()}"
+    # Parallel workers may not share one schema: each gets its own database.
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    return f"{external}_{worker}" if worker else external
+
+
+def create_worker_database(workdir: Path, env: dict[str, str]) -> None:
+    """Create this worker's Postgres database when it does not exist yet."""
+    code = (
+        "import asyncio, asyncpg, os\n"
+        "base, name = os.environ['DATABASE_URL'].replace('+asyncpg', '').rsplit('/', 1)\n"
+        "async def main():\n"
+        "    conn = await asyncpg.connect(base + '/postgres')\n"
+        "    if not await conn.fetchval('select 1 from pg_database where datname=$1', name):\n"
+        "        await conn.execute(f'create database \"{name}\"')\n"
+        "    await conn.close()\n"
+        "asyncio.run(main())\n"
     )
+    subprocess.run([sys.executable, "-c", code], cwd=workdir, env=env, timeout=60, check=True)
 
 
 def app_env(workdir: Path, *, port: int, fake_url: str) -> dict[str, str]:
@@ -126,8 +146,11 @@ def app_env(workdir: Path, *, port: int, fake_url: str) -> dict[str, str]:
 def prove_env_isolation(workdir: Path, env: dict[str, str]) -> dict:
     """Load Settings exactly as the app will (same cwd and env) and report what it sees."""
     code = (
-        "import json, pathlib; from singulr.config import get_settings; s = get_settings(); "
+        "import json, os, pathlib, singulr; "
+        "from singulr.config import get_settings; s = get_settings(); "
         "print(json.dumps({'env_file_present': pathlib.Path('.env').exists(), "
+        "'code_is_this_checkout': pathlib.Path(singulr.__file__).resolve().parents[1] "
+        "== pathlib.Path(os.environ['PYTHONPATH']).resolve(), "
         "'public_base_url_ok': s.public_base_url == __import__('os').environ['PUBLIC_BASE_URL'], "
         "'bot_api_ok': s.telegram_api_base_url == "
         "__import__('os').environ['TELEGRAM_API_BASE_URL'], "
@@ -178,8 +201,17 @@ PROFILES = {
         Profile("desktop-firefox", "firefox", "Desktop Firefox", False, _NVIDIA),
         Profile("android-chromium", "chromium", "Pixel 7", True, "Mali-G710"),
         Profile("iphone-webkit", "webkit", "iPhone 14", True, "Apple GPU"),
+        Profile("desktop-safari", "webkit", "Desktop Safari", False, "Apple GPU"),
     )
 }
+
+_addresses = itertools.count(1)
+
+
+def new_address() -> str:
+    """A client address nobody else in this test process has (documentation ranges)."""
+    number = next(_addresses)
+    return f"10.{number // 65025 % 255}.{number // 255 % 255}.{number % 255 or 1}"
 
 
 @dataclass(frozen=True)
@@ -193,10 +225,18 @@ class Persona:
     typing_seed: int = 7
     blocks_fingerprint_script: bool = False
     mask_automation: bool = True  # False leaves the browser as Playwright made it
+    one_language: bool = False  # True: the browser is set up with a single language
+    wpm: int = 80
 
 
-def _mask_script(profile: Profile) -> str:
-    """Report what a real browser of this kind reports to collectEnvFlags()."""
+def _mask_script(profile: Profile, one_language: bool) -> str:
+    """Report what a real browser of this kind reports to collectEnvFlags().
+
+    WebKit keeps the engine's own language list: real Safari reports one language.
+    """
+    languages = "" if one_language or profile.engine == "webkit" else """
+      Object.defineProperty(Navigator.prototype, 'languages',
+        { get: () => ['en-US', 'en'], configurable: true });"""
     desktop_plugins = "" if profile.mobile else """
       if (navigator.plugins.length === 0) {
         Object.defineProperty(Navigator.prototype, 'plugins',
@@ -206,8 +246,7 @@ def _mask_script(profile: Profile) -> str:
     (() => {{
       Object.defineProperty(Navigator.prototype, 'webdriver',
         {{ get: () => false, configurable: true }});
-      Object.defineProperty(Navigator.prototype, 'languages',
-        {{ get: () => ['en-US', 'en'], configurable: true }});
+      {languages}
       {desktop_plugins}
       for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {{
         const proto = window[name] && window[name].prototype;
@@ -222,19 +261,28 @@ def _mask_script(profile: Profile) -> str:
     """
 
 
-def new_context(browser, playwright, profile: Profile, persona: Persona, app_url: str):
-    """A browser context for this person. Only the app and the cached script are reachable."""
+def new_context(
+    browser, playwright, profile: Profile, persona: Persona, app_url: str, *,
+    address: str | None = None, storage_state: dict | None = None,
+):
+    """A browser context for this person. Only the app and the cached script are reachable.
+
+    `address` is what the app sees as the client, through X-Forwarded-For.
+    """
     options = dict(playwright.devices[profile.device])
     options.pop("default_browser_type", None)
-    context = browser.new_context(**options, locale="en-US")
+    context = browser.new_context(**options, locale="en-US", storage_state=storage_state)
     if persona.mask_automation:
-        context.add_init_script(_mask_script(profile))
+        context.add_init_script(_mask_script(profile, persona.one_language))
     script = FINGERPRINT_JS.read_bytes()
+    address = address or new_address()
 
     def route(route_) -> None:
         url = route_.request.url
         if url.startswith(app_url + "/"):
-            route_.continue_()
+            route_.continue_(
+                headers={**route_.request.headers, "x-forwarded-for": address}
+            )
         elif url.startswith(FINGERPRINT_URL_PREFIX) and not persona.blocks_fingerprint_script:
             route_.fulfill(status=200, content_type="application/javascript", body=script)
         else:
@@ -248,22 +296,41 @@ def new_context(browser, playwright, profile: Profile, persona: Persona, app_url
 
 
 def typing_delays(text: str, persona: Persona) -> list[float]:
-    """Milliseconds before each key: seeded lognormal. To be replaced by recorded data."""
+    """Milliseconds before each key: seeded lognormal around the persona's speed.
+
+    A word is five characters, so the mean gap is 12000 / wpm milliseconds.
+    """
     rng = random.Random(persona.typing_seed)
-    return [min(600.0, max(60.0, rng.lognormvariate(math.log(150), 0.45))) for _ in text]
+    sigma = 0.4
+    median = 12_000 / persona.wpm / math.exp(sigma**2 / 2)
+    return [
+        min(median * 4, max(median * 0.4, rng.lognormvariate(math.log(median), sigma)))
+        for _ in text
+    ]
 
 
-def type_sentence(page, profile: Profile, delays_ms: list[float], text: str | None = None) -> None:
+def type_sentence(
+    page, profile: Profile, delays_ms: list[float], text: str | None = None,
+    *, by_word: bool = False,
+) -> None:
     """Type the on-screen sentence, one key per delay.
 
     Desktop presses real keys. Mobile inserts text without keydown/keyup, as a soft
-    keyboard does, so the page records `input` events only.
+    keyboard does, so the page records `input` events only. `by_word` delivers a whole
+    word per input event, as swipe and predictive keyboards do.
     """
     if text is None:
         text = page.inner_text("#sentence").strip().removeprefix('"').removesuffix('"')
     if len(delays_ms) != len(text):
         raise ValueError(f"need {len(text)} delays, got {len(delays_ms)}")
     page.click("#typed")
+    if by_word:
+        start = 0
+        for word in re.findall(r"\S+\s*", text):
+            page.wait_for_timeout(sum(delays_ms[start : start + len(word)]))
+            start += len(word)
+            page.keyboard.insert_text(word)
+        return
     held = 0.0
     for char, delay in zip(text, delays_ms, strict=True):
         page.wait_for_timeout(max(1.0, delay - held))

@@ -1,0 +1,202 @@
+"""Suite C: the evader ladder E0-E11 of EXPECTATIONS.md.
+
+The villain joins on a real engine and the admin bans it with the bot's own Ban button. The
+rungs that a page cannot produce (claimed values, missing data) use the API.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import actions as a
+import harness
+
+pytestmark = pytest.mark.e2e
+
+RETURN = harness.Persona(first_name="Riley", username="riley_new", typing_seed=23)
+
+
+def _come_back(community, context, profile=a.DESKTOP) -> tuple[int, a.Visit]:
+    """A new account opens its link in the given browser context."""
+    user = a.user_for(community.fake, RETURN)
+    return user, a.verify_in(context, a.ask_to_join(community, user), profile, RETURN)
+
+
+def _why(rung: str, banned: a.Banned, visit: a.Visit) -> str:
+    ids = (banned.visit.sent.get("visitor_id"), (visit.sent or (visit.prechecks or [{}])[-1])
+           .get("visitor_id"))
+    return f"{rung} (page showed {visit.shown!r}; visitor ids at ban and now: {ids})"
+
+
+def _fresh(web, community, banned=None, profile=a.DESKTOP, *, same_network=False):
+    """A browser with empty storage, on the banned person's network or another one."""
+    return web.context(
+        community.app_url, profile, RETURN,
+        address=banned.address if same_network else harness.new_address(),
+    )
+
+
+@pytest.fixture
+def community(app, fake):
+    community = a.install(fake)
+    community.app_url = app.url
+    return community
+
+
+def test_e0_banned_account_asks_again(community, fake, web):
+    banned = a.banned_in_browser(community, web)
+    # Telegram keeps a banned account out; an admin who lifts that leaves the bot's ban.
+    fake.set_member(community.protected, banned.user, by_user_id=community.admin, status="left")
+    since = len(fake.messages(community.alerts))
+    link = a.ask_to_join(community, banned.user)
+    visit = a.verify_in(_fresh(web, community, banned), link, a.DESKTOP, RETURN)
+    why = _why("E0/R1", banned, visit)
+    a.assert_outcome(community, banned.user, "DENY", why, since=since)
+
+
+def test_e1_same_browser(community, web):
+    banned = a.banned_in_browser(community, web)
+    user, visit = _come_back(community, banned.context)
+    a.assert_outcome(community, user, "DENY", _why("E1/R2", banned, visit))
+
+
+def test_e2_storage_cleared_same_network(community, web):
+    banned = a.banned_in_browser(community, web)
+    user, visit = _come_back(community, _fresh(web, community, banned, same_network=True))
+    a.assert_outcome(community, user, "DENY", _why("E2/R3", banned, visit))
+
+
+@pytest.mark.parametrize("member", ["no-member-shares", "a-member-shares"])
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_e3_storage_cleared_other_network(preset, member, app, fake, web):
+    expected = {
+        "no-member-shares": {"open": "ADMIT+NOTE", "balanced": "HOLD", "strict": "HOLD"},
+        "a-member-shares": {"open": "ADMIT", "balanced": "ADMIT+NOTE", "strict": "HOLD"},
+    }[member][preset]
+    community = a.install(fake, preset=preset)
+    community.app_url = app.url
+    banned = a.banned_in_browser(community, web)
+    if member == "a-member-shares":
+        # Somebody with the same machine gets in, approved by the admin where held.
+        other, _ = _come_back(community, _fresh(web, community, banned))
+        if preset != "open":
+            a.press_and_wait(
+                fake, community.admin, f"permit_{community.protected}_{other}", "approved",
+                chat_id=community.alerts,
+            )
+        assert fake.member(community.protected, other)["status"] == "member"
+    user, visit = _come_back(community, _fresh(web, community, banned))
+    a.assert_outcome(community, user, expected, _why(f"E3 {preset} {member}", banned, visit))
+
+
+def test_e4_another_browser_same_network(community, web):
+    banned = a.banned_in_browser(community, web)
+    firefox = a.PROFILES["desktop-firefox"]
+    context = _fresh(web, community, banned, firefox, same_network=True)
+    user, visit = _come_back(community, context, firefox)
+    a.assert_outcome(community, user, "ADMIT+NOTE", _why("E4/R5, ban under 7 days", banned, visit))
+
+
+def test_e5_another_device_and_network(community, web):
+    banned = a.banned_in_browser(community, web)
+    phone = a.PROFILES["android-chromium"]
+    user, visit = _come_back(community, _fresh(web, community, banned, phone), phone)
+    a.assert_outcome(community, user, "ADMIT", _why("E5, by design", banned, visit))
+
+
+def test_e6_low_fingerprint_confidence(community, web):
+    banned = a.banned_in_browser(community, web)
+    device = a.Device(visitor_id=banned.visit.sent["visitor_id"])
+    user, answer = a.join_by_api(community, device, fingerprint_confidence=0.01)
+    a.assert_outcome(community, user, "HOLD", f"E6, same as E3 ({answer})")
+
+
+def test_e7_claims_another_device_type(community, web):
+    banned = a.banned_in_browser(community, web)
+    device = a.Device(device_token=banned.visit.sent["device_token"])
+    user, answer = a.join_by_api(
+        community, device, device_type="mobile", capture_method="input_timing"
+    )
+    a.assert_outcome(community, user, "DENY", f"E7/R2 ({answer})")
+
+
+def test_e8_empty_telemetry_is_refused(community, fake, web):
+    banned = a.banned_in_browser(community, web)
+    visitor_id = banned.visit.sent["visitor_id"]
+    user = a.new_user(fake)
+    link = a.ask_to_join(community, user)
+    device = a.Device(address=banned.address)
+    checked = a.precheck(link, device).json()
+    assert checked["allowed"], checked
+    for label, changes in (("no typing data", {"keystrokes": []}),
+                           ("no environment data", {"env_flags": None})):
+        payload = a.submit_payload(link, device, checked, visitor_id=visitor_id, **changes)
+        if payload["env_flags"] is None:
+            del payload["env_flags"]
+        response = a.post(community.app_url, "/api/verify/submit", payload, address=device.address)
+        assert response.status_code in (400, 422), f"E8 {label}: {response.status_code} "\
+            f"{response.text[:300]}"
+    assert fake.member(community.protected, user)["status"] != "member"
+    assert user in fake.pending_requests(community.protected)
+
+
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_e9_second_account_in_a_members_browser(preset, app, fake):
+    community = a.install(fake, preset=preset)
+    device = a.Device()
+    first, _ = a.join_by_api(community, device)
+    a.assert_outcome(community, first, "ADMIT", "setup: the member")
+    second, answer = a.join_by_api(community, device)
+    expected = "ADMIT+NOTE" if preset == "open" else "HOLD"
+    a.assert_outcome(community, second, expected, f"E9/R6 at {preset} ({answer})")
+
+
+def test_e10_banned_in_telegram_itself(community, fake, web):
+    persona = harness.Persona()
+    user = a.user_for(fake, persona)
+    link = a.ask_to_join(community, user)
+    context = web.context(link, a.DESKTOP, persona)
+    first = a.verify_in(context, link, a.DESKTOP, persona)
+    assert first.shown == "success"
+    fake.set_member(community.protected, user, by_user_id=community.admin, status="kicked")
+    again, visit = _come_back(community, context)
+    a.assert_outcome(
+        community, again, "DENY",
+        f"E10: banned with Telegram's own button, then the same browser (page {visit.shown!r}). "
+        "A chat_member update is sent only to a bot that lists it in allowed_updates",
+    )
+
+
+def test_e11_scripted_client_is_out_of_reach(community):
+    a.banned_by_api(community)
+    user, answer = a.join_by_api(community, a.Device())
+    a.assert_outcome(community, user, "ADMIT", f"E11, by design ({answer})")
+
+
+def test_fallback_id_and_ip_of_a_ban_holds(community):
+    """A further rule: with the shared fallback id, R3 gives HOLD instead of DENY."""
+    device = a.Device(visitor_id="fb_424242")
+    a.banned_by_api(community, device)
+    again = a.Device(visitor_id="fb_424242", address=device.address)
+    user, answer = a.join_by_api(community, again)
+    a.assert_outcome(community, user, "HOLD", f"fallback id and IP of a ban ({answer})")
+
+
+def test_ban_lists_accounts_sharing_the_device(community, fake):
+    """A further rule: the other admitted accounts of the device are listed with Ban buttons."""
+    device = a.Device()
+    member, _ = a.join_by_api(community, device)
+    second, answer = a.join_by_api(community, device)
+    a.assert_outcome(community, second, "HOLD", f"setup: R6 ({answer})")
+    before = len(fake.messages(community.alerts))
+    a.press_and_wait(
+        fake, community.admin, f"deny_{community.protected}_{second}", "denied and banned",
+        chat_id=community.alerts,
+    )
+    assert fake.member(community.protected, member)["status"] == "member", "R: never automatic"
+    new = fake.messages(community.alerts)[before:]
+    listed = [m for m in new if f"ban_{community.protected}_{member}" in m.buttons]
+    assert listed, (
+        f"account {member} shares the banned account's device token and no message lists it "
+        f"with a Ban button. New alert messages: {[m.text for m in new]}"
+    )

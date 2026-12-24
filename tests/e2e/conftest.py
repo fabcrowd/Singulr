@@ -7,17 +7,17 @@ imports here to pytest only: that run loads this file, and CI has no Playwright.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
 import time
-from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
-EXPECTED_ROWS = {
-    (journey, profile)
-    for journey in ("join_supergroup", "join_channel")
-    for profile in ("desktop-chromium", "desktop-firefox", "android-chromium", "iphone-webkit")
-}
+_config = None
 _rows: list[dict] = []
+_state: dict[str, dict] = {}
 
 
 def _enabled(config) -> bool:
@@ -25,8 +25,33 @@ def _enabled(config) -> bool:
     return "e2e" in expression and "not e2e" not in expression
 
 
+def _is_worker(config) -> bool:
+    return hasattr(config, "workerinput")
+
+
+def _results_path() -> Path:
+    import report
+
+    return Path(os.environ.get("E2E_RESULTS") or report.CACHE / "results.jsonl")
+
+
+def pytest_addoption(parser) -> None:
+    parser.addoption("--shard", default="", help="I/N: run every Nth row, without xdist")
+
+
 def pytest_configure(config) -> None:
+    global _config
     config.addinivalue_line("markers", "e2e: browser journeys against a fake Telegram")
+    if not _enabled(config) or _is_worker(config) or config.getoption("collectonly"):
+        return
+    import report
+
+    _config = config
+    report.CACHE.mkdir(parents=True, exist_ok=True)
+    _results_path().write_text("", encoding="utf-8")
+    if not config.getoption("shard"):
+        for folder in ("transcripts", "observations", "logs"):
+            shutil.rmtree(report.CACHE / folder, ignore_errors=True)
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -35,44 +60,65 @@ def pytest_ignore_collect(collection_path, config):
     return None
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item, call):
-    outcome = yield
-    report = outcome.get_result()
-    server = getattr(item, "_app_server", None)
-    if report.failed and server is not None:
-        report.sections.append(("app log tail", server.tail()))
-    item._seconds = getattr(item, "_seconds", 0.0) + report.duration
-    result = getattr(item, "_result", "passed")
-    if report.failed:
-        item._result = result = "failed"
-    elif report.skipped:
-        item._result = result = "skipped"
-    if report.when != "teardown" or "profile" not in getattr(item, "funcargs", {}):
+def pytest_collection_modifyitems(config, items) -> None:
+    shard = config.getoption("shard")
+    if shard:
+        index, count = (int(part) for part in shard.split("/"))
+        items[:] = items[index - 1 :: count]
+
+
+def pytest_runtest_logreport(report) -> None:
+    """One result row per test. Runs in the only process that writes the results file."""
+    if _config is None:
         return
+    state = _state.setdefault(report.nodeid, {"outcome": "passed", "seconds": 0.0})
+    state["seconds"] += report.duration
+    if report.failed:
+        state["outcome"] = "failed"
+    elif report.skipped:
+        state["outcome"] = "skipped"
+    if report.when != "teardown":
+        return
+    path, _, name = report.nodeid.partition("::")
     row = {
-        "journey": item.funcargs["journey"],
-        "profile": item.funcargs["profile"].name,
-        "outcome": result,
-        "seconds": round(item._seconds, 1),
+        "suite": Path(path).stem.removeprefix("test_"),
+        "row": name,
+        "outcome": state["outcome"],
+        "seconds": round(state["seconds"], 1),
     }
     _rows.append(row)
-    with open(item.config._e2e_results, "a", encoding="utf-8") as handle:
+    with open(_results_path(), "a", encoding="utf-8") as handle:
         handle.write(json.dumps(row) + "\n")
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
-    if not _enabled(session.config) or session.config.getoption("collectonly"):
-        return
-    ran = {(r["journey"], r["profile"]) for r in _rows if r["outcome"] != "skipped"}
-    missing = sorted(EXPECTED_ROWS - ran)
-    if missing:
-        print(f"\nE2E rows missing or skipped: {missing}")
+    if _config is None or session.config.getoption("shard"):
+        return  # sharded runs are judged by report.py over all the files
+    import report
+
+    report.combine("transcripts", "admin_install_transcript.txt")
+    report.combine("observations", "observations.txt")
+    config = session.config
+    whole = not config.getoption("keyword") and all(
+        Path(arg).name == "e2e" for arg in config.args
+    )
+    found = report.problems(_rows, complete=whole)
+    if found:
+        print("\n" + "\n".join(found))
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    app = getattr(item, "_app", None)
+    if report.failed and app is not None and app.server is not None:
+        report.sections.append(("app log tail", app.server.tail()))
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _e2e_prerequisites(request):
+def _e2e_prerequisites():
     import harness
 
     if not harness.FINGERPRINT_JS.is_file():
@@ -80,9 +126,6 @@ def _e2e_prerequisites(request):
             f"{harness.FINGERPRINT_JS} is missing. Run scripts/e2e.ps1, which downloads it.",
             pytrace=False,
         )
-    harness.CACHE.mkdir(parents=True, exist_ok=True)
-    harness.RESULTS.write_text("", encoding="utf-8")
-    request.config._e2e_results = harness.RESULTS
 
 
 @pytest.fixture(scope="session")
@@ -110,6 +153,15 @@ def browsers(playwright_instance):
 
 
 @pytest.fixture
+def web(browsers, playwright_instance):
+    from actions import Web
+
+    web = Web(browsers, playwright_instance)
+    yield web
+    web.close()
+
+
+@pytest.fixture
 def fake(tmp_path):
     import harness
     from fake_telegram.client import FakeTelegramClient
@@ -123,41 +175,108 @@ def fake(tmp_path):
         server.stop()
 
 
-@dataclass
 class App:
-    url: str
-    log: object
+    """The real app for one row: one database, restartable on the same port."""
+
+    def __init__(self, tmp_path: Path, fake, name: str) -> None:
+        import harness
+
+        self.tmp_path = tmp_path
+        self.fake = fake
+        self.name = name
+        self.port = harness.free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.server = None
+        self.overrides: dict[str, str] = {}
+        self._runs = 0
+
+    def env(self) -> dict[str, str]:
+        import harness
+
+        env = harness.app_env(self.tmp_path, port=self.port, fake_url=self.fake.url)
+        return env | {"TRUSTED_PROXY_IPS": "127.0.0.1"} | self.overrides
+
+    def prepare(self) -> None:
+        """Prove the child sees only the harness settings, and empty an external database."""
+        import harness
+
+        env = self.env()
+        seen = harness.prove_env_isolation(self.tmp_path, env)
+        assert seen.pop("env_file_present") is False, "a .env is visible to the app"
+        assert all(seen.values()), f"app settings differ from the harness environment: {seen}"
+        if not env["DATABASE_URL"].startswith("sqlite"):
+            if os.environ.get("PYTEST_XDIST_WORKER"):
+                harness.create_worker_database(self.tmp_path, env)
+            harness.reset_external_database(self.tmp_path, env)
+
+    def start(self) -> None:
+        import harness
+        import httpx
+
+        self._runs += 1
+        polls = self.fake.polls()
+        self.server = harness.Server(
+            ["uvicorn", "singulr.main:app", "--host", "127.0.0.1", "--port", str(self.port)],
+            cwd=self.tmp_path, env=self.env(),
+            log=self.tmp_path / f"app{self._runs}.log", port=self.port,
+        )
+        self.server.wait_until(
+            "app /health",
+            lambda: httpx.get(f"{self.url}/health", trust_env=False).is_success,
+        )
+        self.server.wait_until("the bot's first getUpdates", lambda: self.fake.polls() > polls)
+
+    def stop(self) -> None:
+        import report
+
+        if self.server is None:
+            return
+        started = time.monotonic()
+        self.server.stop()
+        print(f"app stopped in {time.monotonic() - started:.1f}s")
+        logs = report.CACHE / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.server.log, logs / f"{self.name}-{self._runs}.log")
+        self.server = None
+
+    def restart(self, **overrides: str) -> None:
+        self.stop()
+        self.overrides = self.overrides | overrides
+        self.start()
+
+    def log_text(self) -> str:
+        return "\n".join(
+            p.read_text("utf-8", errors="replace") for p in sorted(self.tmp_path.glob("app*.log"))
+        )
 
 
 @pytest.fixture
-def app(request, tmp_path, fake):
-    """The real app, fresh per journey, with its own empty database."""
-    import harness
-    import httpx
+def row_name(request) -> str:
+    """This test's name as a file name."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", request.node.name).strip("_")
 
-    port = harness.free_port()
-    env = harness.app_env(tmp_path, port=port, fake_url=fake.url)
-    seen = harness.prove_env_isolation(tmp_path, env)
-    assert seen.pop("env_file_present") is False, "a .env is visible to the app"
-    assert all(seen.values()), f"app settings differ from the harness environment: {seen}"
-    if not env["DATABASE_URL"].startswith("sqlite"):
-        harness.reset_external_database(tmp_path, env)
 
-    server = harness.Server(
-        ["uvicorn", "singulr.main:app", "--host", "127.0.0.1", "--port", str(port)],
-        cwd=tmp_path, env=env, log=tmp_path / "app.log", port=port,
-    )
-    request.node._app_server = server
+@pytest.fixture
+def start_app(request, tmp_path, fake, row_name):
+    """Start the app with extra settings: start_app(TOKEN_EXPIRY_MINUTES="1")."""
+    app = App(tmp_path, fake, row_name)
+    request.node._app = app
+
+    def start(**overrides: str) -> App:
+        app.overrides = overrides
+        app.prepare()
+        app.start()
+        return app
+
     try:
-        server.wait_until(
-            "app /health",
-            lambda: httpx.get(f"{server.url}/health", trust_env=False).is_success,
-        )
-        server.wait_until("the bot's first getUpdates", lambda: fake.polls() > 0)
-        yield App(server.url, server.log)
+        yield start
     finally:
-        started = time.monotonic()
-        server.stop()
-        print(f"app stopped in {time.monotonic() - started:.1f}s")
+        app.stop()
     # After shutdown, so calls the bot makes while stopping are checked too.
     assert fake.unknown_calls() == []
+
+
+@pytest.fixture
+def app(start_app):
+    """The real app, fresh per journey, with its own empty database."""
+    return start_app()

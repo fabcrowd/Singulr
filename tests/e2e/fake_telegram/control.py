@@ -8,6 +8,7 @@ import time
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from fake_telegram.rules import RULES
 from fake_telegram.state import ADMIN_RIGHTS, State
 
 
@@ -40,6 +41,14 @@ class PressBody(BaseModel):
     user_id: int
     callback_data: str
     chat_id: int | None = None
+    # "Be aware that the message originated the query can contain no callback buttons
+    # with this data" (CallbackQuery.data): a modified client can send any string.
+    forged: bool = False
+
+
+class ChatMemberBody(BaseModel):
+    by_user_id: int
+    status: str
 
 
 class UserRef(BaseModel):
@@ -102,6 +111,8 @@ def control_router(state: State) -> APIRouter:
         user_or_404(body.user_id)
         if state.is_present(chat_id, body.user_id):
             raise HTTPException(400, "already a member")
+        if chat["members"].get(body.user_id, {}).get("status") == "kicked":
+            raise HTTPException(400, RULES["join.user_banned"].description)
         now = time.time()
         chat["pending"][body.user_id] = now
         # "The bot must have the can_invite_users administrator right in the chat to
@@ -125,6 +136,26 @@ def control_router(state: State) -> APIRouter:
     async def member_status(chat_id: int, user_id: int) -> dict:
         chat_or_404(chat_id)
         user_or_404(user_id)
+        return state.member(chat_id, user_id)
+
+    @router.put("/chats/{chat_id}/members/{user_id}")
+    async def set_member(chat_id: int, user_id: int, body: ChatMemberBody) -> dict:
+        """An administrator acts in Telegram's own interface: add, remove, ban or promote."""
+        chat = chat_or_404(chat_id)
+        user_or_404(user_id)
+        user_or_404(body.by_user_id)
+        if chat["members"].get(body.by_user_id, {}).get("status") not in (
+            "creator", "administrator",
+        ):
+            raise HTTPException(400, "only an administrator can change members")
+        old = state.member(chat_id, user_id)
+        record: dict = {"status": body.status}
+        if body.status == "administrator":
+            record["rights"] = {"can_manage_chat": True}
+        chat["members"][user_id] = record
+        if body.status == "kicked":
+            chat["pending"].pop(user_id, None)
+        state.member_changed(chat_id, user_id, old, body.by_user_id)
         return state.member(chat_id, user_id)
 
     @router.post("/messages")
@@ -165,7 +196,10 @@ def control_router(state: State) -> APIRouter:
             for stored in state.messages.get(chat_id, []):
                 markup = stored["api"].get("reply_markup") or {}
                 buttons = [b for row in markup.get("inline_keyboard", []) for b in row]
-                if any(b.get("callback_data") == body.callback_data for b in buttons):
+                wanted = buttons if body.forged else [
+                    b for b in buttons if b.get("callback_data") == body.callback_data
+                ]
+                if wanted:
                     newest = found is None or stored["api"]["message_id"] > found["message_id"]
                     if newest:
                         found = stored["api"]

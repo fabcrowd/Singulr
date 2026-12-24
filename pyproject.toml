@@ -27,6 +27,7 @@ dev = [
 # Browser journeys (scripts/e2e.ps1); also needs `playwright install`.
 e2e = [
     "playwright>=1.50",
+    "pytest-xdist>=3.5",
 ]
 
 [tool.pytest.ini_options]

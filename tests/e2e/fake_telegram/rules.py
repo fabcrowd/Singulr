@@ -60,6 +60,14 @@ _RULE_LIST = [
         field_knowledge=True, note="Approve for a user who is already a member.",
     ),
     Rule(
+        "join.user_banned", 400, "Bad Request: user is banned from the chat",
+        doc_quote=(
+            "In the case of supergroups and channels, the user will not be able to return "
+            "to the chat on their own using invite links, etc., unless unbanned first."
+        ),
+        note="Refused by the control API: Telegram never creates the join request.",
+    ),
+    Rule(
         "restrict.not_supergroup", 400,
         "Bad Request: method is available only for supergroups",
         doc_quote="Use this method to restrict a user in a supergroup.",
