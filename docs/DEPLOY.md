@@ -18,15 +18,17 @@ Production deployment for the FastAPI + Telegram bot stack using Docker Compose.
 
 7. **Verify session binding** (shipped): the verify page must complete precheck before submit. Precheck returns a one-time `challenge_secret`; the browser sends `challenge_proof` (HMAC-SHA256) on submit. Direct API replay without precheck returns HTTP 400 `challenge_invalid`. No extra env vars — secrets are per-token in the database (`verify_challenge_secret` column).
 
-8. **Rate limits:** `VERIFY_RATE_LIMIT_PER_MINUTE` (default `30`) applies per client IP to both `/api/verify/precheck` and `/api/verify/submit`. Excess requests return HTTP 429.
+8. **Rate limits:** each verification link allows 10 prechecks and 10 submits per minute. `VERIFY_RATE_LIMIT_PER_MINUTE` (default `30`) applies per client IP only to requests that carry no valid link, so many people behind one mobile carrier address are not blocked. Excess requests return HTTP 429. A request body over 65,536 bytes returns HTTP 413. The limits are held in memory: run one app process per deployment.
 
 9. **Reverse proxy:** when deployed behind a trusted load balancer or Caddy, set `TRUSTED_PROXY_IPS` (comma-separated) so `X-Forwarded-For` is honored only from known proxy peers. Direct clients cannot spoof forwarded headers. See `deploy/Caddyfile.example` for a DuckDNS/HTTPS template.
 
 ### Security presets (`/security` wizard)
 
-10. **open** — highest auto-approve thresholds; network registry off by default.  
-11. **balanced** — default production preset; moderate evasion sensitivity.  
-12. **strict** — lower ban-evasion and similarity thresholds (more admin review). Upcoming automation controls (reqs 5–6) will escalate `webdriver` / synthetic keystroke signals to pending under strict channels via `automation_flag_mode`.
+A chat whose admin never runs `/security` behaves as **balanced**. At every level a banned account, a banned browser, and a banned device on the same network as its ban are refused, and everyone else not listed below is let in. The rules are specified in `tests/e2e/EXPECTATIONS.md` and measured in `docs/BALANCE.md`.
+
+10. **open** — holds automated browsers and typing scripts for the admin. A device like a banned one that no member has, a second account in one browser, and a ban from another community are let in with a note.  
+11. **balanced** — holds a device like a banned one that no member has, a second account in one browser, a ban from another community, automated browsers, and many warning signs together. A common device like a banned one, and a network used by someone banned in the last 7 days, are let in with a note.  
+12. **strict** — holds every device like a banned one and every network used by someone banned in the last 7 days. The admin can choose to refuse automated browsers instead of holding them.
 
 ## Build and start
 
@@ -79,11 +81,13 @@ Logs never contain the bot token or verification-link tokens, and web access lin
 
 ## Telegram setup (multi-tenant onboarding — primary path)
 
-24. Add the bot to your protected channel as admin with permission to restrict members, invite users and read messages (for The Watcher). Telegram sends join requests only to a bot that has the invite-users right, and the bot needs it to approve them. The bot DMs whoever added it with a role prompt — pick **Protected channel**. The channel is now a tenant owned by that user; no env vars required.
-25. Add the bot to your admin group and pick **Admin alerts group**; add it to your **log group or channel** and pick **Log chat**. Each attaches to a specific protected channel (a channel picker appears if you own several). The bot confirms with a per-channel setup status.
-26. Send `/setup` in a private chat with the bot at any time to re-prompt pending chats or review per-channel setup status; run `/security` to walk the policy wizard for a channel.
-27. The bot makes the invite link itself: send `/setup` and tap **Get invite link** (the link already requires approval). Join with a test account through it to exercise the verify flow end-to-end.
-28. **Single-tenant env fallback:** `CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`, and `LOG_CHANNEL_ID` in `.env` seed the first tenant's chats when set. Registered secondary tenants never inherit these globals — they must attach their own ops/log chats via onboarding.
+An install needs one chat. The admin must have started the bot in private once, so it can message them.
+
+24. Add the bot to the chat you want to protect, as an administrator with **Invite Users via Link** (a channel may call it Add Subscribers). In a group also turn on **Ban Users**. Telegram sends join requests only to a bot that has the invite right, and the bot needs it to approve them. The bot never restricts or unmutes anyone, so it does not need Restrict Members for admissions. The bot messages whoever added it in private: tap **Protect this chat**. No env vars are required.
+25. The bot answers with the invite link (it already requires approval). Share it. Everyone who uses it is checked before they get in. Anything that needs a decision comes to the installing admin in private.
+26. Optional: add the bot to a staff group and pick **Alerts group** so decisions go there instead; add it to a **log group or channel** and pick **Log chat** to keep a record of every decision. Each attaches to one protected chat (a picker appears if you own several).
+27. Send `/setup` in private at any time to see each chat's status or get the invite link again; `/security` changes the level; `/held` lists everyone who is waiting for a decision; a banned person can send `/appeal` to the bot. Join with a spare account through the link to try the flow end to end.
+28. **Single-tenant env fallback:** `CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`, and `LOG_CHANNEL_ID` in `.env` seed the first protected chat when set. Chats added through the bot never inherit these: they use their own alerts and log chats, or the installing admin's private chat.
 
 ## On-chain ban registry (optional)
 
@@ -99,13 +103,13 @@ Shares ban intelligence across independent deployments via `BanRegistry.sol` on 
 ## Social profiling (optional)
 
 35. Copy `data/social_blocklist.example.json` to a persistent path on the host; set `SOCIAL_BLOCKLIST_PATH` in `.env` (mounted into the app container if using Compose).
-36. Optionally set `SOCIAL_API_URL` and `SOCIAL_API_KEY` for an external scoring HTTP API. Channels must opt in via the bot **`/security`** wizard (v3) — toggle **External API** on question 7.
-37. Channel admins run `/security` in a private chat to set instant-ban categories (question 6) and social profiling toggles. Wizard version 3 persists `instant_ban_categories`, `social_profiling_enabled`, and `social_external_api_enabled`.
+36. Optionally set `SOCIAL_API_URL` and `SOCIAL_API_KEY` for an external scoring HTTP API. Each chat must opt in: step 3 of the `/security` wizard shows an **Outside risk service** switch when the URL is set.
+37. Chat admins run `/security` in a private chat. Step 3 turns name checks on or off and, when a blocklist is loaded, picks the instant-ban categories. The wizard stores `instant_ban_categories`, `social_profiling_enabled`, and `social_external_api_enabled`.
 
 ## Operations
 
 38. Tail logs: `docker compose logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
-39. Rate limits: verify endpoints allow `VERIFY_RATE_LIMIT_PER_MINUTE` requests per client IP per minute; excess returns HTTP 429.
+39. Rate limits: see step 8; excess returns HTTP 429.
 40. Database backups: snapshot the `singulr_pg` Docker volume or use `pg_dump` against the `db` service.
 41. Upgrades: pull latest code, rebuild (`docker compose ... build`), and `up -d` with the same compose files.
 
