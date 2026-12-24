@@ -267,14 +267,32 @@ async def record_ban(
 
     primary_hash = profiles[0].fingerprint_hash
     for profile in profiles:
+        # On the attempt's own device model, the attempt's token and address are the newer.
+        same = profile.fingerprint_hash == fingerprint_hash
         await _ban_device(
             profile.fingerprint_hash,
-            ip=profile.ip_hash,
-            token=profile.device_token_hash or device_token_hash,
+            ip=(same and ip_hash) or profile.ip_hash,
+            token=(same and device_token_hash) or profile.device_token_hash or device_token_hash,
             username=profile.username_snapshot or username_snapshot,
             display_name=profile.display_name_snapshot or display_name_snapshot,
         )
         profile.status = "banned"
+
+    # A denied attempt from another device, so that device is recognised too.
+    if fingerprint_hash:
+        unrecorded = all(p.fingerprint_hash != fingerprint_hash for p in profiles)
+    else:
+        unrecorded = bool(device_token_hash) and all(
+            p.device_token_hash not in (None, device_token_hash) for p in profiles
+        )
+    if unrecorded:
+        await _ban_device(
+            fingerprint_hash or hash_fingerprint(str(telegram_user_id)),
+            ip=ip_hash,
+            token=device_token_hash,
+            username=username_snapshot,
+            display_name=display_name_snapshot,
+        )
 
     await session.commit()
     return primary_hash

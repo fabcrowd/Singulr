@@ -61,7 +61,13 @@ function showExpiredLink(detail) {
     (detail && typeof detail === "object" && detail.message) ||
     "This verification link is no longer valid.";
 
-  if (channelTitle) {
+  const used = detail?.code === "link_used";
+  $("expired-title").textContent = used ? "Link already used" : "Link expired";
+
+  if (used) {
+    // The message already says what to do next.
+    $("expired-instructions").textContent = "";
+  } else if (channelTitle) {
     $("expired-instructions").textContent =
       `Return to ${channelTitle} in Telegram and request to join again. The bot will send a new verification link to your DMs.`;
   } else {

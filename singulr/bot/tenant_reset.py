@@ -112,6 +112,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "• /reset — remove your installs (asks for confirmation)\n"
         "• /cancel — exit the /security wizard\n"
         "• /help — show this message again\n"
+        "• /appeal — banned by mistake? Ask the admins to look again\n"
         "• /start — member verification link (after a channel is installed)"
     )
 

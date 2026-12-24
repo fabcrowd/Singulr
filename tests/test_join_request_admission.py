@@ -33,17 +33,23 @@ def _mock_app(
     status: str = ChatMemberStatus.LEFT,
     is_member: bool = False,
     chat_type: str = ChatType.SUPERGROUP,
+    after: str = ChatMemberStatus.MEMBER,
 ) -> MagicMock:
     app = MagicMock()
-    # ``status`` is the joiner's; the bot itself is in the chat.
-    app.bot.get_chat_member = AsyncMock(
-        side_effect=lambda chat_id, user_id: MagicMock(
-            status=ChatMemberStatus.ADMINISTRATOR if user_id == app.bot.id else status,
-            is_member=is_member,
-        )
-    )
+    # ``status`` is the joiner's until approved, then ``after``; the bot is in the chat.
+    joiner = {"status": status, "is_member": is_member}
+
+    def member(chat_id, user_id):
+        if user_id == app.bot.id:
+            return MagicMock(status=ChatMemberStatus.ADMINISTRATOR)
+        return MagicMock(**joiner)
+
+    async def approve(**_kwargs):
+        joiner.update(status=after, is_member=True)
+
+    app.bot.get_chat_member = AsyncMock(side_effect=member)
     app.bot.get_chat = AsyncMock(return_value=MagicMock(type=chat_type))
-    app.bot.approve_chat_join_request = AsyncMock()
+    app.bot.approve_chat_join_request = AsyncMock(side_effect=approve)
     app.bot.restrict_chat_member = AsyncMock()
     app.bot.decline_chat_join_request = AsyncMock()
     app.bot.ban_chat_member = AsyncMock()
@@ -59,7 +65,7 @@ def _record_order(app: MagicMock, *names: str) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_grant_access_approves_then_lifts_restriction() -> None:
-    app = _mock_app()
+    app = _mock_app(after=ChatMemberStatus.RESTRICTED)
     order = _record_order(app, "approve_chat_join_request", "restrict_chat_member")
 
     await grant_access(app, CHANNEL_ID, USER_ID)
@@ -85,7 +91,7 @@ async def test_grant_access_skips_approve_for_member() -> None:
     await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.approve_chat_join_request.assert_not_awaited()
-    app.bot.restrict_chat_member.assert_awaited_once()
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -130,7 +136,7 @@ async def test_grant_access_propagates_approve_error() -> None:
 
 @pytest.mark.asyncio
 async def test_grant_access_propagates_restrict_error() -> None:
-    app = _mock_app()
+    app = _mock_app(after=ChatMemberStatus.RESTRICTED)
     app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
 
     with pytest.raises(BadRequest):
@@ -268,7 +274,6 @@ async def test_callback_reports_admission_failure_to_admin(
     query.message.reply_text.assert_awaited_once()
     assert "Could not admit" in query.message.reply_text.await_args.args[0]
     assert notify.await_args_list == [
-        call(context.application, 501, approved=True),
         call(context.application, 501, approved=False, held=True),
     ]
 

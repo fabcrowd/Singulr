@@ -132,11 +132,9 @@ async def test_admin_api_reverify_sets_status(
 
 @pytest.mark.asyncio
 @patch("singulr.bot.handlers.send_verification_dm", new_callable=AsyncMock)
-@patch("singulr.bot.handlers.restrict_member", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.get_channel_title", new_callable=AsyncMock, return_value="Test Channel")
 async def test_on_join_request_sends_verify_link_without_granting_access(
     mock_title: AsyncMock,
-    mock_restrict: AsyncMock,
     mock_dm: AsyncMock,
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -166,7 +164,7 @@ async def test_on_join_request_sends_verify_link_without_granting_access(
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         await on_join_request(update, context)
 
-    mock_restrict.assert_awaited_once()
+    context.application.bot.restrict_chat_member.assert_not_called()
     mock_dm.assert_awaited_once()
     assert "verify?token=" in mock_dm.await_args.args[2]
 
@@ -248,11 +246,9 @@ async def test_submit_forces_pending_until_reverification_completes(
 
 @pytest.mark.asyncio
 @patch("singulr.bot.handlers.send_verification_dm", new_callable=AsyncMock)
-@patch("singulr.bot.handlers.restrict_member", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.get_channel_title", new_callable=AsyncMock, return_value="Test Channel")
 async def test_on_join_request_dm_on_token_rate_limit(
     mock_title: AsyncMock,
-    mock_restrict: AsyncMock,
     mock_dm: AsyncMock,
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

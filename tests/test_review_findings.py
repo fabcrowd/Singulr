@@ -96,6 +96,10 @@ def _app(statuses: dict | None = None) -> MagicMock:
         status = known.get((chat, user), "administrator" if user == BOT_ID else "left")
         return SimpleNamespace(status=status, is_member=False, user=MagicMock(username=None))
 
+    async def approve(**kwargs):
+        known[(kwargs["chat_id"], kwargs["user_id"])] = "member"
+
+    app.bot.approve_chat_join_request.side_effect = approve
     app.bot.get_chat_member = AsyncMock(side_effect=member)
     app.bot.get_chat = AsyncMock(
         return_value=SimpleNamespace(title="Harbor", type="supergroup", username=None)

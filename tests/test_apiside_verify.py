@@ -661,13 +661,20 @@ async def test_join_burst_admits_a_clean_joiner_with_one_notice(
     bot_app.bot.get_chat = AsyncMock(
         return_value=MagicMock(type="channel", title="Readers", username=None)
     )
-    bot_app.bot.get_chat_member = AsyncMock(
-        side_effect=lambda chat_id, user_id: MagicMock(
-            status="administrator" if user_id == bot_app.bot.id else "left", is_member=False
+    joined: set[int] = set()
+
+    def member(chat_id, user_id):
+        status = "member" if user_id in joined else "left"
+        return MagicMock(
+            status="administrator" if user_id == bot_app.bot.id else status, is_member=False
         )
-    )
+
+    async def approve(**kwargs):
+        joined.add(kwargs["user_id"])
+
+    bot_app.bot.get_chat_member = AsyncMock(side_effect=member)
     bot_app.bot.get_user_profile_photos = AsyncMock(return_value=MagicMock(total_count=1))
-    bot_app.bot.approve_chat_join_request = AsyncMock()
+    bot_app.bot.approve_chat_join_request = AsyncMock(side_effect=approve)
     monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot_app)
     decisions: list[dict] = []
     real_apply = verify_api.apply_verification_decision

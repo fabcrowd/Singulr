@@ -42,7 +42,10 @@ async def _recent_token_times(
 async def _invalidate_stale_tokens(
     session: AsyncSession, telegram_user_id: int, channel_id: int
 ) -> None:
-    """Mark unused tokens for this user and chat consumed so only the latest link works."""
+    """Expire unused tokens for this user and chat so only the latest link works.
+
+    They are not marked used: that is what a person who already sent the form is told.
+    """
     rows = (
         await session.scalars(
             select(VerificationToken).where(
@@ -52,8 +55,9 @@ async def _invalidate_stale_tokens(
             )
         )
     ).all()
+    ended = datetime.now(UTC) - timedelta(seconds=1)
     for row in rows:
-        row.used = True
+        row.expires_at = min(row.expires_at.replace(tzinfo=UTC), ended)
     if rows:
         await session.commit()
 
