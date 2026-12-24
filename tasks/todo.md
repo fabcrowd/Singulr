@@ -42,6 +42,23 @@ Owner's words: "fully test this bot, end to end, multiple times on mobile and PC
 
 A cycle is: run the suites, triage, fix, cold review, merge. After six cycles, anything still open is reported as not done, with its evidence.
 
+## Cycle log (branch `e2e-harness`)
+
+- Cycle 1: rule table, FLAG admits with a note, rhythm demoted, bot-side and API-side fixes. Balance 1 of 72 to 66 of 72. Cold review rejected the engine commit; findings fixed.
+- Cycle 2: one ban record per community, a ban covers one account, Telegram-made bans learned, admin install from the bot's own messages (bot-made invite link, rights check, four-tap wizard). Cold review rejected (a forged attach button took over another community); fixed in `191718a`.
+- Cycle 3: third review rejected (a waiting joiner's alert could be dropped; admins could act on strangers); fixed in `c585ce3`. Operations slice: tests no longer load `.env` or the developer database, truthful `/health`, logs without tokens, clear start-up errors, clean-up job, non-root container.
+- Cycle 4: fourth review rejected (anyone could stall the bot; held people missing from `/held`). Two root causes fixed instead of more patches: a profile is one person on one device type in ONE chat (`fdf6737`, with a migration proved on a real Postgres 16 upgrade from the `master` schema), and admin alerts are sent by a background sender (`bea1cd3`). Fifth review: no tenant or stall defect left; rejected on visibility of waiting people (see open items).
+- Browser suite (in its own worktree): 149 rows on five browser profiles, 136 passed on `191718a`. The 13 failures were five app defects (no appeal path, used-link text, oversize bodies accepted, per-network limit hitting carrier addresses, "You're in!" for a muted member), now in work, and test problems, fixed.
+
+Open after the fifth review (cycle 5):
+- [ ] A waiting person is durable state, not a queued message: held people of any age and people who could not be sent a link are listed by `/held`; an unannounced waiting person triggers a reminder digest; a held request older than 14 days is declined with a message instead of hidden.
+- [ ] The sender retries network errors and waits the full flood time; the link DM is retried once on a short flood wait.
+- [ ] The primary chat is only the configured one, never inferred.
+- [ ] `/held` cards go through the sender; anonymous admins can use `/held` in the alerts chat.
+- [ ] Postgres: the constraint swap runs only when the old constraint exists.
+- [ ] Suite speed: 149 rows take about 16 minutes on four shards; three passing runs in a row and a CI job are still owed.
+- [ ] `docs/BALANCE.md`, README, a "Where things live" map in `CLAUDE.md`, pull request, CI, merge, final image on the VPS.
+
 ## Audit findings to verify (each gets a failing test first; none is confirmed until then)
 
 Detection that may hit innocent people:
