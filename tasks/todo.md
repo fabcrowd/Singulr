@@ -50,14 +50,27 @@ A cycle is: run the suites, triage, fix, cold review, merge. After six cycles, a
 - Cycle 4: fourth review rejected (anyone could stall the bot; held people missing from `/held`). Two root causes fixed instead of more patches: a profile is one person on one device type in ONE chat (`fdf6737`, with a migration proved on a real Postgres 16 upgrade from the `master` schema), and admin alerts are sent by a background sender (`bea1cd3`). Fifth review: no tenant or stall defect left; rejected on visibility of waiting people (see open items).
 - Browser suite (in its own worktree): 149 rows on five browser profiles, 136 passed on `191718a`. The 13 failures were five app defects (no appeal path, used-link text, oversize bodies accepted, per-network limit hitting carrier addresses, "You're in!" for a muted member), now in work, and test problems, fixed.
 
-Open after the fifth review (cycle 5):
-- [ ] A waiting person is durable state, not a queued message: held people of any age and people who could not be sent a link are listed by `/held`; an unannounced waiting person triggers a reminder digest; a held request older than 14 days is declined with a message instead of hidden.
-- [ ] The sender retries network errors and waits the full flood time; the link DM is retried once on a short flood wait.
-- [ ] The primary chat is only the configured one, never inferred.
-- [ ] `/held` cards go through the sender; anonymous admins can use `/held` in the alerts chat.
-- [ ] Postgres: the constraint swap runs only when the old constraint exists.
-- [ ] Suite speed: 149 rows take about 16 minutes on four shards; three passing runs in a row and a CI job are still owed.
-- [ ] `docs/BALANCE.md`, README, a "Where things live" map in `CLAUDE.md`, pull request, CI, merge, final image on the VPS.
+- Cycle 5: browser-found defects fixed (`896dc13`: `/appeal`, used-link text, 64 KB body cap, per-address limit only without a valid link, no restriction of people who only asked to join). Waiting people became stored state with a reminder digest (`3616d0e`). Sixth review: no critical defect; two high findings (the bot lifted mutes it had not set; the 14-day close dropped a person when the decline failed) and three medium, all fixed (`5aeaf19`, `98c63e3`, `17c1a66`).
+- Cycle 6: sign-off review of the last fixes: ACCEPT, no critical or high defect. Its medium and low items were fixed anyway (`5010dd3`): nobody is told they are in before they are in, `/start` only in private, the 14-day close checks bans. The browser suite's last full run (on `896dc13`) had one app defect left, an admin's Approve telling the joiner nothing; fixed in the same commit.
+
+Done since the fifth review:
+- [x] A waiting person is stored state: `/held` lists held people of any age, people who could not be sent a link, people who asked while the bot was down, and pending appeals; unannounced waiting people get a reminder digest; a request older than 14 days is declined with a message.
+- [x] The sender retries network errors and waits out flood answers; the link DM is retried once on a short flood wait.
+- [x] The primary chat is only the configured one, never guessed.
+- [x] Postgres: the constraint swap runs only when the old constraint exists (read-checked; the upgrade test ran on the commit before this guard and is rerun on the final code).
+- [x] `docs/BALANCE.md`, README, "Where things live" map in `CLAUDE.md`.
+
+Still open:
+- [ ] One-chat install (the guide said "You need three chats" and held the invite link back until three chats were attached). In work.
+- [ ] Browser suite on the final code: three passing runs in a row (the suite takes about ten minutes on eight shards), then its branch merged here.
+- [ ] Postgres upgrade test rerun on the final code; `scripts\verify.ps1`; pull request with the review verdicts; CI including the new `e2e` job; merge; final image on the VPS.
+
+Known limits after the sign-off review (not fixed, by decision):
+- A banned person on a new device and a new network is not recognised (rung E5), nor a scripted client with invented telemetry (E11).
+- Rate limits and the alert queues are in memory: one app process per deployment. A second worker would need a shared store.
+- A flood wait from Telegram can delay one chat's alerts by up to five minutes per message; the stored waiting list and the reminder cover a lost alert.
+- A retry after a network timeout can deliver an alert twice; the buttons answer "already done".
+- Whether Telegram lets a current member send a join request, and the exact error text for a vanished join request, rest on field knowledge, not documentation.
 
 ## Audit findings to verify (each gets a failing test first; none is confirmed until then)
 
