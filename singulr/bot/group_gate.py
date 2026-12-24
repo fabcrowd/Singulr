@@ -10,6 +10,7 @@ from telegram.constants import ChatType, MessageEntityType
 from telegram.ext import ApplicationHandlerStop, ContextTypes, TypeHandler
 
 from singulr.bot.callbacks import answer_callback
+from singulr.bot.chat_setup import message_mentions_bot
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,16 @@ def build_group_gate() -> TypeHandler:
 
     async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
-        if not query and not _is_command(update):
+        command = _is_command(update)
+        mention = bool(
+            not query
+            and not command
+            and update.message
+            and message_mentions_bot(
+                update.message, bot_id=context.bot.id, bot_username=context.bot.username
+            )
+        )
+        if not (query or command or mention):
             return
         chat, user = update.effective_chat, update.effective_user
         if not chat or chat.type == ChatType.PRIVATE:
@@ -60,6 +70,10 @@ def build_group_gate() -> TypeHandler:
         if not query and message and message.sender_chat and message.sender_chat.id == chat.id:
             return
         if user and user.id in await admins_of(context.bot, chat.id):
+            return
+        if mention:
+            # Not stopped: the message is still read like any other. Only the reply is.
+            context.stranger_mention = True
             return
         if query:
             await answer_callback(query)

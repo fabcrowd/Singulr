@@ -122,17 +122,15 @@ async def test_apply_verification_decision_flag_admits_without_ban(
 
 @pytest.mark.asyncio
 @patch("singulr.bot.handlers.send_verification_dm", new_callable=AsyncMock)
-@patch("singulr.bot.handlers.restrict_member", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.get_channel_title", new_callable=AsyncMock, return_value="Singulr")
 @patch("singulr.bot.handlers.active_account_ban", new_callable=AsyncMock, return_value=None)
-async def test_on_join_request_restricts_and_dms_verify_link(
+async def test_on_join_request_dms_verify_link(
     mock_ban: AsyncMock,
     mock_title: AsyncMock,
-    mock_restrict: AsyncMock,
     mock_dm: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Join request restricts the member and sends a verification DM."""
+    """Join request sends a verification DM and restricts nobody."""
     monkeypatch.setenv("CHANNEL_ID", "-100200")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://singulr.example")
     get_settings.cache_clear()
@@ -160,7 +158,7 @@ async def test_on_join_request_restricts_and_dms_verify_link(
         ) as create:
             await on_join_request(update, context)
 
-    mock_restrict.assert_awaited_once_with(context.application, -100200, 5004)
+    context.application.bot.restrict_chat_member.assert_not_called()
     mock_dm.assert_awaited_once()
     assert "join-tok" in mock_dm.await_args.args[2]
     assert create.await_args.kwargs["join_has_profile_photo"] is False

@@ -61,17 +61,21 @@ def _app(chat_type: str = ChatType.SUPERGROUP, title: str = "Test") -> MagicMock
     app.bot.get_chat = AsyncMock(
         return_value=MagicMock(type=chat_type, title=title, username="crypto_news")
     )
-    # The bot is in the chat; everyone else has not joined yet.
-    app.bot.get_chat_member = AsyncMock(
-        side_effect=lambda chat_id, user_id: MagicMock(
-            status=ChatMemberStatus.ADMINISTRATOR
-            if user_id == app.bot.id
-            else ChatMemberStatus.LEFT,
-            is_member=False,
-        )
-    )
+    # The bot is in the chat; everyone else has not joined until approved.
+    joined: set[int] = set()
+
+    def member(chat_id, user_id):
+        status = ChatMemberStatus.MEMBER if user_id in joined else ChatMemberStatus.LEFT
+        if user_id == app.bot.id:
+            status = ChatMemberStatus.ADMINISTRATOR
+        return MagicMock(status=status, is_member=False)
+
+    async def approve(**kwargs):
+        joined.add(kwargs["user_id"])
+
+    app.bot.get_chat_member = AsyncMock(side_effect=member)
     app.bot.get_user_profile_photos = AsyncMock(return_value=MagicMock(total_count=0))
-    app.bot.approve_chat_join_request = AsyncMock()
+    app.bot.approve_chat_join_request = AsyncMock(side_effect=approve)
     app.bot.restrict_chat_member = AsyncMock()
     app.bot.decline_chat_join_request = AsyncMock()
     app.bot.ban_chat_member = AsyncMock()
@@ -207,6 +211,9 @@ async def test_approve_still_logs_when_alerts_and_log_share_a_chat(
 @pytest.mark.asyncio
 async def test_grant_access_passes_every_permission() -> None:
     app = _app()
+    app.bot.get_chat_member = AsyncMock(
+        return_value=MagicMock(status=ChatMemberStatus.RESTRICTED, is_member=True)
+    )
 
     await grant_access(app, CHANNEL, USER)
 
@@ -215,17 +222,13 @@ async def test_grant_access_passes_every_permission() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("chat_type", "restricts"), [(ChatType.CHANNEL, 0), (ChatType.SUPERGROUP, 1)]
-)
-async def test_join_request_restricts_only_outside_channels(
-    bot_db: AsyncSession, chat_type: str, restricts: int
-) -> None:
+@pytest.mark.parametrize("chat_type", [ChatType.CHANNEL, ChatType.SUPERGROUP])
+async def test_join_request_restricts_nobody(bot_db: AsyncSession, chat_type: str) -> None:
     app = _app(chat_type)
 
     await on_join_request(_join_update(chat_type=chat_type), MagicMock(application=app))
 
-    assert app.bot.restrict_chat_member.await_count == restricts
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 # 2. Message formatting
@@ -365,8 +368,11 @@ def _call_log(app: MagicMock) -> list[str]:
         if kwargs["chat_id"] == USER:
             log.append("in" if kwargs["text"].startswith(APPROVE_DM) else kwargs["text"])
 
+    join = app.bot.approve_chat_join_request.side_effect
+
     async def approve(**kwargs) -> None:
         log.append("approve")
+        await join(**kwargs)
 
     app.bot.send_message.side_effect = send
     app.bot.approve_chat_join_request.side_effect = approve
@@ -397,7 +403,8 @@ async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: 
         await _decide(app, path)
 
     await drain_alerts()
-    assert log == ["in", "approve"]
+    # An admin's tap promises nothing until the request is really approved.
+    assert log == (["approve", "in"] if path.endswith("_") else ["in", "approve"])
 
 
 @pytest.mark.asyncio
@@ -417,7 +424,7 @@ async def test_failed_admission_corrects_the_dm(bot_db: AsyncSession, path: str)
         await _decide(app, path)
 
     await drain_alerts()
-    assert log == ["in", PENDING_DM]
+    assert log == ([PENDING_DM] if path.endswith("_") else ["in", PENDING_DM])
 
 
 # 7. Held users keep their evidence

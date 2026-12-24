@@ -58,11 +58,9 @@ def test_join_velocity_tracker_prunes_old_events() -> None:
 
 @pytest.mark.asyncio
 @patch("singulr.bot.handlers.send_verification_dm", new_callable=AsyncMock)
-@patch("singulr.bot.handlers.restrict_member", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.get_channel_title", new_callable=AsyncMock, return_value="Burst Channel")
 async def test_on_join_request_records_join_velocity(
     mock_title: AsyncMock,
-    mock_restrict: AsyncMock,
     mock_dm: AsyncMock,
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

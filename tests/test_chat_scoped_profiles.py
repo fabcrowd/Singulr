@@ -171,12 +171,12 @@ async def test_a_held_person_who_leaves_drops_out(db: AsyncSession, old: type, n
     assert await _held(CHANNEL_A) == []
 
 
-async def test_a_member_who_leaves_stays_as_they_were(db: AsyncSession) -> None:
+async def test_a_member_who_leaves_is_left(db: AsyncSession) -> None:
     await _add(db, _profile(BANNED))
     await handlers.on_chat_member(
         _state_update(ChatMemberMember, ChatMemberLeft), _context(_app())
     )
-    assert await _statuses(db, BANNED) == {CHANNEL_A: "approved"}
+    assert await _statuses(db, BANNED) == {CHANNEL_A: "left"}
 
 
 @pytest.mark.parametrize("prefix", ["approve", "permit"])

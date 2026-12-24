@@ -54,6 +54,8 @@ from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
+    PRIVATE_CARD_MARK,
+    approval_is_sure,
     ban_member,
     build_alert_card,
     forget_held_digest,
@@ -68,13 +70,13 @@ from singulr.services.telegram_actions import (
     notify_user_result,
     resolve_admin_ops_chat_id,
     resolve_log_chat_id,
-    restrict_member,
     send_verification_dm,
 )
 from singulr.services.channel_policy import get_effective_channel_policy
 from singulr.services.join_velocity import record_join_request
 from singulr.services.outbound import sender
 from singulr.services.reverification import (
+    MEMBER_STATUSES,
     STATUS_APPROVED,
     STATUS_HELD,
     STATUS_LEFT,
@@ -185,20 +187,31 @@ def _rate_limit_text(retry_at: datetime | None) -> str:
 
 
 async def _admit_and_tell(
-    app: Application, channel_id: int, user_id: int, *, link_in_dm: bool = False
+    app: Application,
+    channel_id: int,
+    user_id: int,
+    *,
+    link_in_dm: bool = False,
+    tell_first: bool = False,
 ) -> None:
-    """DM the user that they are in, then admit them; correct the DM if admitting fails.
+    """Admit the user and DM them that they are in; say "under review" if admitting fails.
 
-    The DM goes first because Telegram lets a bot message a join requester only
-    until the request is processed.
+    With ``tell_first`` (approval_is_sure) the DM goes first, because Telegram lets a bot
+    message a join requester only until the request is processed. Otherwise nothing is
+    promised before Telegram shows that they can take part.
     """
     link = {"channel_id": channel_id} if link_in_dm else {}
-    await notify_user_result(app, user_id, approved=True, **link)
+    if tell_first:
+        await notify_user_result(app, user_id, approved=True, **link)
     try:
         await grant_access(app, channel_id, user_id)
-    except TelegramError:
-        await notify_user_result(app, user_id, approved=False, held=True)
+    except TelegramError as exc:
+        # A vanished request leaves nothing to review, unless a promise needs correcting.
+        if tell_first or not _request_is_gone(exc):
+            await notify_user_result(app, user_id, approved=False, held=True)
         raise
+    if not tell_first:
+        await notify_user_result(app, user_id, approved=True, **link)
 
 
 async def _approve_held_profiles(channel_id: int, user_id: int) -> None:
@@ -410,7 +423,9 @@ async def _held_chats(app: Application, chat, user_id: int) -> list[int] | None:
 
 
 async def _is_stored_admin(user_id: int) -> bool:
-    """True when the bot's records name this account as installer or admin of a chat."""
+    """True when the bot's records name this account as installer or admin of a chat,
+    or show that it was sent an alert in private.
+    """
     if _is_bot_admin(user_id):
         return True
     async with SessionLocal() as session:
@@ -419,6 +434,15 @@ async def _is_stored_admin(user_id: int) -> bool:
             .where(ChatRole.assigned_by == user_id, ChatRole.role != ROLE_PENDING)
             .limit(1)
         )
+        if found is None:
+            found = await session.scalar(
+                select(MessageLog.id)
+                .where(
+                    MessageLog.telegram_user_id == user_id,
+                    MessageLog.message_features[PRIVATE_CARD_MARK].as_string().is_not(None),
+                )
+                .limit(1)
+            )
     return found is not None
 
 
@@ -563,7 +587,7 @@ async def _alert_stale_requests(app: Application, channel_id: int) -> None:
 
 
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Restrict joiner and send verification DM."""
+    """Send the joiner a verification DM; they stay outside until approved."""
     request = update.chat_join_request
     if not request or not request.from_user:
         return
@@ -594,13 +618,6 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     ):
         await _queue_stale_request(context.application, channel_id, user)
         return
-
-    # The Bot API restricts users in supergroups only, never in broadcast channels.
-    if request.chat.type != ChatType.CHANNEL:
-        try:
-            await restrict_member(context.application, channel_id, user.id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not restrict member: %s", exc)
 
     title = await get_channel_title(context.application, channel_id)
     display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
@@ -1165,8 +1182,37 @@ def _left_or_removed(old, new) -> bool:
     return old.status != ChatMemberStatus.LEFT
 
 
+def _is_in(member) -> bool:
+    """True when this state is of someone who is in the chat."""
+    if member.status == ChatMemberStatus.RESTRICTED:
+        return bool(member.is_member)
+    return member.status in (
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.ADMINISTRATOR,
+        ChatMemberStatus.OWNER,
+    )
+
+
+async def _mark_member_left(channel_id: int, user_id: int) -> None:
+    """Someone who left is no longer a member, or waiting, in this chat."""
+    async with SessionLocal() as session:
+        profiles = (
+            await session.scalars(
+                select(Profile).where(
+                    Profile.telegram_user_id == user_id,
+                    Profile.status.in_((STATUS_HELD, *MEMBER_STATUSES)),
+                    of_this_chat(Profile.channel_id, channel_id),
+                )
+            )
+        ).all()
+        for profile in profiles:
+            profile.status = STATUS_LEFT
+        if profiles:
+            await session.commit()
+
+
 async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Learn bans, unbans and departures made outside the bot."""
+    """Learn bans, unbans, joins and departures made outside the bot."""
     change = update.chat_member
     if not change:
         return
@@ -1179,8 +1225,9 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         and change.new_chat_member.status != ChatMemberStatus.BANNED
     )
     gone = _left_or_removed(change.old_chat_member, change.new_chat_member)
+    joined = _is_in(change.new_chat_member) and not _is_in(change.old_chat_member)
     # The bot records its own bans where it makes them.
-    if not (newly_banned or unbanned or gone) or change.from_user.id == context.bot.id:
+    if not (newly_banned or unbanned or gone or joined) or change.from_user.id == context.bot.id:
         return
     channel_id = change.chat.id
     user_id = change.new_chat_member.user.id
@@ -1190,9 +1237,7 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         ):
             return
         if gone and not newly_banned:
-            await _mark_no_longer_waiting(channel_id, user_id)
-        if not (newly_banned or unbanned):
-            return
+            await _mark_member_left(channel_id, user_id)
         if newly_banned:
             await persist_ban(
                 session,
@@ -1216,9 +1261,13 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 )
             )
         ).all()
-        chain = ChainClient()
-        for ban_id in ban_ids:
-            await local_unban(session, chain, ban_id=ban_id)
+        if unbanned:
+            chain = ChainClient()
+            for ban_id in ban_ids:
+                await local_unban(session, chain, ban_id=ban_id)
+    # Let in through Telegram itself: a member, unless this community still bans them.
+    if joined and not await _has_active_ban(user_id, channel_id):
+        await _approve_held_profiles(channel_id, user_id)
 
 
 async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1276,6 +1325,9 @@ class _BotApplication(Application):
 
 def build_bot_application() -> Application:
     """Create configured python-telegram-bot Application."""
+    # Imported here: the appeals module uses this one's admin checks.
+    from singulr.bot.appeals import appeal_command, on_appeal_callback
+
     settings = get_settings()
     if not settings.bot_token:
         raise RuntimeError("BOT_TOKEN is required")
@@ -1294,6 +1346,8 @@ def build_bot_application() -> Application:
     app.add_handler(CommandHandler("verify", start_command))
     app.add_handler(CommandHandler("reverify", reverify_command))
     app.add_handler(CommandHandler("held", held_command))
+    app.add_handler(CommandHandler("appeal", appeal_command))
+    app.add_handler(CallbackQueryHandler(on_appeal_callback, pattern=r"^apl_"))
     app.add_handler(CommandHandler("setup", setup_command))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
@@ -1414,7 +1468,13 @@ async def apply_verification_decision(
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
     if decision in ("approve", "flag"):
         try:
-            await _admit_and_tell(app, channel_id, telegram_user_id, link_in_dm=True)
+            await _admit_and_tell(
+                app,
+                channel_id,
+                telegram_user_id,
+                link_in_dm=True,
+                tell_first=await approval_is_sure(app, channel_id, telegram_user_id),
+            )
         except TelegramError as exc:
             logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
             failure_body = (

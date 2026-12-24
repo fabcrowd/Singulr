@@ -25,6 +25,7 @@ from singulr.bot.status import bot_running, on_polling_error, reset_polling_stat
 from singulr.config import get_settings
 from singulr.db import init_db, engine
 from singulr.logging_setup import configure_logging, redact_all_handlers
+from singulr.middleware.body_limit import VerifyBodyLimitMiddleware
 from singulr.middleware.logging import RequestLoggingMiddleware, configure_access_logging
 from singulr.services.blockchain import ChainClient
 from singulr.services.retention import run_retention_loop
@@ -177,6 +178,8 @@ configure_access_logging(log_json=_settings.log_json)
 redact_all_handlers()
 
 app = FastAPI(title="Singulr", version="0.1.0", lifespan=lifespan)
+# Added first, so it runs inside the logging and a refusal is logged.
+app.add_middleware(VerifyBodyLimitMiddleware)
 app.add_middleware(RequestLoggingMiddleware, log_json=_settings.log_json)
 app.include_router(verify_router)
 app.include_router(admin_router)

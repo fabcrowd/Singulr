@@ -169,8 +169,8 @@ async def test_precheck_honors_trusted_proxy_for_client_ip(
 ) -> None:
     """X-Forwarded-For is used only when the direct peer is a trusted proxy."""
     mock_allow.return_value = True
-    token = await create_token(db_session, telegram_user_id=114, channel_id=42)
-    body = {"token": token, "visitor_id": "visitor-proxy"}
+    # A guessed link: only requests without a valid one are limited by address.
+    body = {"token": "guessed", "visitor_id": "visitor-proxy"}
     headers = {"X-Forwarded-For": "203.0.113.55"}
 
     with patch("singulr.api.verify.get_settings") as mock_settings:
@@ -384,7 +384,7 @@ async def test_submit_rejects_reused_token(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Second submit with the same token returns link_expired (410)."""
+    """Second submit with the same token returns link_used (410)."""
     token = await create_token(db_session, telegram_user_id=223, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -400,7 +400,7 @@ async def test_submit_rejects_reused_token(
     )
     assert second.status_code == 410
     detail = second.json()["detail"]
-    assert detail["code"] == "link_expired"
+    assert detail["code"] == "link_used"
     assert "channel_url" in detail
 
 
@@ -476,7 +476,7 @@ async def test_precheck_returns_channel_context_for_used_token(
 
     assert response.status_code == 410
     detail = response.json()["detail"]
-    assert detail["code"] == "link_expired"
+    assert detail["code"] == "link_used"
     assert detail["channel_title"] == "Singulr-test-main"
     assert detail["channel_url"] == "https://t.me/c/4328894858"
 

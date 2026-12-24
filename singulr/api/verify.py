@@ -74,6 +74,13 @@ router = APIRouter(prefix="/api", tags=["verify"], route_class=_NoEchoRoute)
 _chain = ChainClient()
 logger = logging.getLogger(__name__)
 
+LINK_USED_TEXT = "This link was already used. To get a new one, ask to join the chat again."
+# Longest values a real page sends, with room to spare. Stored columns hold 128.
+MAX_ID_LENGTH = 128
+MAX_PROOF_LENGTH = 128
+MAX_RENDERER_LENGTH = 512
+MAX_EVENT_FIELDS = 8
+MAX_EVENT_TEXT_LENGTH = 32
 # Page timings are milliseconds since the first key press.
 MAX_EVENT_TIME_MS = 1e12
 MAX_WPM = 10_000
@@ -95,9 +102,9 @@ def _require_utf8(value: str | None) -> str | None:
 class PrecheckBody(BaseModel):
     """Pre-render chain and registry check."""
 
-    token: str
-    visitor_id: str
-    request_id: str | None = None
+    token: str = Field(max_length=MAX_ID_LENGTH)
+    visitor_id: str = Field(max_length=MAX_ID_LENGTH)
+    request_id: str | None = Field(default=None, max_length=MAX_ID_LENGTH)
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
 
@@ -111,16 +118,16 @@ class EnvFlags(BaseModel):
     headless_ua: bool = False
     plugins_count: int | None = None
     languages_count: int | None = None
-    webgl_renderer: str | None = None
+    webgl_renderer: str | None = Field(default=None, max_length=MAX_RENDERER_LENGTH)
     outer_dims_zero: bool = False
 
 
 class SubmitBody(BaseModel):
     """Full verification submission."""
 
-    token: str
-    visitor_id: str
-    request_id: str | None = None
+    token: str = Field(max_length=MAX_ID_LENGTH)
+    visitor_id: str = Field(max_length=MAX_ID_LENGTH)
+    request_id: str | None = Field(default=None, max_length=MAX_ID_LENGTH)
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
     device_type: str = Field(pattern="^(mobile|desktop)$")
@@ -133,7 +140,7 @@ class SubmitBody(BaseModel):
     error_count: int = 0
     privacy_accepted: bool = False
     env_flags: EnvFlags
-    challenge_proof: str = ""
+    challenge_proof: str = Field(default="", max_length=MAX_PROOF_LENGTH)
 
     _utf8 = field_validator("token", "visitor_id", "request_id")(_require_utf8)
 
@@ -148,6 +155,12 @@ class SubmitBody(BaseModel):
     @classmethod
     def _numeric_timings(cls, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for event in events:
+            if len(event) > MAX_EVENT_FIELDS:
+                raise ValueError("keystroke has too many fields")
+            for key, value in event.items():
+                too_long = isinstance(value, str) and len(value) > MAX_EVENT_TEXT_LENGTH
+                if too_long or len(key) > MAX_EVENT_TEXT_LENGTH or isinstance(value, (dict, list)):
+                    raise ValueError("keystroke fields must be short values")
             for name in ("down", "up", "flight"):
                 value = event.get(name)
                 if value is None:
@@ -232,6 +245,8 @@ async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str
     }
     if row is None:
         return detail
+    if row.used:
+        detail = {"code": "link_used", "message": LINK_USED_TEXT}
     channel_title = (row.join_channel_title or "").strip() or "the channel"
     detail["channel_title"] = channel_title
     channel_url: str | None = None
@@ -264,11 +279,23 @@ def _bind_precheck_visitor_id(token_row: Any, visitor_id: str) -> None:
     raise HTTPException(status_code=400, detail="visitor_id_mismatch")
 
 
-def _enforce_precheck_token_rate_limit(token: str) -> None:
-    """Raise 429 when precheck for this token exceeds the per-token rate limit."""
+async def _limited_token(session: AsyncSession, token: str, scope: str) -> Any:
+    """Apply the rate limit that fits the request; return the link's row when it is valid.
+
+    A valid link is limited by itself, so people behind one address do not limit each
+    other. Anything else counts against the address, which stops link guessing.
+    """
+    token_row = await validate_token(session, token)
+    if token_row:
+        _enforce_token_rate_limit(f"{scope}{token}")
+    return token_row
+
+
+def _enforce_token_rate_limit(key: str) -> None:
+    """Raise 429 when one link exceeds its own rate limit."""
     settings = get_settings()
     if not allow_precheck_for_token(
-        token,
+        key,
         limit_per_minute=settings.verify_precheck_per_token_per_minute,
     ):
         raise HTTPException(status_code=429, detail="rate_limited")
@@ -490,10 +517,9 @@ async def precheck(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Run ban checks before rendering the verification form."""
-    _enforce_verify_rate_limit(request)
-    _enforce_precheck_token_rate_limit(body.token)
-    token_row = await validate_token(session, body.token)
+    token_row = await _limited_token(session, body.token, "")
     if not token_row:
+        _enforce_verify_rate_limit(request)
         await _raise_link_expired(session, body.token)
 
     _bind_precheck_visitor_id(token_row, body.visitor_id)
@@ -580,7 +606,9 @@ async def submit(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Process verification, notify bot, and return decision."""
-    _enforce_verify_rate_limit(request)
+    token_row = await _limited_token(session, body.token, "submit:")
+    if not token_row:
+        _enforce_verify_rate_limit(request)
     if submit_body_too_large(body.model_dump()):
         raise HTTPException(status_code=413, detail="payload_too_large")
     if not body.privacy_accepted:
@@ -593,7 +621,6 @@ async def submit(
     if not any(event.get("down") is not None for event in body.keystrokes):
         raise HTTPException(status_code=400, detail="typing_required")
 
-    token_row = await validate_token(session, body.token)
     if not token_row:
         await _raise_link_expired(session, body.token)
 

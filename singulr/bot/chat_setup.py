@@ -24,6 +24,7 @@ from singulr.bot.install_help import (
 )
 from singulr.config import get_settings
 from singulr.services.channel_policy import format_policy_short_summary
+from singulr.services.telegram_actions import tell_in_private
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
 
@@ -300,7 +301,17 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     if new_status in _DEPARTED_STATUSES and old_status not in _DEPARTED_STATUSES:
+        async with SessionLocal() as session:
+            row = await session.get(ChatRole, chat.id)
         await purge_install_on_bot_departure(chat.id)
+        # The row is gone now, so a repeated update tells nobody.
+        if row and row.role == ROLE_CHANNEL and row.assigned_by:
+            tell_in_private(
+                context.bot,
+                row.assigned_by,
+                f"I was removed from {row.title or chat.id}. People who ask to join are no "
+                "longer checked. Add me back as an administrator to continue.",
+            )
         return
 
     if new_status not in _JOINED_STATUSES:
@@ -546,15 +557,6 @@ async def _setup_dm_text_and_keyboard(
     return f'"{title}" is already configured as {label}.', None
 
 
-def _mention_member_help_text(bot_username: str | None) -> str:
-    """In-channel help when a non-admin @mentions the bot."""
-    bot_ref = f"@{bot_username}" if bot_username else "me"
-    return (
-        f"Open a private chat with {bot_ref}, tap Start, then send /start to verify "
-        "for this channel."
-    )
-
-
 def _admin_setup_commands_help(*, chat_title: str, bot_username: str | None) -> str:
     """Command cheat sheet for admins — sent in DM, not in the public chat."""
     return "\n".join(
@@ -628,15 +630,15 @@ async def on_setup_mention(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not (message.text or message.caption):
         return
 
+    # Set by the group gate for someone who does not administer this chat.
+    if getattr(context, "stranger_mention", False) is True:
+        return
+
     bot = await context.bot.get_me()
     if not message_mentions_bot(message, bot_id=bot.id, bot_username=bot.username):
         return
 
     if not await _user_administers_chat(context.bot, chat.id, user.id):
-        try:
-            await message.reply_text(_mention_member_help_text(bot.username))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not reply to member mention in chat %s: %s", chat.id, exc)
         return
 
     title = chat.title or str(chat.id)
