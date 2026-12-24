@@ -63,17 +63,19 @@ class IdentityMergeLog(Base):
 
 
 class Profile(Base):
-    """Verified member profile — one row per (telegram_user_id, device_type)."""
+    """One person on one device type in one chat."""
 
     __tablename__ = "profiles"
     __table_args__ = (
-        UniqueConstraint("telegram_user_id", "device_type", name="uq_profiles_user_device"),
+        UniqueConstraint(
+            "telegram_user_id", "device_type", "channel_id", name="uq_profiles_user_device_chat"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    # Channel the profile was verified for; NULL on rows predating channel scoping
-    # (alert routing then falls back to the primary tenant).
+    # The chat this record is about; NULL on rows predating channel scoping
+    # (they belong to the primary tenant).
     channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Internal person cluster; NULL until first resolution/backfill.
     identity_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -86,6 +88,8 @@ class Profile(Base):
     username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="approved")
+    # When the person was last held here; NULL rows count from created_at.
+    held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -12,7 +12,7 @@ from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import hash_fingerprint
-from singulr.services.identity import of_this_chat
+from singulr.services.chat_scope import of_this_chat
 from singulr.services.stylometry import stylometry_hash
 
 _chain = ChainClient()
@@ -197,7 +197,6 @@ async def record_ban(
     username_snapshot: str | None = None,
     display_name_snapshot: str | None = None,
     share: bool = True,
-    own_records_only: bool = False,
 ) -> str:
     """Ban one account and its own devices; returns the primary fingerprint hash.
 
@@ -210,7 +209,8 @@ async def record_ban(
     is banned — not a synthetic hash of the Telegram user id.
 
     ``share=False`` keeps the ban inside this community and off the chain.
-    ``own_records_only`` leaves out devices known only from another community.
+    A community's ban uses only its own profile rows; devices known only from another
+    community are left out. The operator's ban (``channel_id`` 0) covers every row.
     """
     if share:
         await _categorise_telegram_bans(
@@ -221,7 +221,7 @@ async def record_ban(
             category=category,
             severity=severity,
         )
-    scope = [of_this_chat(Profile.channel_id, channel_id)] if own_records_only else []
+    scope = [of_this_chat(Profile.channel_id, channel_id)] if channel_id else []
     profiles = (
         await session.scalars(
             select(Profile).where(Profile.telegram_user_id == telegram_user_id, *scope)

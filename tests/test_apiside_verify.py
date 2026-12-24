@@ -24,6 +24,7 @@ from singulr.services.join_velocity import reset_join_velocity_tracker
 from singulr.services.matching import Decision, MatchResult
 from singulr.services.tokens import create_token
 from verify_helpers import challenge_proof_for
+from tests.verify_helpers import drain_alerts
 
 _VISITOR = "visitor-apiside"
 _DEVICE_TOKEN = "apiside-device-token-0001"
@@ -174,6 +175,7 @@ async def test_pending_does_not_overwrite_approved_profile(
     db_session.add(
         Profile(
             telegram_user_id=6003,
+            channel_id=42,
             fingerprint_hash="0x" + "cd" * 32,
             keystroke_profile={},
             device_type="desktop",
@@ -614,6 +616,7 @@ async def test_failed_admission_elsewhere_keeps_an_existing_member(
     db_session.add(
         Profile(
             telegram_user_id=6023,
+            channel_id=42,
             fingerprint_hash="0x" + "cd" * 32,
             keystroke_profile={},
             device_type="desktop",
@@ -691,6 +694,7 @@ async def test_join_burst_admits_a_clean_joiner_with_one_notice(
 
     response = await api_client.post("/api/verify/submit", json=_body(token, proof))
 
+    await drain_alerts()
     get_settings.cache_clear()
     reset_join_velocity_tracker()
     assert response.json() == {"decision": "approve"}

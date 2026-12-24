@@ -179,7 +179,9 @@ async def test_submit_clears_reverification_on_approve(
     db_session: AsyncSession,
 ) -> None:
     """Successful submit clears reverification_required and approves the user."""
-    db_session.add(_sample_profile(7300, status=STATUS_REVERIFICATION_REQUIRED))
+    profile = _sample_profile(7300, status=STATUS_REVERIFICATION_REQUIRED)
+    profile.channel_id = 42
+    db_session.add(profile)
     await db_session.commit()
     token = await create_token(db_session, telegram_user_id=7300, channel_id=42)
     proof = await challenge_proof_for(api_client, token, visitor_id="visitor-reverify")

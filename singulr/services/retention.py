@@ -9,8 +9,9 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, or_, select, tuple_
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from singulr.config import get_settings
 from singulr.db import SessionLocal
@@ -34,7 +35,7 @@ _ADMITTED_ACTIONS = ("approve", "flag")
 
 
 def _expired_rules() -> list[tuple]:
-    """(model, primary key, conditions) for every table that is trimmed."""
+    """(model, primary key, indexed time column, conditions) for every trimmed table."""
     settings = get_settings()
     now = datetime.now(UTC)
     token_rules = [VerificationToken.expires_at < now - timedelta(days=TOKEN_RETENTION_DAYS)]
@@ -46,24 +47,33 @@ def _expired_rules() -> list[tuple]:
         )
     session_days = max(IP_SESSION_MIN_RETENTION_DAYS, settings.attempt_intel_window_days)
     # The last admission per person and chat stays: linked-account alerts read it at any age.
-    last_admissions = (
-        select(func.max(IPSession.id))
-        .where(IPSession.action.in_(_ADMITTED_ACTIONS))
-        .group_by(IPSession.telegram_user_id, IPSession.channel_id)
+    # Looked up per row through the user index, so a batch never reads the whole table.
+    later = aliased(IPSession)
+    later_admission = (
+        select(later.id)
+        .where(
+            later.telegram_user_id == IPSession.telegram_user_id,
+            later.channel_id.is_not_distinct_from(IPSession.channel_id),
+            later.action.in_(_ADMITTED_ACTIONS),
+            later.id > IPSession.id,
+        )
+        .exists()
     )
     return [
-        (VerificationToken, VerificationToken.token, token_rules),
+        (VerificationToken, VerificationToken.token, VerificationToken.expires_at, token_rules),
         (
             IPSession,
             IPSession.id,
+            IPSession.timestamp,
             [
                 IPSession.timestamp < now - timedelta(days=session_days),
-                IPSession.id.not_in(last_admissions),
+                or_(IPSession.action.not_in(_ADMITTED_ACTIONS), later_admission),
             ],
         ),
         (
             MessageLog,
             MessageLog.id,
+            MessageLog.timestamp,
             [
                 MessageLog.timestamp < now - timedelta(days=MESSAGE_LOG_RETENTION_DAYS),
                 MessageLog.message_features[ALERT_MARK].as_string().is_(None),
@@ -75,21 +85,29 @@ def _expired_rules() -> list[tuple]:
 async def purge_old_data(session_factory: async_sessionmaker = SessionLocal) -> dict[str, int]:
     """Delete expired rows; returns how many went from each table."""
     removed: dict[str, int] = {}
-    for model, key, conditions in _expired_rules():
+    for model, key, age, conditions in _expired_rules():
         total = 0
+        # Where the last batch ended: rows that are kept are not read again.
+        after: list = []
         while True:
             async with session_factory() as session:
-                keys = (
-                    await session.scalars(
-                        select(key).where(*conditions).limit(RETENTION_BATCH_SIZE)
+                rows = (
+                    await session.execute(
+                        select(age, key)
+                        .where(*conditions, *after)
+                        .order_by(age, key)
+                        .limit(RETENTION_BATCH_SIZE)
                     )
                 ).all()
+                keys = [row[1] for row in rows]
                 if keys:
                     await session.execute(delete(model).where(key.in_(keys)))
                     await session.commit()
             total += len(keys)
             if len(keys) < RETENTION_BATCH_SIZE:
                 break
+            last_age, last_key = rows[-1]
+            after = [age >= last_age, tuple_(age, key) > tuple_(last_age, last_key)]
             await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
         removed[model.__tablename__] = total
     return removed

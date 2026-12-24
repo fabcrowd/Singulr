@@ -1,0 +1,68 @@
+"""In groups and channels only that chat's administrators get an answer from the bot."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from telegram import Update
+from telegram.constants import ChatType, MessageEntityType
+from telegram.ext import ApplicationHandlerStop, ContextTypes, TypeHandler
+
+from singulr.bot.callbacks import answer_callback
+
+logger = logging.getLogger(__name__)
+
+# One list of administrators per chat answers any number of strangers for this long.
+ADMIN_LIST_CACHE_SECONDS = 60
+# After a list that could not be read, how soon it is asked for again.
+ADMIN_LIST_RETRY_SECONDS = 5
+
+
+def _is_command(update: Update) -> bool:
+    message = update.message or update.edited_message
+    return bool(
+        message
+        and message.entities
+        and message.entities[0].type == MessageEntityType.BOT_COMMAND
+        and message.entities[0].offset == 0
+    )
+
+
+def build_group_gate() -> TypeHandler:
+    """The handler that runs before all others and stops a stranger's command or button."""
+    cache: dict[int, tuple[float, frozenset[int]]] = {}
+
+    async def admins_of(bot, chat_id: int) -> frozenset[int]:
+        now = time.monotonic()
+        until, admins = cache.get(chat_id, (0.0, frozenset()))
+        if now < until:
+            return admins
+        try:
+            members = await bot.get_chat_administrators(chat_id)
+            admins = frozenset(member.user.id for member in members)
+            cache[chat_id] = (now + ADMIN_LIST_CACHE_SECONDS, admins)
+        except Exception as exc:  # noqa: BLE001 — unknown means no answer
+            logger.info("Could not list the administrators of %s: %s", chat_id, exc)
+            admins = frozenset()
+            cache[chat_id] = (now + ADMIN_LIST_RETRY_SECONDS, admins)
+        return admins
+
+    async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query and not _is_command(update):
+            return
+        chat, user = update.effective_chat, update.effective_user
+        if not chat or chat.type == ChatType.PRIVATE:
+            return
+        message = update.effective_message
+        # An anonymous administrator writes as the chat itself.
+        if not query and message and message.sender_chat and message.sender_chat.id == chat.id:
+            return
+        if user and user.id in await admins_of(context.bot, chat.id):
+            return
+        if query:
+            await answer_callback(query)
+        raise ApplicationHandlerStop
+
+    return TypeHandler(Update, gate)

@@ -44,6 +44,7 @@ from tests.test_ban_scoping import (
     _profile,
     _SessionContext,
 )
+from tests.verify_helpers import drain_alerts
 
 ADMIN_A = 111
 ADMIN_B = 222
@@ -311,20 +312,21 @@ async def test_unique_index_includes_the_account_after_migration(old_index: str)
 # --- 3: an unban does not create members ---------------------------------------
 
 
-async def test_unban_holds_the_profile_until_the_next_verification(db: AsyncSession) -> None:
+async def test_unban_leaves_the_person_out_until_the_next_verification(db: AsyncSession) -> None:
     await _add(db, _profile(BANNED, status="held"))
     await record_ban(db, telegram_user_id=BANNED, channel_id=CHANNEL_A)
     await local_unban(db, _chain(), telegram_user_id=BANNED)
-    assert (await db.scalar(select(Profile.status))) == "held"
+    assert (await db.scalar(select(Profile.status))) == "left"
 
 
 async def test_profile_stays_banned_while_another_ban_is_active(db: AsyncSession) -> None:
-    await _add(db, _profile(BANNED))
+    await _add(db, _profile(BANNED), _profile(BANNED, channel_id=CHANNEL_B))
     for channel_id in (CHANNEL_A, CHANNEL_B):
         await record_ban(db, telegram_user_id=BANNED, channel_id=channel_id)
     [ban_a] = await _bans(db, Ban.channel_id == CHANNEL_A)
     await local_unban(db, _chain(), ban_id=ban_a.id)
-    assert (await db.scalar(select(Profile.status))) == "banned"
+    rows = await db.execute(select(Profile.channel_id, Profile.status))
+    assert dict(rows.all()) == {CHANNEL_A: "left", CHANNEL_B: "banned"}
 
 
 async def test_verifying_after_an_unban_makes_a_member(db: AsyncSession) -> None:
@@ -405,13 +407,13 @@ async def test_telegram_ban_is_never_shared_or_mirrored(
     assert result.decision.value == "approve"
 
 
-async def test_held_user_kicked_for_a_while_stays_held(db: AsyncSession) -> None:
+async def test_held_user_kicked_for_a_while_is_no_longer_held(db: AsyncSession) -> None:
     await _add(db, _profile(BANNED, status="held"))
     await handlers.on_chat_member(_temporary(ChatMemberMember, ChatMemberBanned), _context(_app()))
     await handlers.on_chat_member(
         _member_update(ChatMemberBanned, ChatMemberLeft), _context(_app())
     )
-    assert (await db.scalar(select(Profile.status))) == "held"
+    assert (await db.scalar(select(Profile.status))) == "left"
 
 
 # --- 5: no alert goes to another community -------------------------------------
@@ -424,7 +426,8 @@ async def test_removed_community_alerts_go_nowhere(db: AsyncSession) -> None:
     got = await telegram_actions.log_to_ops_channel(
         app, "ADMIT_FAILED", channel_id=CHANNEL_B, user_id=7, body="User 7"
     )
-    assert got is None
+    await drain_alerts()
+    assert got.result() is None
     assert _sent(app) == []
 
 
@@ -461,16 +464,19 @@ async def test_informational_private_alerts_are_limited(db: AsyncSession) -> Non
         await telegram_actions.log_to_ops_channel(
             app, "ELEVATED_RISK", channel_id=CHANNEL_B, body=str(number)
         )
+    await drain_alerts()
     assert len(_sent(app)) == 3
 
     for _ in range(5):
         await telegram_actions.log_to_ops_channel(
             app, "PENDING_REVIEW", channel_id=CHANNEL_B, user_id=7, reason="hold"
         )
+    await drain_alerts()
     assert len(_sent(app)) == 8
 
     app.job_queue.run_once.assert_called_once()
     await app.job_queue.run_once.call_args.args[0](MagicMock())
+    await drain_alerts()
     chat, summary = _sent(app)[-1]
     assert chat == ADMIN_B
     assert "57 more" in summary and "Admin alerts group" in summary
@@ -495,7 +501,8 @@ async def test_former_installer_is_replaced_by_a_current_admin(
     got = await telegram_actions.log_to_ops_channel(
         app, "PENDING_REVIEW", channel_id=CHANNEL_B, user_id=7, reason="hold"
     )
-    assert got == (302 if unreachable else 301)
+    await drain_alerts()
+    assert got.result() == (302 if unreachable else 301)
     assert ADMIN_B not in [chat for chat, _ in _sent(app)]
 
 
@@ -519,7 +526,8 @@ async def test_at_most_five_admins_are_tried_then_the_log_chat(db: AsyncSession)
     got = await telegram_actions.log_to_ops_channel(
         app, "PENDING_REVIEW", channel_id=CHANNEL_B, user_id=7, reason="hold"
     )
-    assert got == -100901
+    await drain_alerts()
+    assert got.result() == -100901
     assert [chat for chat, _ in _sent(app)] == [400, 401, 402, 403, 404, -100901]
 
 
@@ -554,6 +562,7 @@ async def test_rate_limit_dm_failure_alerts_the_admins(
 
     app.bot.send_message.side_effect = send
     await handlers.on_join_request(_join_request(), _context(app))
+    await drain_alerts()
     [alert] = [body for chat, body in _sent(app) if chat == OPS_CHAT]
     assert str(OTHER) in alert and "too many" in alert
 
@@ -567,10 +576,12 @@ async def test_old_join_requests_make_one_alert_and_no_dm(db: AsyncSession) -> N
         await handlers.on_join_request(
             _join_request(user_id, age=timedelta(minutes=6)), _context(app)
         )
+    await drain_alerts()
     assert _sent(app) == []
     app.bot.restrict_chat_member.assert_not_awaited()
 
     await app.job_queue.run_once.call_args.args[0](MagicMock())
+    await drain_alerts()
     [(chat, body)] = _sent(app)
     assert chat == OPS_CHAT
     for user_id in (6001, 6002, 6003):
@@ -619,9 +630,11 @@ async def test_second_deny_does_nothing(db: AsyncSession) -> None:
     app = _admin_app()
     first = _query(f"deny_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
     await handlers.on_callback(*first)
+    await drain_alerts()
     sent = len(_sent(app))
     second = _query(f"deny_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
     await handlers.on_callback(*second)
+    await drain_alerts()
     assert len(_sent(app)) == sent
     app.bot.ban_chat_member.assert_awaited_once()
     assert _replies(second[0]) == [f"Already done: user {BANNED} is already banned."]
@@ -741,13 +754,16 @@ async def test_watcher_note_has_ban_and_details_and_plain_words(
     )
     app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
     await handlers.run_watcher_job(_context(app))
+    await drain_alerts()
     [call] = app.bot.send_message.await_args_list
     assert call.kwargs["chat_id"] == ADMIN_B
     assert _markup_data(call) == [f"ban_{CHANNEL_B}_{OTHER}", f"details_{CHANNEL_B}_{OTHER}"]
     assert "stylometry_match" not in call.kwargs["text"]
     assert "writing" in call.kwargs["text"]
     assert await db.scalar(select(MessageLog.channel_id)) == CHANNEL_B
+    await drain_alerts()
     assert await db.scalar(select(StylometryProfile)) is None
+    await drain_alerts()
 
 
 @pytest.mark.parametrize(("ban_channel", "shown"), [(CHANNEL_A, True), (CHANNEL_B, False)])
@@ -764,5 +780,6 @@ async def test_matched_ban_id_is_shown_for_own_bans_only(
         channel_id=CHANNEL_A,
         matched_ban_id=41,
     )
+    await drain_alerts()
     card = next(body for chat, body in _sent(app) if chat == OPS_CHAT)
     assert ("Matched ban ID: 41" in card) is shown

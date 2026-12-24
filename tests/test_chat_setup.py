@@ -23,6 +23,7 @@ from singulr.bot.chat_setup import (
 from singulr.config import get_settings
 from singulr.db import Base
 from singulr.models import ChannelSecuritySettings, ChatRole
+from tests.verify_helpers import drain_alerts
 
 
 ADDER_ID = 777
@@ -649,13 +650,16 @@ async def test_log_routes_to_tenant_log_channel(
             ChatRole(chat_id=-30, role=ROLE_LOG, assigned_by=ADDER_ID, attached_channel_id=-10)
         )
         await session.commit()
+    await drain_alerts()
     app = MagicMock()
     app.bot.send_message = AsyncMock()
 
     with patch("singulr.db.SessionLocal", session_factory):
         await log_to_channel(app, "APPROVED", "verified", channel_id=-10)
+        await drain_alerts()
         assert app.bot.send_message.await_args.kwargs["chat_id"] == -30
         await log_to_channel(app, "APPROVED", "verified", channel_id=-99)
+        await drain_alerts()
         assert app.bot.send_message.await_args.kwargs["chat_id"] == -901
 
 

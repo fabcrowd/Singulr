@@ -23,6 +23,7 @@ from singulr.services.telegram_actions import (
 )
 from singulr.services.tokens import create_token
 from verify_helpers import challenge_proof_for
+from tests.verify_helpers import drain_alerts
 
 CHANNEL_ID = -1001234567890
 USER_ID = 5001
@@ -180,7 +181,12 @@ async def test_approve_decision_alerts_ops_when_admission_fails(
     grant = AsyncMock(side_effect=BadRequest("Not enough rights"))
     notify = AsyncMock()
     log_channel = AsyncMock()
-    log_ops = AsyncMock()
+
+    # The log copy is made once the alert has landed somewhere else.
+    async def landed(*_args, on_done, **_kwargs):
+        await on_done(-1)
+
+    log_ops = AsyncMock(side_effect=landed)
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant)
     monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
     monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_channel)
@@ -197,6 +203,7 @@ async def test_approve_decision_alerts_ops_when_admission_fails(
         channel_id=100,
     )
 
+    await drain_alerts()
     assert result == "pending"
     log_ops.assert_awaited_once()
     assert log_ops.await_args.args[1] == "ADMIT_FAILED"
@@ -341,6 +348,7 @@ async def test_admit_failed_alert_offers_retry_button(monkeypatch: pytest.Monkey
         app, "ADMIT_FAILED", channel_id=42, user_id=501, body="could not admit"
     )
 
+    await drain_alerts()
     markup = app.bot.send_message.await_args.kwargs["reply_markup"]
     buttons = [button for row in markup.inline_keyboard for button in row]
     assert [b.callback_data for b in buttons] == ["permit_42_501"]

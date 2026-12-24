@@ -14,6 +14,7 @@ from singulr.config import get_settings
 from singulr.models import Ban, Profile
 from singulr.services.social_profile import SocialProfileResult
 from singulr.services.telegram_actions import log_to_ops_channel
+from tests.verify_helpers import drain_alerts
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +71,7 @@ async def test_log_to_ops_channel_uses_env_admin_ops_chat_id(monkeypatch: pytest
         risk_factors=["keystroke_similarity:0.87"],
     )
 
+    await drain_alerts()
     app.bot.send_message.assert_awaited_once()
     call = app.bot.send_message.await_args
     assert call.kwargs["chat_id"] == -100888777
@@ -100,6 +102,7 @@ async def test_log_to_ops_channel_includes_join_burst_context(
         risk_factors=["join_burst:12"],
     )
 
+    await drain_alerts()
     message = app.bot.send_message.await_args.kwargs["text"]
     assert "Join burst: 12 joins in 300s window (threshold 10)" in message
 
@@ -127,6 +130,7 @@ async def test_pending_verification_does_not_ban_until_deny(monkeypatch: pytest.
         risk_factors=["keystroke_similarity:0.87"],
     )
 
+    await drain_alerts()
     ban_member.assert_not_awaited()
     grant_access.assert_not_awaited()
     notify.assert_awaited_once()
@@ -178,6 +182,7 @@ async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.Monkey
         risk_factors=["chain_unavailable"],
     )
 
+    await drain_alerts()
     grant_access.assert_awaited_once_with(app, 42, 603)
     texts = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
     assert any("on-chain registry" in text.lower() for text in texts)
@@ -211,6 +216,7 @@ async def test_auto_deny_block_posts_audit_without_permit(monkeypatch: pytest.Mo
         fingerprint_hash="0x" + "aa" * 32,
     )
 
+    await drain_alerts()
     ban_member.assert_awaited_once_with(app, 42, 602)
     notify.assert_awaited_once()
     assert notify.await_args.kwargs.get("approved") is False

@@ -26,6 +26,7 @@ from singulr.services.bans import record_ban
 from singulr.services.channel_policy import EffectivePolicy
 from singulr.services.matching import Decision, check_known_bad
 from singulr.services.reinstatement import local_unban
+from tests.verify_helpers import drain_alerts
 
 CHANNEL_A = -100111
 CHANNEL_B = -100222
@@ -138,7 +139,7 @@ async def _bans(session: AsyncSession, *where: object) -> list[Ban]:
 
 
 async def _ban_in_both(session: AsyncSession) -> None:
-    await _add(session, _profile(BANNED))
+    await _add(session, _profile(BANNED), _profile(BANNED, channel_id=CHANNEL_B))
     await record_ban(session, telegram_user_id=BANNED, channel_id=CHANNEL_A)
     await record_ban(session, telegram_user_id=BANNED, channel_id=CHANNEL_B)
 
@@ -353,6 +354,7 @@ async def test_linked_account_is_listed_with_a_ban_button(
 
     await _engine_deny(app)
 
+    await drain_alerts()
     [message] = _linked_messages(app)
     assert str(OTHER) in message.kwargs["text"]
     assert _buttons(message) == [f"ban_{CHANNEL_A}_{OTHER}"]
@@ -380,6 +382,7 @@ async def test_no_message_without_linked_accounts(
 
     await _engine_deny(app)
 
+    await drain_alerts()
     assert _linked_messages(app) == []
 
 
@@ -390,6 +393,7 @@ async def test_linked_list_is_capped_at_ten(use_db: AsyncSession) -> None:
 
     await _engine_deny(app)
 
+    await drain_alerts()
     [message] = _linked_messages(app)
     assert len(_buttons(message)) == 10
     assert "and 3 more" in message.kwargs["text"]
@@ -406,6 +410,7 @@ async def test_admin_bans_list_linked_accounts(use_db: AsyncSession, data: str) 
 
     await on_callback(update, context)
 
+    await drain_alerts()
     assert len(_linked_messages(context.application)) == 1
 
 
@@ -446,6 +451,7 @@ async def test_telegram_ban_is_recorded_with_stored_evidence(use_db: AsyncSessio
     await on_chat_member(_member_update(ChatMemberMember, ChatMemberBanned), context)
 
     [ban] = await _bans(use_db)
+    await drain_alerts()
     assert (ban.telegram_user_id, ban.channel_id, ban.category) == (BANNED, CHANNEL_A, "other")
     assert (ban.fingerprint_hash, ban.device_token_hash, ban.ip_hash) == (FP, TOKEN, IP)
     assert "Telegram" in ban.reason
@@ -495,9 +501,9 @@ async def test_telegram_unban_overturns_this_community_only(use_db: AsyncSession
 
     assert {b.status for b in await _bans(use_db, Ban.channel_id == CHANNEL_A)} == {"overturned"}
     assert {b.status for b in await _bans(use_db, Ban.channel_id == CHANNEL_B)} == {"active"}
-    statuses = (await use_db.scalars(select(Profile.status))).all()
-    # The other community's ban is still active, so the account stays banned.
-    assert set(statuses) == {"banned"}
+    rows = (await use_db.execute(select(Profile.channel_id, Profile.status))).all()
+    # Out of this community; the other community's ban and row are untouched.
+    assert set(rows) == {(CHANNEL_A, "left"), (CHANNEL_B, "banned")}
 
 
 def test_chat_member_handler_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -23,6 +23,7 @@ from singulr.services.bans import record_ban
 from singulr.services.reverification import STATUS_APPROVED, STATUS_HELD
 from singulr.services.telegram_actions import grant_access, notify_user_result, send_verification_dm
 from singulr.services.tokens import TokenRateLimitError, create_token, validate_token
+from tests.verify_helpers import drain_alerts
 
 CHANNEL = -1001111
 OPS = -1002222
@@ -161,6 +162,7 @@ async def test_denied_dm_is_sent_before_the_request_is_declined(bot_db: AsyncSes
 
     await _decide(app, "block", reason="Known banned user ID")
 
+    await drain_alerts()
     assert order == ["dm", "decline"]
     app.bot.ban_chat_member.assert_awaited_once()
 
@@ -178,6 +180,7 @@ async def test_flag_posts_one_message_when_alerts_and_log_share_a_chat(
 
     await _decide(app, "flag", reason="Elevated risk", risk_factors=["ip_hash_match"])
 
+    await drain_alerts()
     [note] = _sent(app, LOG)
     assert "ELEVATED RISK" in note["text"]
     assert f"ban_{CHANNEL}_{USER}" in _buttons(note)
@@ -193,6 +196,7 @@ async def test_approve_still_logs_when_alerts_and_log_share_a_chat(
 
     await _decide(app, "approve")
 
+    await drain_alerts()
     [line] = _sent(app, LOG)
     assert "VERIFIED" in line["text"]
 
@@ -266,6 +270,7 @@ async def test_admin_notes_survive_hostile_names(bot_db: AsyncSession) -> None:
     await on_join_request(update, MagicMock(application=app))
     await _decide(app, "flag", reason=HOSTILE, risk_factors=["ip_velocity"])
 
+    await drain_alerts()
     notes = _sent(app, OPS)
     assert len(notes) == 2
     for note in notes:
@@ -290,6 +295,7 @@ async def test_link_dm_failure_alerts_admins_once(bot_db: AsyncSession, error: E
 
     await on_join_request(update, MagicMock(application=app))
 
+    await drain_alerts()
     (alert,) = _sent(app, OPS)
     assert "Ada Lovelace" in alert["text"]
     assert "@ada_l" in alert["text"]
@@ -308,6 +314,7 @@ async def test_flag_admits_and_sends_one_note(bot_db: AsyncSession) -> None:
 
     result = await _decide(app, "flag", reason="Elevated risk", risk_factors=["ip_velocity"])
 
+    await drain_alerts()
     assert result == "flag"
     app.bot.approve_chat_join_request.assert_awaited_once()
     assert _sent(app, USER)[0]["text"].startswith(APPROVE_DM)
@@ -326,6 +333,7 @@ async def test_flag_admission_failure_is_pending(bot_db: AsyncSession) -> None:
 
     result = await _decide(app, "flag", reason="Elevated risk")
 
+    await drain_alerts()
     assert result == "pending"
     (alert,) = _sent(app, OPS)
     assert "COULD NOT ADMIT" in alert["text"]
@@ -340,6 +348,7 @@ async def test_approve_posts_to_log_chat_only(bot_db: AsyncSession) -> None:
     app = _app()
 
     assert await _decide(app, "approve") == "approve"
+    await drain_alerts()
 
     assert _sent(app, OPS) == []
     (audit,) = _sent(app, LOG)
@@ -376,6 +385,7 @@ async def _record_of_user(session: AsyncSession) -> None:
 @pytest.mark.parametrize("path", ["approve", "flag", "approve_", "permit_"])
 async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: str) -> None:
     await _record_of_user(bot_db)
+    await drain_alerts()
     app = _app()
     log = _call_log(app)
 
@@ -386,6 +396,7 @@ async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: 
     else:
         await _decide(app, path)
 
+    await drain_alerts()
     assert log == ["in", "approve"]
 
 
@@ -393,6 +404,7 @@ async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: 
 @pytest.mark.parametrize("path", ["approve", "permit_"])
 async def test_failed_admission_corrects_the_dm(bot_db: AsyncSession, path: str) -> None:
     await _record_of_user(bot_db)
+    await drain_alerts()
     app = _app()
     log = _call_log(app)
     app.bot.approve_chat_join_request.side_effect = BadRequest("Not enough rights")
@@ -404,6 +416,7 @@ async def test_failed_admission_corrects_the_dm(bot_db: AsyncSession, path: str)
     else:
         await _decide(app, path)
 
+    await drain_alerts()
     assert log == ["in", PENDING_DM]
 
 
@@ -551,6 +564,7 @@ async def test_join_burst_sends_one_notice(bot_db: AsyncSession) -> None:
     for offset in range(15):
         await on_join_request(_join_update(user_id=7000 + offset), MagicMock(application=app))
 
+    await drain_alerts()
     (notice,) = _sent(app, OPS)
     assert "10 join requests in 5 minutes; joiners are still verified one by one" in notice["text"]
     assert _buttons(notice) == []

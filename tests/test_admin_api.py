@@ -25,7 +25,8 @@ async def test_admin_routes_return_503_when_api_key_unset(api_client: httpx.Asyn
         response = await api_client.get("/api/admin/bans")
 
     assert response.status_code == 503
-    assert response.json()["detail"] == "admin_api_disabled"
+    assert response.json()["detail"].startswith("admin_api_disabled")
+    assert "ADMIN_API_KEY" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
