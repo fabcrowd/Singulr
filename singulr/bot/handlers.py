@@ -1004,8 +1004,53 @@ async def _refuse_unknown(query, channel_id: int, user_id: int) -> bool:
         if await is_known_in_chat(session, user_id, channel_id):
             return False
     if query.message:
-        await query.message.reply_text(NO_RECORD_TEXT)
+        await query.message.reply_text(await no_record_text(channel_id))
     return True
+
+
+async def no_record_text(channel_id: int) -> str:
+    """The "no record" answer; a chat that is not stored may be an upgraded group's old id."""
+    async with SessionLocal() as session:
+        if await session.get(ChatRole, channel_id) is None:
+            return f"{NO_RECORD_TEXT} Send /held to see everyone who is waiting."
+    return NO_RECORD_TEXT
+
+
+async def _remove_banned(query, app: Application, channel_id: int, user_id: int) -> bool:
+    """Remove someone whose ban is recorded; when Telegram refuses, say so to the admin."""
+    try:
+        await ban_member(app, channel_id, user_id)
+        return True
+    except TelegramError as exc:
+        logger.warning("Could not remove banned user %s from %s: %s", user_id, channel_id, exc)
+        if isinstance(exc, BadRequest) and "not enough rights" in str(exc).lower():
+            title = await _known_title(app, channel_id)
+            where = f'"{title}"' if title else "the chat"
+            answer = (
+                f"Ban recorded. I could not remove them from {where} because Ban Users is "
+                "turned off for me. Turn it on (open the chat, tap its name, tap "
+                "Administrators, tap me), or remove them by hand."
+            )
+        else:
+            answer = (
+                f"Ban recorded. I could not remove them from the chat: {exc}. "
+                "Remove them by hand."
+            )
+        if query.message:
+            await query.message.reply_text(answer)
+        return False
+
+
+async def _known_title(app: Application, channel_id: int) -> str:
+    """The chat's name as stored or as Telegram gives it; empty when neither has it."""
+    async with SessionLocal() as session:
+        row = await session.get(ChatRole, channel_id)
+    if row and row.title:
+        return row.title
+    try:
+        return (await app.bot.get_chat(channel_id)).title or ""
+    except TelegramError:
+        return ""
 
 
 async def _is_uncategorised_ban(user_id: int, channel_id: int) -> bool:
@@ -1182,8 +1227,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             user_id,
             "Admin review denied your verification.",
         )
-        await ban_member(context.application, channel_id, user_id)
-        if query.message:
+        removed = await _remove_banned(query, context.application, channel_id, user_id)
+        if removed and query.message:
             await query.message.reply_text(
                 f"User {user_id} denied and banned from the channel."
             )
@@ -1268,7 +1313,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             query, context.application, channel_id, user_id
         ):
             return
-        await ban_member(context.application, channel_id, user_id)
+        # Recorded first: the refusal of later requests must not depend on the removal.
         async with SessionLocal() as session:
             await persist_ban(
                 session,
@@ -1279,8 +1324,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 severity=severity,
                 **await _stored_evidence(session, user_id, channel_id),
             )
+        removed = await _remove_banned(query, context.application, channel_id, user_id)
         await notify_user_result(context.application, user_id, approved=False)
-        if query.message:
+        if removed and query.message:
             cat_label = category.value.replace("_", " ").title()
             await query.message.reply_text(
                 f"User {user_id} permanently banned.\n"

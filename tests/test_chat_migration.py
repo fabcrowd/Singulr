@@ -25,7 +25,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
-from singulr.services import telegram_actions
+from singulr.services import chat_migration, telegram_actions
 from singulr.services.chat_migration import move_chat
 from tests.verify_helpers import drain_alerts
 
@@ -49,6 +49,10 @@ class Telegram:
         # Calls naming an upgraded chat that still get an answer before the refusals start.
         self.answered_first = 0
         self.rights = True
+        # Method name to the description Telegram refuses it with.
+        self.refused: dict[str, str] = {}
+        # Accounts Telegram shows as outside the chat; everyone else is its creator.
+        self.outside: set[int] = set()
 
     def sent(self, chat_id: int) -> list[str]:
         return [
@@ -62,6 +66,9 @@ class Telegram:
         data = dict(request_data.parameters) if request_data else {}
         self.calls.append((name, data))
         chat = data.get("chat_id")
+        if name in self.refused:
+            refusal = {"ok": False, "error_code": 400, "description": self.refused[name]}
+            return 400, json.dumps(refusal).encode()
         if chat in self.upgraded and self.answered_first > 0:
             self.answered_first -= 1
         elif chat in self.upgraded:
@@ -101,6 +108,8 @@ class Telegram:
             return (
                 _bot_admin() if self.rights else {"status": "member", "user": _user(BOT, True)}
             )
+        if user_id in self.outside:
+            return {"status": "left", "user": _user(user_id)}
         return {"status": "creator", "user": _user(user_id), "is_anonymous": False}
 
 
@@ -308,6 +317,286 @@ def _protect(app) -> Update:
         },
     }
     return Update.de_json({"update_id": 32, "callback_query": query}, app.bot)
+
+
+async def test_a_move_to_the_same_id_changes_nothing(app_db) -> None:
+    await _add(_role(OLD), _profile(OLD, 7, "approved"))
+
+    assert await move_chat(OLD, OLD) is None
+
+    assert [row.chat_id for row in await _all(ChatRole)] == [OLD]
+    assert [row.channel_id for row in await _all(Profile)] == [OLD]
+
+
+@pytest.mark.parametrize("old_status", ["overturned", "expired"])
+async def test_an_active_ban_under_the_new_id_is_kept(app_db, old_status) -> None:
+    await _add(
+        _role(OLD),
+        _ban(OLD, "old", status=old_status),
+        _ban(NEW, "new", status="active"),
+    )
+    bans = {ban.reason: ban.id for ban in await _all(Ban)}
+    await _add(AppealRecord(telegram_user_id=7, ban_id=bans["old"]))
+
+    await move_chat(OLD, NEW)
+
+    assert [(ban.reason, ban.status, ban.channel_id) for ban in await _all(Ban)] == [
+        ("new", "active", NEW)
+    ]
+    assert [appeal.ban_id for appeal in await _all(AppealRecord)] == [bans["new"]]
+
+
+@pytest.mark.parametrize(
+    ("old_status", "new_status", "kept"),
+    [
+        ("approved", "banned", "banned"),
+        ("held", "banned", "banned"),
+        ("banned", "held", "banned"),
+        ("left", "held", "held"),
+        ("held", "approved", "held"),
+    ],
+)
+async def test_the_stricter_profile_state_is_kept(app_db, old_status, new_status, kept) -> None:
+    await _add(_role(OLD), _profile(OLD, 7, old_status), _profile(NEW, 7, new_status))
+
+    await move_chat(OLD, NEW)
+
+    assert [(row.status, row.channel_id) for row in await _all(Profile)] == [(kept, NEW)]
+
+
+# --- settings named by the environment -------------------------------------------
+
+
+def _env_line(name: str) -> str:
+    return (
+        f"{name} names group {OLD} that Telegram upgraded to a supergroup with id {NEW}. "
+        f"Set {name}={NEW} in the environment; until then I correct it after each restart "
+        "only when a call to the old id fails."
+    )
+
+
+def _errors(caplog) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+
+
+@pytest.mark.parametrize("name", ["CHANNEL_ID", "ADMIN_OPS_CHAT_ID", "LOG_CHANNEL_ID"])
+async def test_an_upgraded_chat_named_by_the_environment_is_logged_once(
+    bot_app, monkeypatch, caplog, name
+) -> None:
+    app, _telegram = bot_app
+    monkeypatch.setenv(name, str(OLD))
+    get_settings.cache_clear()
+
+    for update in _service_messages(app):
+        await app.process_update(update)
+
+    assert _errors(caplog) == [_env_line(name)]
+
+
+async def test_a_chat_named_only_by_the_database_is_not_logged(bot_app, caplog) -> None:
+    app, _telegram = bot_app
+    await _add(_role(OTHER), _role(OLD, "log", attached_channel_id=OTHER))
+    get_settings().log_channel_id = OLD
+
+    await app.process_update(_service_messages(app)[0])
+    await drain_alerts()
+
+    assert _errors(caplog) == []
+
+
+@pytest.mark.parametrize("pending_first", [False, True])
+async def test_an_upgraded_environment_channel_gets_a_stored_row(
+    bot_app, monkeypatch, pending_first
+) -> None:
+    app, _telegram = bot_app
+    monkeypatch.setenv("CHANNEL_ID", str(OLD))
+    monkeypatch.setenv("ADMIN_TELEGRAM_ID", str(ADMIN))
+    get_settings.cache_clear()
+    if pending_first:
+        await _add(_role(NEW, "pending", chat_type="supergroup"))
+
+    await app.process_update(_service_messages(app)[0])
+
+    [row] = await _all(ChatRole)
+    assert (row.chat_id, row.role, row.chat_type, row.title, row.assigned_by) == (
+        NEW,
+        "channel",
+        "supergroup",
+        TITLE,
+        ADMIN,
+    )
+
+
+async def test_no_row_is_made_without_an_admin_id(bot_app, monkeypatch) -> None:
+    app, _telegram = bot_app
+    monkeypatch.setenv("CHANNEL_ID", str(OLD))
+    monkeypatch.delenv("ADMIN_TELEGRAM_ID", raising=False)
+    get_settings.cache_clear()
+
+    await app.process_update(_service_messages(app)[0])
+
+    assert await _all(ChatRole) == []
+
+
+# --- buttons on cards sent before the upgrade ------------------------------------
+
+NO_RECORD = "I have no record of that person in this chat."
+SEE_HELD = " Send /held to see everyone who is waiting."
+
+
+def _press(app, data: str) -> Update:
+    query = {
+        "id": "q",
+        "from": _user(ADMIN),
+        "chat_instance": "c",
+        "data": data,
+        "message": {
+            "message_id": 5,
+            "date": int(time.time()),
+            "chat": {"id": ADMIN, "type": "private"},
+        },
+    }
+    return Update.de_json({"update_id": 50, "callback_query": query}, app.bot)
+
+
+async def _upgrade_with_a_held_person(app) -> int:
+    """A held, banned and appealing person, then the upgrade. Returns the appeal id."""
+    await _add(_role(OLD), _profile(OLD, 7, "held"), _ban(OLD, "old", status="overturned"))
+    [ban] = await _all(Ban)
+    await _add(AppealRecord(telegram_user_id=7, ban_id=ban.id))
+    await app.process_update(_service_messages(app)[0])
+    await drain_alerts()
+    [appeal] = await _all(AppealRecord)
+    return appeal.id
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "permit_{chat}_7",
+        "approve_{chat}_7",
+        "letin_{chat}_7",
+        "decline_{chat}_7",
+        "deny_{chat}_7",
+        "details_{chat}_7",
+        "ban_{chat}_7",
+        "ban_cat_ban_evasion_{chat}_7",
+        "ban_sev_high_0_{chat}_7",
+        "apl_ok_{chat}_{appeal}",
+        "apl_no_{chat}_{appeal}",
+    ],
+)
+async def test_a_button_sent_before_the_upgrade_acts_on_the_new_chat(bot_app, data) -> None:
+    app, telegram = bot_app
+    appeal = await _upgrade_with_a_held_person(app)
+    telegram.calls.clear()
+
+    await app.process_update(_press(app, data.format(chat=OLD, appeal=appeal)))
+    await drain_alerts()
+
+    chats = {call.get("chat_id") for _name, call in telegram.calls}
+    assert NEW in chats and OLD not in chats
+    assert not [text for text in telegram.sent(ADMIN) if "no record" in text]
+    assert await _rows_naming(OLD) == []
+
+
+@pytest.mark.parametrize("data", ["permit_{chat}_7", "apl_no_{chat}_{appeal}"])
+async def test_after_a_restart_an_old_button_points_to_held(bot_app, data) -> None:
+    app, telegram = bot_app
+    appeal = await _upgrade_with_a_held_person(app)
+    chat_migration._moved_ids.clear()
+    telegram.calls.clear()
+
+    await app.process_update(_press(app, data.format(chat=OLD, appeal=appeal)))
+
+    assert telegram.sent(ADMIN) == [NO_RECORD + SEE_HELD]
+
+
+async def test_a_stranger_in_a_known_chat_gets_the_short_answer(bot_app) -> None:
+    app, telegram = bot_app
+    await _add(_role(NEW))
+
+    await app.process_update(_press(app, f"permit_{NEW}_999"))
+
+    assert telegram.sent(ADMIN) == [NO_RECORD]
+
+
+async def test_the_map_of_moved_chats_is_bounded(app_db) -> None:
+    chat_migration._moved_ids.clear()
+    for index in range(1, 1002):
+        await move_chat(-index, -10_000 - index)
+
+    assert len(chat_migration._moved_ids) == 1000
+    assert chat_migration.current_chat_id(-1) == -1
+    assert chat_migration.current_chat_id(-1001) == -11_001
+    chat_migration._moved_ids.clear()
+
+
+# --- 5: a ban when the bot lacks Ban Users ---------------------------------------
+
+NO_RIGHTS = "Bad Request: not enough rights to restrict/unrestrict chat member"
+REMOVE_BY_HAND = (
+    'Ban recorded. I could not remove them from "{title}" because Ban Users is turned off '
+    "for me. Turn it on (open the chat, tap its name, tap Administrators, tap me), or "
+    "remove them by hand."
+)
+
+
+def _join_request(app, chat_id: int, user_id: int) -> Update:
+    request = {
+        "chat": {"id": chat_id, "type": "supergroup", "title": TITLE},
+        "from": _user(user_id),
+        "user_chat_id": user_id,
+        "date": int(time.time()),
+    }
+    return Update.de_json({"update_id": 60, "chat_join_request": request}, app.bot)
+
+
+@pytest.mark.parametrize("data", ["deny_{chat}_7", "ban_sev_high_0_{chat}_7"])
+@pytest.mark.parametrize(
+    ("refusal", "answer"),
+    [
+        (NO_RIGHTS, REMOVE_BY_HAND.format(title=TITLE)),
+        (
+            "Bad Request: chat is on fire",
+            "Ban recorded. I could not remove them from the chat: Chat is on fire. "
+            "Remove them by hand.",
+        ),
+    ],
+)
+async def test_a_refused_removal_still_records_the_ban(
+    bot_app, caplog, data, refusal, answer
+) -> None:
+    app, telegram = bot_app
+    await _add(_role(NEW), _profile(NEW, 7, "held"))
+    telegram.refused["banChatMember"] = refusal
+    errors: list[BaseException] = []
+
+    async def on_error(_update, context) -> None:
+        errors.append(context.error)
+
+    app.add_error_handler(on_error)
+
+    await app.process_update(_press(app, data.format(chat=NEW)))
+    await drain_alerts()
+
+    assert errors == []
+    assert [(ban.channel_id, ban.status) for ban in await _all(Ban)] == [(NEW, "active")]
+    assert answer in telegram.sent(ADMIN)
+    assert not [text for text in telegram.sent(ADMIN) if "banned from" in text]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "Could not remove" in record.getMessage()
+    ]
+    assert [record.exc_info for record in warnings] == [None]
+
+    telegram.calls.clear()
+    telegram.outside.add(7)
+    await app.process_update(_join_request(app, NEW, 7))
+    await drain_alerts()
+
+    assert [data["user_id"] for name, data in telegram.calls if name == "declineChatJoinRequest"] == [7]
 
 
 @pytest.mark.parametrize("question_first", [True, False])

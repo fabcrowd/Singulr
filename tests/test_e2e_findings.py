@@ -213,7 +213,13 @@ async def test_keep_ban(db: AsyncSession) -> None:
     ("chat", "presser", "reply"),
     [
         (CHANNEL_A, ADMIN_B, "Only channel administrators can use this action."),
-        (CHANNEL_B, ADMIN_B, "I have no record of that person in this chat."),
+        (
+            CHANNEL_B,
+            ADMIN_B,
+            # CHANNEL_B is not stored here, so it may be an upgraded group's old id.
+            "I have no record of that person in this chat. "
+            "Send /held to see everyone who is waiting.",
+        ),
     ],
     ids=["not_an_admin", "forged_chat"],
 )

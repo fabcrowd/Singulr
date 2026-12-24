@@ -186,7 +186,8 @@ async def test_admin_cannot_act_on_a_stranger(db: AsyncSession, data: str) -> No
     before = [(ban.id, ban.channel_id, ban.status) for ban in await _bans(db)]
     app = _admin_app()
     update = await _press(data, ADMIN_A, app)
-    assert _replies(update) == [NO_RECORD]
+    # This chat is not stored, so it may be an upgraded group's old id.
+    assert _replies(update) == [f"{NO_RECORD} Send /held to see everyone who is waiting."]
     assert [(ban.id, ban.channel_id, ban.status) for ban in await _bans(db)] == before
     assert _sent(app) == []
     app.bot.ban_chat_member.assert_not_awaited()

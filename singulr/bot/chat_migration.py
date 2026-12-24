@@ -13,8 +13,8 @@ from singulr.bot.chat_setup import ROLE_CHANNEL, ROLE_LOG, ROLE_OPS
 from singulr.bot.group_gate import forget_admins
 from singulr.bot.install_help import send_share_link
 from singulr.bot.security_wizard import WIZARD_CHANNEL_KEY, WIZARD_OPS_KEY
-from singulr.config import get_settings
-from singulr.services.chat_migration import MovedChat, move_chat
+from singulr.config import Settings, get_settings
+from singulr.services.chat_migration import MovedChat, move_chat, register_protected_chat
 from singulr.services.join_velocity import move_join_velocity
 from singulr.services.telegram_actions import move_alert_limits, tell_in_private
 
@@ -23,11 +23,14 @@ logger = logging.getLogger(__name__)
 _JOBS = {ROLE_OPS: "alerts group", ROLE_LOG: "log chat"}
 
 
-async def follow_migration(app: Application, old_id: int, new_id: int) -> None:
+async def follow_migration(app: Application, old_id: int, new_id: int, title: str = "") -> None:
     """Move what is stored and remembered to the new id; tell the installer once."""
     moved = await move_chat(old_id, new_id)
-    _move_memory(app, old_id, new_id)
+    from_environment = _move_memory(app, old_id, new_id)
     if moved is None:
+        admin_id = get_settings().admin_telegram_id
+        if "channel_id" in from_environment and admin_id:
+            await register_protected_chat(new_id, title, admin_id)
         return
     logger.info("Chat %s is now %s", old_id, new_id)
     try:
@@ -36,11 +39,27 @@ async def follow_migration(app: Application, old_id: int, new_id: int) -> None:
         logger.exception("Could not tell the installer of %s about its new id", new_id)
 
 
-def _move_memory(app: Application, old_id: int, new_id: int) -> None:
+def _move_memory(app: Application, old_id: int, new_id: int) -> list[str]:
+    """Return the corrected settings that the environment still gives the old id."""
     settings = get_settings()
+    from_environment = []
     for name in ("channel_id", "admin_ops_chat_id", "log_channel_id"):
         if getattr(settings, name) == old_id:
             setattr(settings, name, new_id)
+            # A fresh read holds what the next start will see.
+            if getattr(Settings(), name) == old_id:
+                from_environment.append(name)
+                variable = name.upper()
+                logger.error(
+                    "%s names group %s that Telegram upgraded to a supergroup with id %s. "
+                    "Set %s=%s in the environment; until then I correct it after each restart "
+                    "only when a call to the old id fails.",
+                    variable,
+                    old_id,
+                    new_id,
+                    variable,
+                    new_id,
+                )
     forget_admins(old_id)
     move_alert_limits(old_id, new_id)
     move_join_velocity(old_id, new_id)
@@ -52,6 +71,7 @@ def _move_memory(app: Application, old_id: int, new_id: int) -> None:
         for key in (WIZARD_CHANNEL_KEY, WIZARD_OPS_KEY):
             if data.get(key) == old_id:
                 data[key] = new_id
+    return from_environment
 
 
 async def _tell_installer(app: Application, moved: MovedChat, new_id: int) -> None:
@@ -94,7 +114,7 @@ async def on_chat_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         old_id, new_id = message.migrate_from_chat_id, message.chat.id
     else:
         return
-    await follow_migration(context.application, old_id, new_id)
+    await follow_migration(context.application, old_id, new_id, message.chat.title or "")
 
 
 class MigrationBot(ExtBot):
