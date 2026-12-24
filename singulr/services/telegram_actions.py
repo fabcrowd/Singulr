@@ -13,13 +13,15 @@ from html import escape
 
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import BadRequest, RetryAfter, TelegramError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
+from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.outbound import Destination, sender
+from singulr.services.waiting import mark_announced
 from singulr.services.identity import (
     accounts_known_in_chat,
     find_linked_members,
@@ -598,10 +600,12 @@ _NEEDS_A_PERSON = frozenset(
 )
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
 _INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"})
-# A person is waiting to get in: a full queue never drops these.
+# A person is waiting to get in: a full queue drops these after the others.
 _PERSON_WAITING = frozenset(
     {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS", "APPEAL"}
 )
+# Alerts about one waiting person: delivering one means an admin has been told of them.
+_ANNOUNCES_PERSON = frozenset({"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED"})
 PRIVATE_ALERTS_PER_HOUR = 3
 _ALERT_WINDOW_SECONDS = 3600
 MAX_ADMINS_TRIED = 5
@@ -624,13 +628,23 @@ class _HeldDigest:
 
     cards: list[float] = field(default_factory=list)
     last_held: float = 0.0
-    count: int = 0
+    # The people the digest counts.
+    users: list[int] = field(default_factory=list)
     shown: int = 0
     # Chat, message and the private note in front of the text.
     message: tuple[int, int, str] | None = None
     # True while one send or edit is queued or in flight; later joiners share the next one.
     busy: bool = False
     result: asyncio.Future | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.users)
+
+    def start_over(self) -> None:
+        self.users = []
+        self.shown = 0
+        self.message = None
 
 
 _held: dict[int, _HeldDigest] = {}
@@ -658,12 +672,37 @@ def tell_in_private(bot, user_id: int, text: str) -> asyncio.Future:
     return sender.submit(user_id, route(), droppable=False)
 
 
-def forget_held_digest(channel_id: int) -> None:
-    """Start a new digest for the next held joiners: an admin is going through them."""
+def forget_held_digest(channel_id: int, user_id: int) -> None:
+    """An admin has this person's card: stop counting them.
+
+    The next held joiners get a new digest message, so that the admin notices it.
+    """
     digest = _held.get(channel_id)
     if digest:
-        digest.count = digest.shown = 0
+        if user_id in digest.users:
+            digest.users.remove(user_id)
+        digest.shown = 0
         digest.message = None
+
+
+def send_to_chat(
+    app: Application,
+    chat_id: int,
+    text: str,
+    *,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    on_done: Callable[[int | None], Awaitable[None]] | None = None,
+) -> asyncio.Future:
+    """Queue a message for one chat and nowhere else."""
+
+    async def _send() -> None:
+        await app.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+
+    async def route() -> AsyncIterator[Destination]:
+        yield Destination(chat_id, _send)
+        logger.error("Could not send a message to chat %s", chat_id)
+
+    return sender.submit(chat_id, route(), droppable=False, on_done=on_done)
 
 
 def _held_digest_text(count: int) -> str:
@@ -757,10 +796,6 @@ async def _installer_of(channel_id: int) -> tuple[int | None, str]:
     if not row or row.role != "channel" or not row.assigned_by:
         return None, ""
     return row.assigned_by, row.title or str(channel_id)
-
-
-# Marks a stored row as "this account was sent an alert for this chat in private".
-PRIVATE_CARD_MARK = "private_card"
 
 
 async def _remember_private_recipient(channel_id: int, user_id: int) -> None:
@@ -898,30 +933,37 @@ async def _queue_held_digest(
     digest.busy = True
     attempted = digest.count
     previous = digest.message
+    # Who the message that went through counted.
+    delivered: list[int] = []
 
     async def _edit(chat_id: int, message_id: int, note: str) -> None:
-        nonlocal attempted
+        nonlocal attempted, delivered
         count = digest.count
         if count in (0, digest.shown):
             return
         attempted = count
+        counted = digest.users[:count]
         try:
             await app.bot.edit_message_text(
                 chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count)
             )
         except RetryAfter:
             raise
-        except TelegramError:
-            digest.message = None
+        except TelegramError as exc:
+            # A network error is retried against the same message.
+            if isinstance(exc, BadRequest) or not isinstance(exc, NetworkError):
+                digest.message = None
             raise
         digest.shown = count
+        delivered = counted
 
     async def _send(chat_id: int, note: str) -> None:
-        nonlocal attempted
+        nonlocal attempted, delivered
         count = digest.count
         if not count:
             return
         attempted = count
+        counted = digest.users[:count]
         message = await app.bot.send_message(
             chat_id=chat_id, text=note + _held_digest_text(count)
         )
@@ -929,6 +971,7 @@ async def _queue_held_digest(
         if message_id is not None:
             digest.message = (chat_id, message_id, note)
         digest.shown = count
+        delivered = counted
 
     try:
         home, fresh = await _admin_route(
@@ -944,7 +987,9 @@ async def _queue_held_digest(
         async for destination in fresh:
             yield destination
 
-    async def _next(_sent_to: int | None) -> None:
+    async def _next(sent_to: int | None) -> None:
+        if sent_to is not None:
+            await mark_announced(channel_id, delivered)
         digest.busy = False
         if digest.count > attempted:
             await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
@@ -955,23 +1000,38 @@ async def _queue_held_digest(
 
 
 async def _digest_instead_of_card(
-    app: Application, channel_id: int, admin_ops_chat_id: int | None
+    app: Application, channel_id: int, admin_ops_chat_id: int | None, user_id: int | None
 ) -> tuple[bool, asyncio.Future | None]:
     """Whether this held joiner is only counted, and if so the send that shows the count."""
     now = time.monotonic()
     digest = _held.setdefault(channel_id, _HeldDigest())
     if now - digest.last_held >= _HELD_WINDOW_SECONDS:
-        digest.count = digest.shown = 0
-        digest.message = None
+        digest.start_over()
     digest.last_held = now
     digest.cards = [t for t in digest.cards if now - t < _HELD_WINDOW_SECONDS]
     if len(digest.cards) < HELD_CARDS_BEFORE_DIGEST:
         digest.cards.append(now)
         return False, None
-    digest.count += 1
+    digest.users.append(user_id)
     if not digest.busy:
         await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
     return True, digest.result
+
+
+def _announcing(
+    channel_id: int,
+    user_id: int,
+    then: Callable[[int | None], Awaitable[None]] | None,
+) -> Callable[[int | None], Awaitable[None]]:
+    """A delivery callback that marks the person as announced, then runs `then`."""
+
+    async def _done(sent_to: int | None) -> None:
+        if sent_to is not None:
+            await mark_announced(channel_id, [user_id])
+        if then:
+            await then(sent_to)
+
+    return _done
 
 
 async def log_to_ops_channel(
@@ -999,9 +1059,13 @@ async def log_to_ops_channel(
     Returns at once; the future gets the chat that received it, or None.
     """
     if event_type == "PENDING_REVIEW":
-        only_counted, shown = await _digest_instead_of_card(app, channel_id, admin_ops_chat_id)
+        only_counted, shown = await _digest_instead_of_card(
+            app, channel_id, admin_ops_chat_id, user_id
+        )
         if only_counted:
             return shown
+    if user_id and event_type in _ANNOUNCES_PERSON:
+        on_done = _announcing(channel_id, user_id, on_done)
     message, keyboard = build_alert_card(
         event_type,
         channel_id=channel_id,

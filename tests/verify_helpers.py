@@ -22,6 +22,14 @@ async def drain_alerts() -> None:
         await sender.drain()
 
 
+async def delivered_alerts() -> list[int]:
+    """Drain, then the chats that really received a queued message, in order."""
+    from singulr.services.outbound import sender
+
+    await drain_alerts()
+    return list(sender.delivered)
+
+
 async def challenge_proof_for(
     client: httpx.AsyncClient,
     token: str,

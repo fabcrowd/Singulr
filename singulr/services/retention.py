@@ -9,14 +9,19 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, or_, select, tuple_
+from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import aliased
+from telegram.error import TelegramError
+from telegram.ext import Application, ContextTypes
 
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.models import IPSession, MessageLog, VerificationToken
-from singulr.services.watcher import ALERT_MARK
+from singulr.models import IPSession, MessageLog, Profile, VerificationToken, WaitingPerson
+from singulr.services.chat_scope import of_this_chat
+from singulr.services.markers import ALERT_MARK
+from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
+from singulr.services.waiting import forget_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +37,8 @@ RETENTION_BATCH_SIZE = 500
 RETENTION_BATCH_PAUSE_SECONDS = 0.05
 RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
 _ADMITTED_ACTIONS = ("approve", "flag")
+# Waiting longer than this closes the request; the person can ask again.
+HELD_EXPIRY_DAYS = 14
 
 
 def _expired_rules() -> list[tuple]:
@@ -111,6 +118,112 @@ async def purge_old_data(session_factory: async_sessionmaker = SessionLocal) -> 
             await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
         removed[model.__tablename__] = total
     return removed
+
+
+async def _old_waits(session_factory, model, age, conditions):
+    """Yield (chat, user) of expired rows, a batch at a time, each row once."""
+    after = 0
+    while True:
+        async with session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(model.id, model.channel_id, model.telegram_user_id)
+                    .where(*conditions, age, model.id > after)
+                    .order_by(model.id)
+                    .limit(RETENTION_BATCH_SIZE)
+                )
+            ).all()
+        for _, channel_id, user_id in rows:
+            yield channel_id or get_settings().channel_id, user_id
+        if len(rows) < RETENTION_BATCH_SIZE:
+            return
+        after = rows[-1][0]
+        await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
+
+
+async def _close_one(
+    app: Application,
+    session_factory: async_sessionmaker,
+    channel_id: int,
+    user_id: int,
+    cutoff: datetime,
+) -> bool:
+    """End one expired wait; False when a newer request of theirs is still open."""
+    async with session_factory() as session:
+        newer = await session.scalar(
+            select(WaitingPerson.id).where(
+                WaitingPerson.telegram_user_id == user_id,
+                WaitingPerson.channel_id == channel_id,
+                WaitingPerson.created_at >= cutoff,
+            )
+        )
+    if newer is not None:
+        return False
+    try:
+        chat = await app.bot.get_chat(channel_id)
+        title = chat.title or "your community"
+    except TelegramError:
+        title = "your community"
+    # The message first: Telegram lets a bot write to a requester only until the request
+    # is processed.
+    try:
+        await app.bot.send_message(
+            chat_id=user_id,
+            text=(
+                f"Your request to join {title} timed out. Ask to join again to get a new link."
+            ),
+        )
+    except TelegramError as exc:
+        logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
+    try:
+        await app.bot.decline_chat_join_request(chat_id=channel_id, user_id=user_id)
+    except TelegramError as exc:
+        logger.info("No join request declined for %s in %s: %s", user_id, channel_id, exc)
+    async with session_factory() as session:
+        await session.execute(
+            update(Profile)
+            .where(
+                Profile.telegram_user_id == user_id,
+                Profile.status == STATUS_HELD,
+                of_this_chat(Profile.channel_id, channel_id),
+            )
+            .values(status=STATUS_LEFT)
+        )
+        await forget_waiting(session, channel_id, user_id)
+        await session.commit()
+    return True
+
+
+async def close_old_requests(
+    app: Application, session_factory: async_sessionmaker = SessionLocal
+) -> int:
+    """Close the requests of everyone who has waited too long; returns how many."""
+    cutoff = datetime.now(UTC) - timedelta(days=HELD_EXPIRY_DAYS)
+    sources = (
+        (
+            Profile,
+            func.coalesce(Profile.held_at, Profile.created_at) < cutoff,
+            [Profile.status == STATUS_HELD],
+        ),
+        (WaitingPerson, WaitingPerson.created_at < cutoff, []),
+    )
+    closed: set[tuple[int, int]] = set()
+    for model, age, conditions in sources:
+        async for channel_id, user_id in _old_waits(session_factory, model, age, conditions):
+            # A record with no chat belongs to none when no primary chat is configured.
+            if not channel_id or (channel_id, user_id) in closed:
+                continue
+            if await _close_one(app, session_factory, channel_id, user_id, cutoff):
+                closed.add((channel_id, user_id))
+    return len(closed)
+
+
+async def run_close_old_requests_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The daily clean-up of requests; a bot job, because it needs the bot."""
+    try:
+        logger.info("Closed old join requests: %d", await close_old_requests(context.application))
+    except Exception:  # noqa: BLE001 — one bad day must not stop the job
+        logger.exception("Could not close old requests; trying again tomorrow")
 
 
 async def run_retention_loop() -> None:

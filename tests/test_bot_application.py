@@ -42,6 +42,11 @@ def test_bot_application_schedules_periodic_jobs(monkeypatch: pytest.MonkeyPatch
             "JobQueue missing — install python-telegram-bot[job-queue]"
         )
         job_names = {job.name for job in app.job_queue.jobs()}
-        assert job_names == {"run_watcher_job", "run_chain_reconcile_job"}
+        assert job_names == {
+            "run_watcher_job",
+            "run_chain_reconcile_job",
+            "run_waiting_reminder_job",
+            "run_close_old_requests_job",
+        }
     finally:
         get_settings.cache_clear()

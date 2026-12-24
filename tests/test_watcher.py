@@ -529,6 +529,8 @@ async def test_run_watcher_job_posts_matches_to_log_channel(
                     "reason": "stylometry_match",
                     "score": 0.95,
                     "ban_fingerprint": "0x" + "aa" * 32,
+                    # With no chat and no primary chat configured there is nobody to tell.
+                    "channel_id": -1002000000789,
                 }
             ]
         ),

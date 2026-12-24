@@ -677,6 +677,9 @@ async def test_style_alert_needs_the_nearest_of_twenty(factory, others, expected
 
 @pytest.mark.asyncio
 async def test_watcher_alerts_once_per_member_and_ban(factory, monkeypatch) -> None:
+    # A writer with no profile belongs to the configured primary chat, never a guessed one.
+    monkeypatch.setenv("CHANNEL_ID", str(CHANNEL))
+    get_settings.cache_clear()
     await _watcher_world(factory, 25)
     async def delivered(*_args, on_done, **_kwargs):
         await on_done(-100)
@@ -692,6 +695,7 @@ async def test_watcher_alerts_once_per_member_and_ban(factory, monkeypatch) -> N
 
     await drain_alerts()
     assert first >= 1 and alert.await_count == first
+    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio

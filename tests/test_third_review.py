@@ -61,7 +61,7 @@ from tests.test_review_findings import (
     _replies,
     _sent,
 )
-from tests.verify_helpers import drain_alerts, challenge_proof_for
+from tests.verify_helpers import delivered_alerts, drain_alerts, challenge_proof_for
 
 LOG_B = -100901
 OPS_B = -100902
@@ -485,7 +485,10 @@ async def test_held_shows_the_ten_oldest_with_buttons(db: AsyncSession, private:
     app = _admin_of_b()
     update, context = _command(ADMIN_B if private else OPS_B, ADMIN_B, app, private=private)
     await handlers.held_command(update, context)
-    calls = update.message.reply_text.await_args_list
+    chat_id = ADMIN_B if private else OPS_B
+    assert await delivered_alerts() == [chat_id] * 11
+    calls = app.bot.send_message.await_args_list
+    assert {call.kwargs["chat_id"] for call in calls} == {chat_id}
     cards = calls[:-1]
     assert len(cards) == 10
     for user_id, call in enumerate(cards, start=1):
@@ -499,7 +502,7 @@ async def test_held_shows_the_ten_oldest_with_buttons(db: AsyncSession, private:
             f"deny_{CHANNEL_B}_{user_id}",
             f"details_{CHANNEL_B}_{user_id}",
         ]
-    assert calls[-1].args[0] == "2 more people are held. Decide these, then send /held again."
+    assert calls[-1].kwargs["text"] == "2 more people are held. Decide these, then send /held again."
 
 
 @pytest.mark.parametrize(

@@ -18,7 +18,7 @@ from tests import telegram_fake as fake
 from tests import test_review_findings
 from tests.test_ban_scoping import CHANNEL_B, _add
 from tests.test_review_findings import ADMIN_B, _app, _channel, _sent
-from tests.verify_helpers import drain_alerts
+from tests.verify_helpers import delivered_alerts, drain_alerts
 
 OPS_B = -100902
 STALL_BOUND_SECONDS = 2
@@ -235,13 +235,20 @@ async def test_flood_waits_are_bounded_then_the_next_destination_is_tried(
         yield outbound.Destination(-6, fallback)
 
     result = outbound.sender.submit(-5, route(), droppable=False)
+    assert await delivered_alerts() == [-6]
+    assert result.result() == -6
+    # A wait longer than the limit is never retried inside itself.
+    assert (flooded.await_count, waits) == (1, [])
+
+    flooded = AsyncMock(side_effect=RetryAfter(outbound.MAX_FLOOD_WAIT_SECONDS))
+    result = outbound.sender.submit(-5, route(), droppable=False)
     await drain_alerts()
     assert result.result() == -6
-    assert flooded.await_count == outbound.MAX_FLOOD_RETRIES + 1
-    assert waits == [outbound.MAX_FLOOD_WAIT_SECONDS] * outbound.MAX_FLOOD_RETRIES
+    assert flooded.await_count == outbound.MAX_SEND_TRIES
+    assert waits == [outbound.MAX_FLOOD_WAIT_SECONDS] * (outbound.MAX_SEND_TRIES - 1)
 
 
-async def test_a_full_queue_drops_the_oldest_informational_alert_only(
+async def test_a_full_queue_drops_informational_alerts_first_then_the_oldest(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     outbound = _outbound()
@@ -265,12 +272,12 @@ async def test_a_full_queue_drops_the_oldest_informational_alert_only(
     extra = [_submit(-5, sending(f"waiting{n}"), droppable=False) for n in range(3)]
     late = _submit(-5, sending("late"))
     release.set()
-    await drain_alerts()
-    assert sent == ["in flight", "held", "waiting0", "waiting1", "waiting2"]
-    assert [f.result() for f in (old, new, newer, late)] == [None] * 4
-    assert [f.result() for f in (first, held, *extra)] == [-5] * 5
-    assert outbound.sender.dropped == 4
-    assert "Dropped 4 informational alerts for chat -5" in caplog.text
+    assert await delivered_alerts() == [-5] * 4
+    assert sent == ["in flight", "waiting0", "waiting1", "waiting2"]
+    assert [f.result() for f in (held, old, new, newer, late)] == [None] * 5
+    assert [f.result() for f in (first, *extra)] == [-5] * 4
+    assert outbound.sender.dropped == 5
+    assert "The queue for chat -5 is full: dropped a message (5 dropped so far)" in caplog.text
 
 
 async def test_close_drains_for_a_bounded_time_and_counts_what_is_left(

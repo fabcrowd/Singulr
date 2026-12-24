@@ -86,7 +86,7 @@ async def _start_bot() -> None:
         if bot_app is not None:
             await _discard(bot_app)
         return
-    except TelegramError:
+    except Exception:
         if bot_app is not None:
             await _discard(bot_app)
         raise
@@ -108,13 +108,15 @@ def _next_delay(delay: float) -> float:
 
 
 async def _try_start_bot(attempt: int, delay: float) -> bool:
-    """One attempt; False, with one log line, when Telegram could not be reached."""
+    """One attempt; False, with one log line, when the bot could not be started."""
     try:
         await _start_bot()
-    except TelegramError as exc:
+    except Exception as exc:  # noqa: BLE001 — any error is retried, never the end of the bot
         # The message of a network error can quote the request URL, so only its kind is said.
-        logger.warning(
-            "Could not reach Telegram (attempt %d, %s); trying again in %g seconds",
+        logger.log(
+            logging.WARNING if isinstance(exc, TelegramError) else logging.ERROR,
+            "Could not %s (attempt %d, %s); trying again in %g seconds",
+            "reach Telegram" if isinstance(exc, TelegramError) else "start the bot",
             attempt,
             type(exc).__name__,
             delay,
