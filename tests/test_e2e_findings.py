@@ -554,8 +554,9 @@ async def test_nobody_is_told_you_are_in_before_it_is_sure(db: AsyncSession) -> 
 
     assert await _auto_admit(app) == "pending"
 
-    assert len(_dms(app, 1)) == 1
-    assert _dms(app, 1)[0].startswith("Verification under review")
+    early, followup = _dms(app, 1)
+    assert early.startswith("You passed the check. I am letting you into Harbor now.")
+    assert followup == "I could not let you in yet. The admins have been told and will sort it out."
 
 
 async def test_the_sure_admission_is_told_while_telegram_still_delivers(
@@ -664,7 +665,7 @@ async def test_a_member_who_leaves_becomes_left(db: AsyncSession) -> None:
     assert set(rows) == {(CHANNEL_A, "left"), (CHANNEL_B, "approved")}
 
 
-async def test_approving_a_vanished_request_says_nothing_to_the_person(
+async def test_approving_a_vanished_request_never_says_they_are_in(
     db: AsyncSession,
 ) -> None:
     await _add(db, _profile(BANNED, status="held"))
@@ -674,7 +675,11 @@ async def test_approving_a_vanished_request_says_nothing_to_the_person(
 
     await handlers.on_callback(update, context)
 
-    assert [chat for chat, _ in _sent(app) if chat == BANNED] == []
+    # The request is only known to be gone once the approval fails.
+    assert [text for chat, text in _sent(app) if chat == BANNED] == [
+        "An admin approved your request. I am letting you into Harbor now.",
+        "I could not let you in yet. The admins have been told and will sort it out.",
+    ]
 
 
 async def test_a_denial_records_the_attempts_own_device(db: AsyncSession) -> None:

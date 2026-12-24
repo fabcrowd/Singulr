@@ -63,6 +63,8 @@ async def test_apply_verification_decision_approve_grants_access(
     """Approve decision grants channel access and notifies the user."""
     grant_access = AsyncMock()
     notify = AsyncMock()
+    letting_in = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
     log_channel = AsyncMock()
     log_ops = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant_access)
@@ -80,7 +82,8 @@ async def test_apply_verification_decision_approve_grants_access(
     )
 
     grant_access.assert_awaited_once_with(app, 100, 5002)
-    notify.assert_awaited_once_with(app, 5002, approved=True, channel_id=100)
+    letting_in.assert_awaited_once_with(app, 100, 5002, by_admin=False, with_link=True)
+    notify.assert_not_awaited()
     log_channel.assert_awaited_once()
     log_ops.assert_not_awaited()
 
@@ -94,6 +97,8 @@ async def test_apply_verification_decision_flag_admits_without_ban(
     ban_member = AsyncMock()
     grant_access = AsyncMock()
     notify = AsyncMock()
+    letting_in = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
     log_channel = AsyncMock()
     log_ops = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.ban_member", ban_member)
@@ -115,7 +120,8 @@ async def test_apply_verification_decision_flag_admits_without_ban(
 
     ban_member.assert_not_awaited()
     grant_access.assert_awaited_once_with(app, 100, 5003)
-    notify.assert_awaited_once_with(app, 5003, approved=True, channel_id=100)
+    letting_in.assert_awaited_once_with(app, 100, 5003, by_admin=False, with_link=True)
+    notify.assert_not_awaited()
     log_channel.assert_awaited_once()
     log_ops.assert_awaited_once()
 

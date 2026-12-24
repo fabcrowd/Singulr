@@ -87,6 +87,7 @@ async def test_approve_callback_grants_into_alert_channel(monkeypatch: pytest.Mo
     notify = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant)
     monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", AsyncMock())
 
     query = _admin_query("approve_-1005_701")
     update = MagicMock()

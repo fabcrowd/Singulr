@@ -22,7 +22,7 @@ from singulr.services.chat_scope import of_this_chat
 from singulr.services.markers import ALERT_MARK
 from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
-from singulr.services.waiting import APPEAL, forget_waiting, utc
+from singulr.services.waiting import APPEAL, forget_announced, forget_waiting, utc
 
 logger = logging.getLogger(__name__)
 
@@ -164,10 +164,30 @@ async def _latest_activity(session, channel_id: int, user_id: int) -> datetime |
 
 
 async def _record_let_in(channel_id: int, user_id: int) -> None:
-    """An admin let them in by hand: the same steps as after the Approve button."""
-    from singulr.bot.handlers import _approve_held_profiles
+    """An admin let them in by hand: the same steps as after the Approve button.
 
+    A banned account is not admitted; only its old wait here ends.
+    """
+    from singulr.bot.handlers import (
+        _approve_held_profiles,
+        _has_active_ban,
+        _mark_no_longer_waiting,
+    )
+
+    if await _has_active_ban(user_id, channel_id):
+        logger.info("%s is in %s but banned: not recorded as admitted", user_id, channel_id)
+        await _mark_no_longer_waiting(channel_id, user_id)
+        return
     await _approve_held_profiles(channel_id, user_id)
+
+
+async def _count_again(
+    session_factory: async_sessionmaker, channel_id: int, user_id: int
+) -> None:
+    """A wait that could not be closed goes into the next reminder to the admins."""
+    async with session_factory() as session:
+        await forget_announced(session, channel_id, user_id)
+        await session.commit()
 
 
 async def _close_one(
@@ -190,6 +210,7 @@ async def _close_one(
         member = await is_in_chat(app, channel_id, user_id)
     except TelegramError as exc:
         logger.info("Could not check membership of %s in %s: %s", user_id, channel_id, exc)
+        await _count_again(session_factory, channel_id, user_id)
         return False
     if member:
         await _record_let_in(channel_id, user_id)
@@ -209,6 +230,7 @@ async def _close_one(
             logger.warning(
                 "Could not decline %s in %s, will try again: %s", user_id, channel_id, exc
             )
+            await _count_again(session_factory, channel_id, user_id)
             return False
         logger.info("No join request declined for %s in %s: %s", user_id, channel_id, exc)
     # Only once the request is closed: a decline that keeps failing is retried every day.

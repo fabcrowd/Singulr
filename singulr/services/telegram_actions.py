@@ -28,7 +28,10 @@ from singulr.services.identity import (
     linked_accounts_for_user,
 )
 from singulr.copy.member import (
+    ADMIN_APPROVED_DM,
+    ADMIT_FAILED_DM,
     APPROVE_DM,
+    PASSED_DM,
     PENDING_DM,
     RESTRICTED_DM,
 )
@@ -50,23 +53,6 @@ def _is_present(member) -> bool:
 async def is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
     """True when the user is currently in the chat."""
     return _is_present(await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id))
-
-
-async def approval_is_sure(app: Application, channel_id: int, user_id: int) -> bool:
-    """True when approving this request can only end with the person taking part.
-
-    Telegram lets a bot message a join requester only until the request is processed, so
-    this decides whether "you are in" may be said before approving.
-    """
-    try:
-        member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
-        if _is_present(member):
-            return True
-        me = await app.bot.get_chat_member(chat_id=channel_id, user_id=app.bot.id)
-    except Exception as exc:  # noqa: BLE001 — unsure means: admit first, say so afterwards
-        logger.info("Could not check before approving %s: %s", user_id, exc)
-        return False
-    return bool(getattr(me, "can_invite_users", False))
 
 
 async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
@@ -158,6 +144,43 @@ async def notify_user_result(
             text=text,
             parse_mode="HTML" if approved and channel_id else None,
         )
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+
+
+async def notify_letting_in(
+    app: Application,
+    channel_id: int,
+    user_id: int,
+    *,
+    by_admin: bool = False,
+    with_link: bool = False,
+) -> None:
+    """Tell a join requester they are being let in, before the request is approved.
+
+    Telegram lets a bot message a join requester only until the request is processed.
+    """
+    try:
+        title = (await app.bot.get_chat(channel_id)).title
+    except Exception:  # noqa: BLE001 — the message is sent without the title
+        title = None
+    opening = ADMIN_APPROVED_DM if by_admin else PASSED_DM
+    text = f"{opening} I am letting you {f'into {title}' if title else 'in'} now."
+    link = await channel_open_link(app, channel_id) if with_link else None
+    if link:
+        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
+    try:
+        await app.bot.send_message(
+            chat_id=user_id, text=text, parse_mode="HTML" if link else None
+        )
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+
+
+async def notify_admit_failed(app: Application, user_id: int) -> None:
+    """Follow up when the approval failed; Telegram may refuse this message."""
+    try:
+        await app.bot.send_message(chat_id=user_id, text=ADMIT_FAILED_DM)
     except TelegramError as exc:
         logger.warning("Could not notify user %s: %s", user_id, exc)
 

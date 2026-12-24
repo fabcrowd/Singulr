@@ -57,7 +57,6 @@ from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.retention import RETENTION_INTERVAL_SECONDS, run_close_old_requests_job
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
-    approval_is_sure,
     ban_member,
     build_alert_card,
     forget_held_digest,
@@ -67,6 +66,8 @@ from singulr.services.telegram_actions import (
     is_in_chat,
     log_to_channel,
     log_to_ops_channel,
+    notify_admit_failed,
+    notify_letting_in,
     notify_linked_accounts,
     notify_user_denied,
     notify_user_result,
@@ -223,26 +224,30 @@ async def _admit_and_tell(
     user_id: int,
     *,
     link_in_dm: bool = False,
-    tell_first: bool = False,
+    by_admin: bool = False,
 ) -> None:
-    """Admit the user and DM them that they are in; say "under review" if admitting fails.
+    """Admit the user and DM them; say they could not be let in if admitting fails.
 
-    With ``tell_first`` (approval_is_sure) the DM goes first, because Telegram lets a bot
-    message a join requester only until the request is processed. Otherwise nothing is
-    promised before Telegram shows that they can take part.
+    A join requester is told before the approval, in words that promise nothing: Telegram
+    lets a bot message them only until the request is processed. Someone already in the
+    chat has no request, and is told they are in once that is confirmed.
     """
-    link = {"channel_id": channel_id} if link_in_dm else {}
-    if tell_first:
+    try:
+        present = await is_in_chat(app, channel_id, user_id)
+    except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
+        logger.info("Could not check before approving %s: %s", user_id, exc)
+        present = False
+    if present:
+        await grant_access(app, channel_id, user_id)
+        link = {"channel_id": channel_id} if link_in_dm else {}
         await notify_user_result(app, user_id, approved=True, **link)
+        return
+    await notify_letting_in(app, channel_id, user_id, by_admin=by_admin, with_link=link_in_dm)
     try:
         await grant_access(app, channel_id, user_id)
-    except TelegramError as exc:
-        # A vanished request leaves nothing to review, unless a promise needs correcting.
-        if tell_first or not _request_is_gone(exc):
-            await notify_user_result(app, user_id, approved=False, held=True)
+    except TelegramError:
+        await notify_admit_failed(app, user_id)
         raise
-    if not tell_first:
-        await notify_user_result(app, user_id, approved=True, **link)
 
 
 async def _approve_held_profiles(channel_id: int, user_id: int) -> None:
@@ -741,14 +746,18 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     user = request.from_user
 
     # The request may be old (the bot was down): an admin can have let them in already.
+    membership_known = True
     try:
         if await is_in_chat(context.application, channel_id, user.id):
             await remove_waiting(channel_id, user.id)
             return
     except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
+        membership_known = False
         logger.info("Could not check membership of %s: %s", user.id, exc)
 
-    await _mark_missed_departure(channel_id, user.id)
+    # A departure is recorded only when Telegram shows they are not in the chat.
+    if membership_known:
+        await _mark_missed_departure(channel_id, user.id)
 
     if await _has_active_ban(user.id, channel_id):
         logger.debug("Declined the join request of banned user %s in %s", user.id, channel_id)
@@ -1058,7 +1067,7 @@ async def _let_in(
             )
         return
     try:
-        await _admit_and_tell(app, channel_id, user_id)
+        await _admit_and_tell(app, channel_id, user_id, by_admin=True)
     except TelegramError as exc:
         if _request_is_gone(exc):
             await _mark_no_longer_waiting(channel_id, user_id)
@@ -1568,8 +1577,9 @@ def build_bot_application() -> Application:
     app.add_handler(CommandHandler("cancel", security_cancel))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("reset", reset_command))
-    app.add_handler(CommandHandler("start", start_command))
-    app.add_handler(CommandHandler("verify", start_command))
+    # Private only: the reply holds the sender's own link, which a group would show to all.
+    app.add_handler(CommandHandler("start", start_command, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("verify", start_command, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("reverify", reverify_command))
     app.add_handler(CommandHandler("held", held_command))
     app.add_handler(CommandHandler("appeal", appeal_command))
@@ -1706,13 +1716,7 @@ async def apply_verification_decision(
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
     if decision in ("approve", "flag"):
         try:
-            await _admit_and_tell(
-                app,
-                channel_id,
-                telegram_user_id,
-                link_in_dm=True,
-                tell_first=await approval_is_sure(app, channel_id, telegram_user_id),
-            )
+            await _admit_and_tell(app, channel_id, telegram_user_id, link_in_dm=True)
         except TelegramError as exc:
             logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
             failure_body = (

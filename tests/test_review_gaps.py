@@ -102,7 +102,9 @@ async def test_a_muted_person_is_admitted_and_stays_muted(
     app.bot.restrict_chat_member.assert_not_awaited()
     assert app.bot.approve_chat_join_request.await_count == int(not before_in_chat)
     [told] = [text for chat, text in _sent(app) if chat == JOINER]
-    assert escape(telegram_actions.APPROVE_DM, quote=False) in told
+    # Only someone already in the chat is told they are in.
+    expected = telegram_actions.APPROVE_DM if before_in_chat else telegram_actions.PASSED_DM
+    assert escape(expected, quote=False) in told
 
 
 async def test_a_failed_approve_button_names_only_the_right_it_needs(

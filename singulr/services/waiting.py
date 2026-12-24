@@ -158,6 +158,28 @@ async def forget_waiting(session: AsyncSession, channel_id: int, user_id: int) -
     )
 
 
+async def forget_announced(session: AsyncSession, channel_id: int, user_id: int) -> None:
+    """Count the person as not yet announced; the caller commits."""
+    await session.execute(
+        update(Profile)
+        .where(
+            Profile.telegram_user_id == user_id,
+            Profile.status == STATUS_HELD,
+            of_this_chat(Profile.channel_id, channel_id),
+        )
+        .values(announced_at=None)
+    )
+    await session.execute(
+        update(WaitingPerson)
+        .where(
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+            WaitingPerson.kind != APPEAL,
+        )
+        .values(announced_at=None)
+    )
+
+
 async def forget_appeal(session: AsyncSession, channel_id: int, user_id: int) -> None:
     """Drop the row of a decided appeal; the caller commits."""
     await session.execute(
