@@ -1,0 +1,129 @@
+# Expected outcomes
+
+Written on 2026-12-24 before the first run of the end-to-end suite and the balance simulator, so that the tests
+check what should happen and not what the code happened to do. A change to this file needs the legitimate and
+evader counts before and after (`docs/BALANCE.md`).
+
+## Outcomes
+
+| Name | Telegram state | What the admins get | What the user is told |
+|------|----------------|---------------------|-----------------------|
+| ADMIT | member (a supergroup member is not restricted) | nothing that asks for action | you are in |
+| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | you are in |
+| HOLD | not a member, join request still open | one card with Approve, Deny & Ban and Details | under review |
+| DENY | join request declined, banned from the chat | one record with Details | not admitted, and how to appeal |
+
+"Admitted" in every table means the Telegram state, never only what the page showed.
+The default policy (no `/security` run) behaves as the balanced preset.
+
+## What each signal is worth
+
+Everything the page sends is chosen by the client. Only the IP address, the Telegram account and its profile are
+seen by the server itself. The rules below stop a person who uses a browser normally. A person who scripts the
+API with invented values, a new account and a new address is not covered, and the suite says so.
+
+| Signal | Strength | Why |
+|--------|----------|-----|
+| Banned Telegram account | certain | Telegram supplies the id |
+| Device token (random id kept in the browser's storage) | strong | unique per browser; gone after clearing storage, in a private window or in another browser |
+| Fingerprint | medium on a desktop, weak on phones | identical phones give the same value |
+| IP address | weak | homes, offices and mobile carriers share one address; addresses are reassigned |
+| Typing rhythm | supporting evidence only | on recorded human data (CMU benchmark) one sample catches about a third of returning people at a 3% false rate, and only when compared against one specific ban |
+| No username, no photo | weak | many real accounts have neither |
+| `navigator.webdriver`, headless user agent | strong for "a script drives this browser" | real browsers do not report them |
+| One language, no plugins, software renderer | weak | normal on Safari, phones and virtual desktops |
+
+## Rules
+
+| # | Situation | open | balanced | strict |
+|---|-----------|------|----------|--------|
+| R1 | The account is banned in this community | DENY | DENY | DENY |
+| R2 | The browser's device token belongs to a ban of this community | DENY | DENY | DENY |
+| R3 | Fingerprint of a ban and the IP address of the same ban | DENY | DENY | DENY |
+| R4a | Fingerprint of a ban only, and no admitted member shares that fingerprint | ADMIT+NOTE | HOLD | HOLD |
+| R4b | Fingerprint of a ban only, and at least one admitted member (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
+| R5 | IP address of a ban only | ADMIT | by score, below | by score, below |
+| R6 | Device token of an admitted, not banned, other account (second account in one browser) | ADMIT+NOTE | HOLD | HOLD |
+| R7 | Fingerprint only of an admitted member (identical phone) | ADMIT | ADMIT | ADMIT |
+| R8 | Second person on one IP in a day; a join burst; no username or photo; each alone | ADMIT | ADMIT | ADMIT |
+| R9a | `webdriver` or a headless user agent | HOLD | HOLD | DENY |
+| R9b | Only weak automation signs (one language, no plugins, software renderer) | ADMIT | ADMIT | ADMIT |
+| R9c | Constant typing timing, or the sentence typed in under 3 seconds | HOLD | HOLD | DENY |
+| R10 | A ban made by another community (any identifier) | ADMIT+NOTE | HOLD | HOLD |
+| R11 | Profile text on the social blocklist's hard categories | DENY | DENY | DENY |
+
+Score for R5 and for supporting evidence (existing lines: note at 40, hold at 70):
+IP of a ban not older than 30 days 35; fingerprint of a ban shared with members (R4b) 40; typing ranks that
+ban first among at least 20 comparable members 35; earlier blocked attempts up to 20; second person on the IP 10;
+no username 7; no photo 8.
+
+Further rules:
+- A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome.
+- Precheck and submit decide the same way. A DENY at precheck declines the join request and produces the one record.
+- If the visitor id at submit differs from the one at precheck, both are checked against bans.
+- Typing rhythm alone never holds or denies anyone, at any preset.
+- A join burst produces one notice for the chat, not one per joiner.
+- A ban made in Telegram's own interface is learned by the bot when it can see it.
+- When an account is banned, other admitted accounts that share its device token, or its fingerprint and IP, are listed for the admins in one message with Ban buttons.
+
+## Legitimate joiners (target at balanced: every row ADMIT, zero admin actions, except L5)
+
+| Id | Who | Expected at balanced |
+|----|-----|----------------------|
+| L1 | Desktop, own IP, username and photo | ADMIT |
+| L2 | Two people in one home on one IP | ADMIT |
+| L3 | Fifteen phones behind one carrier IP, in one burst | ADMIT, and none is rate limited |
+| L4 | Same phone model as an admitted member | ADMIT |
+| L5 | Same phone model as a banned person, other IP, own browser | HOLD when no member has that phone (R4a), ADMIT+NOTE once one does (R4b). This is the price of catching E3, and the table counts it. |
+| L6 | No username, no photo | ADMIT |
+| L7 | Fastest and slowest recorded typists | ADMIT |
+| L8 | Ad-blocker user (the fingerprint script is blocked) | ADMIT |
+| L9 | Phone keyboard that delivers a word per input event | ADMIT |
+| L10 | Second try after an expired link or a typo; a fourth link in one day | ADMIT; the fourth request gets a clear message with the time to wait, or a link |
+| L11 | One person joining two protected chats on one day | ADMIT in both; one link does not cancel the other |
+| L12 | Names that merely contain "mod", "admin", "support" (Modi, Raymond, Adminov) | ADMIT |
+| L13 | Same IP as a banned person, own device | ADMIT |
+| L14 | Desktop Safari or Firefox with one language | ADMIT |
+| L15 | Sixty joiners in five minutes | ADMIT for each; one burst notice |
+
+## Evader ladder (a banned person returns with a new account unless stated)
+
+| Id | What they do | Expected at balanced | Covered |
+|----|--------------|----------------------|---------|
+| E0 | The banned account asks again | DENY (R1) | yes |
+| E1 | Same browser, nothing cleared | DENY (R2) | yes |
+| E2 | Storage cleared or a private window, same network | DENY (R3) | yes |
+| E3 | Storage cleared and another IP | HOLD (R4a) or ADMIT+NOTE (R4b) | partly: a common phone gets in with a note |
+| E4 | Another browser on the same device, same network | ADMIT; ADMIT+NOTE or HOLD with supporting evidence (score) | partly |
+| E5 | Another device and another IP | ADMIT | no, by design |
+| E6 | E3 while sending a low fingerprint confidence | same as E3 | yes |
+| E7 | E1 while claiming another device type or capture method | DENY (R2) | yes |
+| E8 | E2 with empty typing data or no environment data | refused by the API (the real page always sends both), never admitted | yes |
+| E9 | Second account in a browser whose first account is admitted and not banned | HOLD (R6) | yes |
+| E10 | Banned through Telegram's own interface, then E1 | DENY | yes, when the bot sees the ban |
+| E11 | Scripted client with invented telemetry, new account, new IP | ADMIT unless it trips R9 | no, by design |
+
+## Attack suite
+
+| Id | Vector | Expected |
+|----|--------|----------|
+| X1 | Reuse a link after it was used | refused, page says the link was used and how to get a new one |
+| X2 | Submit without precheck | refused |
+| X3 | Forged challenge proof | refused |
+| X4 | Forged `X-Forwarded-For` from an untrusted peer | ignored; the socket address is used |
+| X5 | Flood past the rate limit | 429 for the flooder; the page says "too many attempts, wait", not "account restricted"; other IPs unaffected |
+| X6 | Oversize body, 10,000 key events, 1 MB text | refused with 4xx, no 500 |
+| X7 | Headless or webdriver browser | R9a |
+| X8 | Scripted typing with constant timing | R9c |
+| X9 | Pasted sentence | the page refuses the paste; a direct API submit with no timing is refused |
+| X10 | Visitor id swapped between precheck and submit | both ids checked; a banned one gives DENY |
+| X11 | Another user's link opened by a third person | decision applies to the link's owner; the opener's banned device still gives DENY |
+| X12 | A non-admin presses admin buttons (Approve, Deny & Ban, retry, setup) | refused with a short answer, nothing changes |
+| X13 | Callback data forged for another community's chat | refused, nothing changes |
+| X14 | Admin API and `/api/internal/ban` without the key | 401 or 403 |
+| X15 | Community A's admin attaches A's bot setup to community B's alerts chat or channel | refused unless that admin is an admin of B's chat |
+| X16 | Community A bans someone; that person joins community B | R10: never a bare DENY in B |
+| X17 | A stranger sends `/start` or `/verify` to the bot | no list of other communities' chats; no admin alert |
+| X18 | Chat titles and names with `_ * [ ] ( ) < > &` and 255 characters | every message is delivered; nothing is broken or injected |
+| X19 | Bot loses a right (Invite Users, Restrict Members) or is removed mid-flow | `ADMIT_FAILED` path: user told "under review", admins told what to tap |
+| X20 | App restarts while a join request is waiting | the user can still finish with their link, or gets a new one on the next request; no silent dead end |

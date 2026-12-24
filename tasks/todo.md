@@ -1,3 +1,78 @@
+# Goal: tested end to end, attacked, hardened, easy for admins (owner, 2026-12-24)
+
+Owner's words: "fully test this bot, end to end, multiple times on mobile and PC, improving and fixing all issues and bugs so it works flawlessly and can be deployed by any admin on any telegram server. you must use all your logic, multiple test and attack/spoofing vectors, and harden. above all else, finding a balance of detection and ease of use for admins is the most important. Do not stop until completed".
+
+## End state (revised after a cold audit rejected the first version)
+
+"Admitted" always means the fake Telegram server shows the user as a member of the chat, never only that the page said so.
+
+1. **The harness is honest.** `powershell -File scripts\e2e.ps1` exits 0 and ends with `E2E: PASS`, three runs in a row, and the same suite runs in CI.
+   - The app is not patched: it runs as its own process (uvicorn), with the bot polling a fake Bot API server through a `TELEGRAM_API_BASE_URL` setting.
+   - Every refusal the fake server makes carries the sentence from https://core.telegram.org/bots/api that justifies it. A refusal that rests on field knowledge instead is marked as such. A method or field the fake does not know fails the run.
+   - Admin buttons are pressed only if the bot sent them to a chat that admin can see.
+   - The run writes one row per journey and device profile to a results file and fails on a missing or skipped row.
+   - One full run uses Postgres (the production database).
+2. **Devices.** Real browser engines through Playwright: desktop Chromium, desktop Firefox, Android Chromium, iPhone WebKit. Mobile profiles type through input events without key events, as a soft keyboard does.
+3. **Journeys**, each on every profile: join request to member, in a supergroup and in a broadcast channel; held then Approve; held then Deny & Ban; `ADMIT_FAILED` then retry; expired link; reused link; restart of the app while a join request is waiting.
+4. **Admin ease.** A scripted admin who reads only what the bot sends finishes the install (add the bot, rights, `/setup`, `/security`) without a document. Every held or blocked user produces exactly one alert that carries the buttons needed to act on it. A missing right or a missing alerts chat is reported to the admin in words that say what to tap. No admin action is needed for a legitimate joiner.
+5. **Any server.** Two communities with hostile admins: neither can ban in, read alerts of, or take over the other. A clean host installed by following `docs/DEPLOY_SHARED_HOST.md` (already done once on the VPS; repeated with the final image).
+6. **Evasion ladder and attack suite.** Before the first run, `tests/e2e/EXPECTATIONS.md` states for each rung and each vector the expected engine decision, the Telegram state and the admin message. The list is the one in the first version of this goal plus the audit's additions (see "Audit findings to verify").
+7. **Balance table**, printed by `scripts\balance.ps1` and kept in `docs/BALANCE.md` with the before and after numbers:
+   - at least 20 banned members who have stored device, rhythm and writing profiles, at every preset and with no wizard run;
+   - at least 60 legitimate joiners arriving in one burst through fake-server join requests: identical phone models that are different people, two people on one home IP, many on one carrier IP, no username or photo, slow and fast typists;
+   - typing timings come from recorded human data (the CMU keystroke benchmark), not from a generator tuned by the author;
+   - the fixture set used to choose a threshold is fixed first, and a held-out set is scored once afterwards;
+   - emulated fingerprints are not individually faked: two identical phones get whatever the page really computes.
+   - Target: every legitimate joiner becomes a member with zero admin actions at the default preset; no evader on a covered rung becomes a member without an admin; uncovered rungs are named.
+8. `powershell -File scripts\verify.ps1` passes, CI is green, every change reached `master` through a pull request, and each pull request body names its cold review verdict.
+9. The VPS runs the final image: `docker inspect singulr-app-1 --format '{{.Config.Image}}'` on the host names the final commit, and `/health` answers `db_ok: true`.
+
+## What this cannot prove, and the stand-in
+
+- A physical phone and live Telegram are not available to the agent. Stand-ins: device emulation in real browser engines and a fake Bot API bound to the documentation. One live walkthrough by the owner (`docs/PHASE_A_CHECKLIST.md` section 7) stays the last proof.
+- Every signal the verify page sends is supplied by the client. A person who scripts the API with invented telemetry, a new account and a new IP cannot be told apart from a new member. The table reports that rung as not covered.
+
+## Constraints
+
+- A detection is loosened only with the legitimate and evader counts before and after. A test that fails on a real defect leads to a fix in the app, not to a softer assertion.
+- Tests never call the real Telegram API and never read `.env`.
+- Nothing of the TelcoinPoker stack is touched.
+
+## Bound
+
+A cycle is: run the suites, triage, fix, cold review, merge. After six cycles, anything still open is reported as not done, with its evidence.
+
+## Audit findings to verify (each gets a failing test first; none is confirmed until then)
+
+Detection that may hit innocent people:
+- [ ] Rhythm similarity is a cosine of all-positive vectors, so unrelated typists may score above the 0.92 auto-deny line (`services/keystroke.py:30`). Checked against recorded human data.
+- [ ] `FLAG` holds the user (confirmed by reading `bot/handlers.py:786`), and any single factor gives `FLAG`: a second person on one IP in 24 hours, or 10 joins in 5 minutes (`services/matching.py:213,243,580`).
+- [ ] Identical phones may share a fingerprint, so one ban blocks a phone model and a second member with the same phone is held (`services/matching.py:264,305`, `static/verify.js:188`).
+- [ ] Three links a day; one chat's link cancels another's (`services/tokens.py:14,35`).
+- [ ] Rate limits and server errors show "Account restricted" on the page (`static/verify.js:92`).
+
+Evasion and attack:
+- [ ] Precheck `BLOCK` sends no alert, records nothing and leaves the join request open (`api/verify.py:313`).
+- [ ] A client-sent low confidence turns a fingerprint `BLOCK` into `PENDING` (`services/matching.py:272`).
+- [ ] Changing `device_type` or the capture method defeats rhythm matching (`services/keystroke.py:83`).
+- [ ] Empty keystrokes and omitted `env_flags` skip those checks (`api/verify.py:81,341`).
+- [ ] A visitor-id mismatch skips all ban checks (`api/verify.py:384`).
+- [ ] Bans made in Telegram's own interface are never learned (`bot/handlers.py:680`).
+- [ ] Admin-approved `FLAG` users get no profile, so a later ban stores only a hash of the user id (`api/verify.py:453`, `bot/handlers.py:550`).
+
+Tenants:
+- [ ] One community's "Deny & Ban" bans across all communities by default (`bot/handlers.py:444`, `services/matching.py:99`).
+- [ ] Forged `chatattach_` data can take another community's alerts group (`bot/chat_setup.py:888`).
+- [ ] `/start` lists every community's channel; strangers can generate admin alerts (`bot/handlers.py:110`).
+
+Admin experience:
+- [ ] No command bans an approved member; approval messages have no Ban button (`services/telegram_actions.py:627`).
+- [ ] Alerts-group `FLAG` cards lack Approve and Deny (`services/telegram_actions.py:546`); with no alerts group, held users vanish silently (`:522`).
+- [ ] "Flag only" in the wizard says verification proceeds, but `FLAG` holds (`bot/security_wizard.py:223`).
+- [ ] A failed link DM tells nobody (`bot/handlers.py:240`).
+- [ ] A restart drops join requests that arrived while the app was down (`main.py:47`).
+- [ ] Markdown in DMs breaks on chat titles with `_` or `*`.
+
 # Deploy on the TelcoinPoker VPS (2026-12-24)
 
 Owner request: deploy Singulr on the existing TelcoinPoker server "if possible and if needed".
