@@ -92,4 +92,10 @@ Failures and patterns the agent must not repeat. Updated automatically on `orche
 - **Fix:** Deny loads Profile or latest IPSession fingerprint before persist; persist before Telegram ban. Prod overlay uses `ports: !reset []` and binds app to `127.0.0.1:8000`.
 - **Guard:** `tests/test_ban_evasion_rejoin.py` (Profile + IPSession paths); `tests/test_launch_deploy_artifacts.py` asserts `!reset`.
 
+### 2026-12-24 — shared-host-deploy — approved users were never admitted
+- **Symptom:** Found by reading the code before the first deploy: a user who passed verification stayed in the chat's join-request queue. Every test passed, because each one mocked `grant_access`.
+- **Root cause:** `grant_access` only called `restrict_chat_member`. Nothing called `approve_chat_join_request`, and `restrictChatMember` is for supergroups, so in a broadcast channel it failed. The setup text also left out the Invite Users right, without which Telegram sends the bot no join requests at all.
+- **Fix:** `grant_access` approves the pending request unless `get_chat_member` shows the user is already in, then lifts the restriction outside broadcast channels. A Telegram error becomes an `ADMIT_FAILED` alert with a retry button, and the verify page shows "under review" instead of success. The result DM is best-effort, because Telegram stops a bot messaging a join requester once the request is processed. `ban_member` declines the request before the ban.
+- **Guard:** `tests/test_join_request_admission.py`. When a helper wraps a Telegram call, test the helper against a fake bot as well as mocking it in handler tests. Check a Telegram behaviour on https://core.telegram.org/bots/api before relying on it. Not yet seen against live Telegram: do the walkthrough of `docs/PHASE_A_CHECKLIST.md` section 7 in a channel and in a group.
+
 ---
