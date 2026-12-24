@@ -103,6 +103,8 @@ def pytest_sessionfinish(session, exitstatus) -> None:
         Path(arg).name == "e2e" for arg in config.args
     )
     found = report.problems(_rows, complete=whole)
+    if report.log_row()["outcome"] != "passed":
+        found.append("failed: logs no_token_in_app_output")
     if found:
         print("\n" + "\n".join(found))
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -225,8 +227,8 @@ class App:
             log=self.tmp_path / f"app{self._runs}.log", port=self.port,
         )
         self.server.wait_until(
-            "app /health",
-            lambda: httpx.get(f"{self.url}/health", trust_env=False).is_success,
+            "app /health with bot_running",
+            lambda: httpx.get(f"{self.url}/health", trust_env=False).json()["bot_running"],
         )
         self.server.wait_until("the bot's first getUpdates", lambda: self.fake.polls() > polls)
 

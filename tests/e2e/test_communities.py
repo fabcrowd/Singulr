@@ -103,6 +103,26 @@ def test_x15_attach_the_other_communitys_chat(app, fake):
     _held(two.b)
 
 
+@pytest.mark.parametrize("button", ["permit", "approve", "deny", "ban", "details", "ban-steps"])
+def test_forged_user_id_of_another_communitys_person(button, app, fake):
+    """A's own chat id with the id of somebody who only ever dealt with B."""
+    two = _two(fake)
+    theirs = _held(two.b)
+    _held(two.a)  # puts a card with buttons in A's alerts chat to press from
+    ids = f"{two.a.protected}_{theirs}"
+    forged = (
+        [f"ban_cat_spam_{ids}", f"ban_sev_high_0_{ids}"] if button == "ban-steps"
+        else [f"{button}_{ids}"]
+    )
+    for data in forged:
+        said = _forge(two.a, data, chat_id=two.a.alerts)
+        assert said == ["I have no record of that person in this chat."], f"{data}: {said}"
+    assert fake.member(two.a.protected, theirs)["status"] == "left"
+    a.assert_outcome(two.b, theirs, "HOLD", "B's joiner is untouched")
+    _, answer = a.join_by_api(two.a, a.Device(), user=theirs)
+    a.assert_outcome(two.a, theirs, "ADMIT", f"no ban was written in A ({answer})")
+
+
 def test_alerts_stay_in_their_community(app, fake):
     two = _two(fake)
     b_chats = (two.b.alerts, two.b.log, two.b.admin)

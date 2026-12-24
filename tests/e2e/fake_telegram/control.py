@@ -185,6 +185,18 @@ def control_router(state: State) -> APIRouter:
             state.member_changed(chat_id, user_id, old, body.by_user_id)
         return state.member(chat_id, user_id)
 
+    @router.post("/chats/{chat_id}/flood")
+    async def flood(chat_id: int, times: int = 1) -> dict:
+        """Answer the next sends to this chat with 429 and retry_after."""
+        state.floods[chat_id] = times
+        return {}
+
+    @router.post("/users/{user_id}/block")
+    async def block(user_id: int) -> dict:
+        user_or_404(user_id)
+        state.blocked.add(user_id)
+        return {}
+
     @router.post("/messages")
     async def user_message(body: UserMessageBody) -> dict:
         """A person writes to the bot in private (chat_id omitted) or in a group."""

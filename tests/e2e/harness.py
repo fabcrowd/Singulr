@@ -139,6 +139,7 @@ def app_env(workdir: Path, *, port: int, fake_url: str) -> dict[str, str]:
             "PUBLIC_BASE_URL": f"http://127.0.0.1:{port}",
             "DATABASE_URL": database_url(workdir),
             "CHAIN_RPC": "http://127.0.0.1:9",
+            "SINGULR_ENV_FILE": "",  # no env file at all
         }
     )
 

@@ -59,6 +59,8 @@ def _check_can_post(state: State, chat_id: int) -> None:
     if chat_id > 0:
         if chat_id not in state.users:
             raise Refusal("chat.not_found")
+        if chat_id in state.blocked:
+            raise Refusal("send.blocked_by_user")
         if chat_id not in state.started and not state.join_window_open(chat_id):
             raise Refusal("send.no_private_chat")
         return
@@ -117,6 +119,9 @@ async def get_updates(state: State, params: dict) -> list[dict]:
 async def send_message(state: State, params: dict) -> dict:
     chat_id = _int(params, "chat_id")
     _check_can_post(state, chat_id)
+    if state.floods.get(chat_id):
+        state.floods[chat_id] -= 1
+        raise Refusal("flood.retry_after", parameters={"retry_after": 1})
     raw, text, entities = _formatted(params)
     markup = params.get("reply_markup")
     _check_markup(markup)

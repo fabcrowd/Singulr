@@ -10,6 +10,7 @@ import hmac
 import math
 import random
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -297,7 +298,13 @@ def outcome_problems(
 def assert_outcome(
     community: Community, user: int, expected: str, why: str, *, since: int = 0,
 ) -> None:
-    problems = outcome_problems(community, user, expected, since=since)
+    # A joiner's request does not wait for the admin alerts, so give them a moment.
+    deadline = time.monotonic() + 8
+    while True:
+        problems = outcome_problems(community, user, expected, since=since)
+        if not problems or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
     assert not problems, (
         f"{why}: expected {expected}; " + "; ".join(problems) + f". {describe(community, user)}"
     )

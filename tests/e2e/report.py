@@ -7,11 +7,16 @@ when a row failed, is missing or was skipped. Standard library only.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
 
 CACHE = Path(__file__).resolve().parents[2] / "cache" / "e2e"
+
+# The harness's bot token, and a verification link's token that is not "[redacted]".
+BOT_TOKEN_SHAPE = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
+LINK_TOKEN = re.compile(r"token=(?!\[redacted\])[A-Za-z0-9_\-%.]+")
 
 # (suite, test function) -> number of rows. A row that vanishes fails the run.
 EXPECTED: dict[tuple[str, str], int] = {
@@ -88,7 +93,30 @@ EXPECTED: dict[tuple[str, str], int] = {
     ("communities", "test_alerts_stay_in_their_community"): 1,
     ("communities", "test_x16_ban_in_a_never_denies_in_b"): 3,
     ("communities", "test_each_community_gets_its_own_ban_record"): 1,
+    ("communities", "test_forged_user_id_of_another_communitys_person"): 6,
+    ("load", "test_raid_ten_cards_then_one_digest"): 1,
+    ("load", "test_card_arrives_after_telegrams_flood_answer"): 1,
+    ("load", "test_link_not_sent_alerts_are_never_limited"): 1,
+    ("load", "test_informational_alerts_over_the_limit_go_to_the_log_chat"): 1,
+    ("load", "test_ban_learned_from_telegram_can_be_finished_with_the_button"): 1,
 }
+
+LOG_ROW = ("logs", "no_token_in_app_output")
+
+
+def log_row(folder: Path | None = None) -> dict:
+    """Search everything the app printed during the whole run for tokens."""
+    files = sorted((folder or CACHE / "logs").glob("*.log"))
+    leaks = []
+    for path in files:
+        for number, line in enumerate(path.read_text("utf-8", errors="replace").splitlines(), 1):
+            if BOT_TOKEN_SHAPE.search(line) or LINK_TOKEN.search(line):
+                leaks.append(f"{path.name}:{number}")
+    if leaks:
+        print(f"\ntoken in app output ({len(leaks)} lines): {leaks[:10]}")
+    print(f"searched {len(files)} app log files for tokens")
+    outcome = "passed" if files and not leaks else "failed"
+    return {"suite": LOG_ROW[0], "row": LOG_ROW[1], "outcome": outcome, "seconds": 0.0}
 
 
 def key(row: dict) -> tuple[str, str]:
@@ -140,8 +168,11 @@ def main(paths: list[str]) -> int:
     ]
     combine("transcripts", "admin_install_transcript.txt")
     combine("observations", "observations.txt")
-    print(table(rows))
+    scanned = log_row()
+    print(table([*rows, scanned]))
     found = problems(rows, complete=True)
+    if scanned["outcome"] != "passed":
+        found.append("failed: logs no_token_in_app_output")
     if found:
         print("\nNot a pass:\n  " + "\n  ".join(found))
     return 1 if found or not rows else 0

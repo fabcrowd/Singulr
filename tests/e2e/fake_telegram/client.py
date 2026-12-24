@@ -158,6 +158,12 @@ class FakeTelegramClient:
             for m in self._call("GET", f"/chats/{chat_id}/messages")
         ]
 
+    def flood(self, chat_id: int, times: int = 1) -> None:
+        self._call("POST", f"/chats/{chat_id}/flood", params={"times": times})
+
+    def block(self, user_id: int) -> None:
+        self._call("POST", f"/users/{user_id}/block")
+
     def calls(self) -> list[dict]:
         return self._call("GET", "/calls")
 

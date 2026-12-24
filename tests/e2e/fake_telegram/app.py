@@ -39,10 +39,11 @@ async def _decode(request: Request) -> dict:
     return params
 
 
-def _error(code: int, description: str) -> JSONResponse:
-    return JSONResponse(
-        {"ok": False, "error_code": code, "description": description}, status_code=code
-    )
+def _error(code: int, description: str, parameters: dict | None = None) -> JSONResponse:
+    body = {"ok": False, "error_code": code, "description": description}
+    if parameters:
+        body["parameters"] = parameters
+    return JSONResponse(body, status_code=code)
 
 
 def create_app(token: str) -> FastAPI:
@@ -57,11 +58,13 @@ def create_app(token: str) -> FastAPI:
         if method_name != "getUpdates":
             state.call_log.append(entry)
 
-        def refuse(code: int, description: str, rule_id: str | None) -> JSONResponse:
+        def refuse(
+            code: int, description: str, rule_id: str | None, parameters: dict | None = None
+        ) -> JSONResponse:
             entry.update(error_code=code, description=description, rule_id=rule_id)
             if method_name == "getUpdates":
                 state.call_log.append(entry)
-            return _error(code, description)
+            return _error(code, description, parameters)
 
         if given_token != state.token:
             rule = RULES["auth.bad_token"]
@@ -77,7 +80,10 @@ def create_app(token: str) -> FastAPI:
         try:
             result = await handler(state, params)
         except Refusal as refusal:
-            return refuse(refusal.rule.error_code, refusal.description, refusal.rule.rule_id)
+            return refuse(
+                refusal.rule.error_code, refusal.description, refusal.rule.rule_id,
+                refusal.parameters,
+            )
         except Exception as exc:  # noqa: BLE001 - a fake bug must fail the test, visibly
             state.unknown_calls.append({"method": method_name, "reason": f"fake error {exc!r}"})
             return refuse(500, f"fake error: {exc!r}", None)

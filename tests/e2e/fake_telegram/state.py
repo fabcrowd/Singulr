@@ -57,6 +57,8 @@ class State:
         self.call_log: list[dict] = []
         self.unknown_calls: list[dict] = []
         self.polls = 0
+        self.floods: dict[int, int] = {}  # chat id -> sends still to be answered 429
+        self.blocked: set[int] = set()  # people who blocked the bot
         self._update_ids = itertools.count(1000)
         self._message_ids = itertools.count(1)
         self._user_ids = itertools.count(700001)

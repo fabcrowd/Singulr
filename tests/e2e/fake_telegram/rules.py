@@ -23,7 +23,8 @@ class Rule:
 class Refusal(Exception):
     """Raised by a Bot API method; rendered as {"ok": false, ...}."""
 
-    def __init__(self, rule_id: str, detail: str = "") -> None:
+    def __init__(self, rule_id: str, detail: str = "", parameters: dict | None = None) -> None:
+        self.parameters = parameters
         self.rule = RULES[rule_id]
         self.description = self.rule.description + (f": {detail}" if detail else "")
         super().__init__(self.description)
@@ -39,6 +40,15 @@ _JOIN_RIGHT = (
 )
 
 _RULE_LIST = [
+    Rule(
+        "flood.retry_after", 429, "Too Many Requests: retry later",
+        doc_quote=(
+            "In case of exceeding flood control, the number of seconds left to wait before "
+            "the request can be repeated"
+        ),
+        note="ResponseParameters.retry_after. Only sent when a test arms it; no real limit "
+        "is modelled.",
+    ),
     Rule(
         "auth.bad_token", 401, "Unauthorized",
         field_knowledge=True, note="A request with a token the server does not know.",
@@ -102,6 +112,10 @@ _RULE_LIST = [
     Rule(
         "member.target_is_admin", 400, "Bad Request: user is an administrator of the chat",
         field_knowledge=True, note="Restrict or ban aimed at an administrator or the owner.",
+    ),
+    Rule(
+        "send.blocked_by_user", 403, "Forbidden: bot was blocked by the user",
+        field_knowledge=True, note="Any message to a person who blocked the bot.",
     ),
     Rule(
         "send.no_private_chat", 403,
