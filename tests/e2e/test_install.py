@@ -75,23 +75,39 @@ class Admin:
         self.fake.send(self.user, text)
         return before
 
-    def add_bot(self, chat_type: str, title: str, rights: tuple[str, ...], **chat_options) -> int:
+    def add_bot(
+        self,
+        chat_type: str,
+        title: str,
+        rights: tuple[str, ...],
+        status: str = "administrator",
+        **chat_options,
+    ) -> int:
         chat = self.fake.create_chat(chat_type, title, owner_id=self.user, **chat_options)
         self.chats[chat] = title
-        self.note(f"adds the bot to the {chat_type} {title!r} with rights {list(rights)}")
-        self.fake.set_bot(chat, by_user_id=self.user, rights=rights)
+        how = "as a plain member" if status == "member" else f"with rights {list(rights)}"
+        self.note(f"adds the bot to the {chat_type} {title!r} {how}")
+        self.fake.set_bot(chat, by_user_id=self.user, status=status, rights=rights)
         return chat
+
+    def rights_reports(self, after: int) -> list[str]:
+        """The bot's messages to the admin since `after` that say a right is missing."""
+        a.settle(self.fake)
+        self.record()
+        return [m.text for m in self.fake.messages(self.user)[after:] if "I am missing" in m.text]
 
     def install(self, rights: tuple[str, ...], **chat_options) -> tuple[int, str, str]:
         """One chat, one tap. Return (protected chat, the answer to the tap, the invite link)."""
         before = self.command("/start")
         guide = self.says("Install me in your chat", after=before)
         assert "Protect this chat" in guide and "That is all you need" in guide, guide
+        assert a.INVITE_RIGHT in guide, guide
 
         before = self.count()
         protected = self.add_bot(self.chat_type, TITLE, rights, **chat_options)
         self.says("What is this chat for?", after=before)
         before = self.tap("Protect this chat")
+        self.after_tap = before
         done = self.says("is now protected", after=before)
         link = None
         if "can_invite_users" in rights:
@@ -229,6 +245,10 @@ def test_missing_right_is_reported(chat_type, right, words, app, fake, row_name)
             if "I am missing" in t and words in t.lower() and TITLE in t
         ]
         assert reports, f"added without {right} and no message said so: {admin.heard}"
+        said = admin.rights_reports(admin.after_tap)
+        assert len(said) == 1, f"after the tap the missing right is said once: {said}"
+        if right == "can_invite_users":
+            assert a.INVITE_RIGHT in said[0], said[0]
         admin.note(f"turns on {right}")
         fake.set_bot(protected, by_user_id=admin.user, rights=a.rights_for(chat_type))
         before = admin.command("/setup")
@@ -279,6 +299,101 @@ def test_right_turned_off_later_is_reported(app, fake, row_name):
         fake.set_bot(protected, by_user_id=admin.user,
                      rights=("can_restrict_members", "can_delete_messages"))
         told = admin.says("I am missing", after=before)
-        assert "Invite Users" in told and TITLE in told, told
+        assert a.INVITE_RIGHT in told and TITLE in told, told
+    finally:
+        admin.write(row_name)
+
+
+UPGRADED = f'"{TITLE}" was upgraded by Telegram to a supergroup. It is still protected.'
+IGNORE = "You can ignore my earlier question about this chat."
+ADD_ADMIN = (
+    f'Open "{TITLE}", tap its name, tap Edit, tap Administrators, tap Add Admin and pick me. '
+    f"Turn on {a.INVITE_RIGHT} and Ban Users and save."
+)
+
+
+def _protect_as_plain_member(admin: Admin) -> int:
+    """The live start: an ordinary group, the bot a plain member, one tap, no link."""
+    before = admin.command("/start")
+    admin.says("Install me in your chat", after=before)
+    before = admin.count()
+    group = admin.add_bot("group", TITLE, (), status="member")
+    admin.says("What is this chat for?", after=before)
+    before = admin.tap("Protect this chat")
+    done = admin.says("is now protected", after=before)
+    assert "I could not make the invite link" in done, done
+    said = admin.rights_reports(before)
+    assert len(said) == 1, f"after the tap the missing rights are said once: {said}"
+    assert ADD_ADMIN in said[0], said[0]
+    return group
+
+
+def _promote(fake, admin: Admin, group: int, updates: tuple[str, ...]) -> int:
+    admin.note(f"makes the bot an administrator; Telegram upgrades the group, sends {updates}")
+    supergroup = fake.upgrade_group(
+        group, by_user_id=admin.user, rights=a.rights_for("supergroup"), updates=updates
+    )
+    admin.chats[supergroup] = TITLE
+    return supergroup
+
+
+def _upgraded_end_state(
+    fake, admin: Admin, group: int, supergroup: int, before: int, asked: bool
+) -> None:
+    """One notice with a working link, one protected chat, then a real join."""
+    notice = admin.says("It is still protected", after=before)
+    a.settle(fake)
+    admin.record()
+    since = [m.text for m in fake.messages(admin.user)[before:]]
+    assert notice.startswith(UPGRADED), notice
+    assert (IGNORE in notice) is asked, notice
+    assert len([t for t in since if "upgraded by Telegram" in t]) == 1, since
+    questions = [t for t in since if "What role should" in t or "What is this chat for?" in t]
+    assert len(questions) == int(asked), since
+    linked = [t for t in since if a.LINK_IN_TEXT.search(t)]
+    assert linked == [notice], f"one message with one link: {since}"
+    link = a.LINK_IN_TEXT.search(notice).group()
+
+    before = admin.command("/setup")
+    status = admin.says("Current setup", after=before)
+    assert status.count(TITLE) == 1 and "I am missing" not in status, status
+    assert str(group) not in status, status
+    assert not fake.messages(group) and not fake.messages(supergroup), "posted into the chat"
+
+    admin.chat_type = "supergroup"
+    _join_is_admitted(fake, admin, supergroup, link)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [("to", "from", "member"), ("member", "to", "from")],
+    ids=["service-messages-first", "membership-first"],
+)
+def test_group_upgraded_during_install(updates, app, fake, row_name):
+    admin = Admin(fake, "group")
+    try:
+        group = _protect_as_plain_member(admin)
+        a.settle(fake)
+        before = admin.count()
+        supergroup = _promote(fake, admin, group, updates)
+        _upgraded_end_state(
+            fake, admin, group, supergroup, before, asked=updates[0] == "member"
+        )
+    finally:
+        admin.write(row_name)
+
+
+def test_missed_migrate_message(app, fake, row_name):
+    """Nothing announces the upgrade; the refused call to the old id is the only word."""
+    admin = Admin(fake, "group")
+    try:
+        group = _protect_as_plain_member(admin)
+        a.settle(fake)
+        before = admin.count()
+        supergroup = _promote(fake, admin, group, ())
+        admin.command("/setup")
+        _upgraded_end_state(fake, admin, group, supergroup, before, asked=False)
+        refused = [c for c in fake.calls() if c.get("rule_id") == "chat.upgraded"]
+        assert refused, "no call named the old id, so this row proved nothing"
     finally:
         admin.write(row_name)

@@ -146,7 +146,7 @@ def test_admit_failed_then_retry(chat_type, name, app, fake, web, row_name):
     a.settle(fake)
     cards = [m for m in a.alerts_about(community, user) if "COULD NOT ADMIT" in m.text]
     assert len(cards) == 1, a.describe(community, user)
-    assert "Invite Users" in cards[0].text and "Approve (retry)" in cards[0].text, cards[0].text
+    assert a.INVITE_RIGHT in cards[0].text and "Approve (retry)" in cards[0].text, cards[0].text
     assert f"permit_{community.protected}_{user}" in cards[0].buttons, cards[0].buttons
     assert not [t for t in a.dms(fake, user) if "you're in" in t.lower()], a.dms(fake, user)
 

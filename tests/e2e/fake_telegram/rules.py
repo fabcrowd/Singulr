@@ -41,6 +41,12 @@ _JOIN_RIGHT = (
 
 _RULE_LIST = [
     Rule(
+        "chat.upgraded", 400, "Bad Request: group chat was upgraded to a supergroup chat",
+        doc_quote="The group has been migrated to a supergroup with the specified identifier.",
+        note="ResponseParameters.migrate_to_chat_id. The wording of the description is field "
+        "knowledge.",
+    ),
+    Rule(
         "flood.retry_after", 429, "Too Many Requests: retry later",
         doc_quote=(
             "In case of exceeding flood control, the number of seconds left to wait before "

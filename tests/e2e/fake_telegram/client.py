@@ -99,6 +99,12 @@ class FakeTelegramClient:
         body = {"by_user_id": by_user_id, "status": status, "rights": list(rights)}
         return self._call("PUT", f"/chats/{chat_id}/bot", json=body)
 
+    def upgrade_group(
+        self, chat_id: int, *, by_user_id: int, rights: tuple[str, ...], updates: tuple[str, ...]
+    ) -> int:
+        body = {"by_user_id": by_user_id, "rights": list(rights), "updates": list(updates)}
+        return self._call("POST", f"/chats/{chat_id}/upgrade", json=body)["id"]
+
     def request_to_join(self, chat_id: int, user_id: int, *, age_seconds: int = 0) -> bool:
         body = {"user_id": user_id, "age_seconds": age_seconds}
         return self._call("POST", f"/chats/{chat_id}/join_requests", json=body)["delivered"]

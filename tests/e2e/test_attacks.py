@@ -489,7 +489,7 @@ def test_x19_right_lost_before_admin_approves(app, fake, row_name):
         fake, community.admin, f"permit_{community.protected}_{held}", "Could not admit",
         chat_id=community.alerts,
     )
-    assert "Invite Users" in reply.text, reply.text
+    assert a.INVITE_RIGHT in reply.text, reply.text
     assert held in fake.pending_requests(community.protected)
     a.observe(row_name, f"approve without the right: admin reads {reply.text!r}; the user's "
               f"DMs are {a.dms(fake, held)[1:]!r}")

@@ -78,6 +78,9 @@ def create_app(token: str) -> FastAPI:
             state.unknown_calls.append({"method": method_name, "reason": f"unknown {unknown}"})
             return refuse(400, f"Bad Request: fake does not know parameters {unknown}", None)
         try:
+            new_id = state.migrated.get(params.get("chat_id"))
+            if new_id is not None:
+                raise Refusal("chat.upgraded", parameters={"migrate_to_chat_id": new_id})
             result = await handler(state, params)
         except Refusal as refusal:
             return refuse(

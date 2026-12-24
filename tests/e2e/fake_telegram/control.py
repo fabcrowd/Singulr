@@ -33,6 +33,12 @@ class BotMemberBody(BaseModel):
     rights: list[str] = []
 
 
+class UpgradeBody(BaseModel):
+    by_user_id: int
+    rights: list[str]
+    updates: list[str]
+
+
 class UserMessageBody(BaseModel):
     user_id: int
     text: str
@@ -118,6 +124,13 @@ def control_router(state: State) -> APIRouter:
         chat["bot_removed"] = body.status == "kicked"
         state.member_changed(chat_id, state.bot_id, old, body.by_user_id)
         return state.member(chat_id, state.bot_id)
+
+    @router.post("/chats/{chat_id}/upgrade")
+    async def upgrade_group(chat_id: int, body: UpgradeBody) -> dict:
+        if chat_or_404(chat_id)["type"] != "group":
+            raise HTTPException(400, "only a basic group is upgraded")
+        user_or_404(body.by_user_id)
+        return {"id": state.upgrade_group(chat_id, body.by_user_id, body.rights, body.updates)}
 
     @router.post("/chats/{chat_id}/join_requests")
     async def request_to_join(chat_id: int, body: UserRef) -> dict:

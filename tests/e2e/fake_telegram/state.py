@@ -59,6 +59,7 @@ class State:
         self.polls = 0
         self.floods: dict[int, int] = {}  # chat id -> sends still to be answered 429
         self.blocked: set[int] = set()  # people who blocked the bot
+        self.migrated: dict[int, int] = {}  # upgraded group id -> its supergroup id
         self._update_ids = itertools.count(1000)
         self._message_ids = itertools.count(1)
         self._user_ids = itertools.count(700001)
@@ -111,6 +112,51 @@ class State:
             "bot_removed": False,
         }
         return self.chat_ref(chat_id)
+
+    def upgrade_group(
+        self, old_id: int, by_id: int, rights: list[str], updates: list[str]
+    ) -> int:
+        """Replace a basic group by a supergroup whose bot is an administrator.
+
+        Seen live on promoting the bot: a new id, a service message in each chat and
+        my_chat_member for the new one, in no promised order. `updates` names which of
+        "to", "from" and "member" are delivered, and in what order.
+        """
+        old = self.chats[old_id]
+        new_id = -1001000000000 - next(self._chat_ids)
+        members = {user_id: dict(record) for user_id, record in old["members"].items()}
+        members.pop(self.bot_id, None)
+        self.chats[new_id] = old | {
+            "id": new_id,
+            "type": "supergroup",
+            "members": members,
+            "pending": {},
+            "invite_links": {},
+        }
+        absent = self.member(new_id, self.bot_id)
+        members[self.bot_id] = {
+            "status": "administrator",
+            "rights": {right: True for right in ["can_manage_chat", *rights]},
+        }
+        self.migrated[old_id] = new_id
+
+        def service(chat_id: int, **fields) -> None:
+            self.push_update("message", {
+                "message_id": next(self._message_ids),
+                "date": int(time.time()),
+                "chat": self.chat_ref(chat_id),
+                "from": self.user(by_id),
+                **fields,
+            })
+
+        for kind in updates:
+            if kind == "to":
+                service(old_id, migrate_to_chat_id=new_id)
+            elif kind == "from":
+                service(new_id, migrate_from_chat_id=old_id)
+            else:
+                self.member_changed(new_id, self.bot_id, absent, by_id)
+        return new_id
 
     def chat_ref(self, chat_id: int) -> dict:
         """The short Chat object; a positive id is a user's private chat."""

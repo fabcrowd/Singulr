@@ -136,6 +136,11 @@ def press_and_wait(
     return wait_new(fake, chat, before, contains)
 
 
+INVITE_RIGHT = (
+    "Invite Users via Link (some apps call it Add Users, a channel calls it Add Subscribers)"
+)
+
+
 def install(
     fake: FakeTelegramClient,
     chat_type: str = "supergroup",
