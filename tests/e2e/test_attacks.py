@@ -441,9 +441,10 @@ def test_x19_lost_ban_right_does_not_stop_admissions(app, fake):
     replies = [m.text for m in fake.messages(community.alerts)[before:]]
     told = (
         f'Ban recorded. I could not remove them from "{community.title}" because Ban Users '
-        "is turned off for me."
+        "is turned off for me. Turn it on (open the chat, tap its name, tap Administrators, "
+        "tap me) and tap the button again, or remove them by hand."
     )
-    assert any(text.startswith(told) for text in replies), (
+    assert told in replies, (
         f"the ban failed for want of the Ban Users switch and the admin was told: {replies}"
     )
     assert not [t for t in replies if "permanently banned" in t], replies
@@ -453,6 +454,17 @@ def test_x19_lost_ban_right_does_not_stop_admissions(app, fake):
     a.settle(fake)
     assert answer.decision != "approve", answer
     assert fake.member(community.protected, second)["status"] != "member"
+    # "tap the button again": with the right back, the same button removes the person.
+    fake.set_bot(community.protected, by_user_id=community.admin,
+                 rights=a.rights_for(community.chat_type))
+    a.settle(fake)
+    since = len(fake.messages(community.alerts))
+    a.press(fake, community.admin, last, chat_id=community.alerts)
+    a.settle(fake, quiet=2)
+    said = [m.text for m in fake.messages(community.alerts)[since:]]
+    assert fake.member(community.protected, user)["status"] == "kicked", (
+        f"a second tap did not remove them, the admin read {said}"
+    )
 
 
 @pytest.mark.parametrize("when", ["before-the-page", "while-typing"])
