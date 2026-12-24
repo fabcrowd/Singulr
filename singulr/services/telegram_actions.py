@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from html import escape
 
 from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
@@ -14,7 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
-from singulr.services.identity import find_linked_members, linked_accounts_for_user
+from singulr.services.identity import (
+    accounts_known_in_chat,
+    find_linked_members,
+    linked_accounts_for_user,
+)
 from singulr.copy.member import (
     APPROVE_DM,
     PENDING_DM,
@@ -568,23 +575,58 @@ _NEEDS_A_PERSON = frozenset(
     }
 )
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
-_INFORMATIONAL = frozenset(
-    {"ELEVATED_RISK", "VERIFY_DM_FAILED", "JOIN_BURST", "WATCHER_MATCH"}
-)
+_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"})
 PRIVATE_ALERTS_PER_HOUR = 3
 _ALERT_WINDOW_SECONDS = 3600
 MAX_ADMINS_TRIED = 5
 MAX_MESSAGE_LENGTH = 4096
 
+# Held joiners get a card each up to this many in the window; then one digest counts them.
+HELD_CARDS_BEFORE_DIGEST = 10
+_HELD_WINDOW_SECONDS = 600
+
 # Per protected chat: when private informational alerts went out, and how many did not.
 _private_sent: dict[int, list[float]] = {}
 _not_shown: dict[int, int] = {}
+# Alerts that are retried until sent, so that each is counted as not shown only once.
+_counted: set[tuple] = set()
+
+
+@dataclass
+class _HeldDigest:
+    """The held joiners of one chat: recent cards, and the message counting the rest."""
+
+    cards: list[float] = field(default_factory=list)
+    last_held: float = 0.0
+    count: int = 0
+    shown: int = 0
+    # Chat, message and the private note in front of the text.
+    message: tuple[int, int, str] | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+_held: dict[int, _HeldDigest] = {}
 
 
 def reset_private_alert_limits() -> None:
-    """Forget the private alert counts (tests)."""
+    """Forget the private alert counts and the held digests (tests)."""
     _private_sent.clear()
     _not_shown.clear()
+    _counted.clear()
+    _held.clear()
+
+
+def forget_held_digest(channel_id: int) -> None:
+    """Start a new digest for the next held joiners: an admin is going through them."""
+    digest = _held.get(channel_id)
+    if digest:
+        digest.count = digest.shown = 0
+        digest.message = None
+
+
+def _held_digest_text(count: int) -> str:
+    people = "1 more person is held" if count == 1 else f"{count} more people are held"
+    return f"{people}. They stay out until you decide. Send /held to go through them."
 
 
 async def _send_not_shown_summary(app: Application, channel_id: int) -> None:
@@ -608,14 +650,25 @@ async def _private_alert_allowed(app: Application, channel_id: int) -> bool:
     if len(recent) < PRIVATE_ALERTS_PER_HOUR:
         await _send_not_shown_summary(app, channel_id)
         return True
-    if channel_id not in _not_shown and app.job_queue:
+    return False
+
+
+def _count_not_shown(app: Application, channel_id: int, once: tuple | None) -> None:
+    """Count an informational alert that could not be shown, for the hourly summary."""
+    if once is not None:
+        if (channel_id, *once) in _counted:
+            return
+        _counted.add((channel_id, *once))
+    recent = _private_sent.get(channel_id)
+    if channel_id not in _not_shown and app.job_queue and recent:
 
         async def _summarize(_context) -> None:
             await _send_not_shown_summary(app, channel_id)
 
-        app.job_queue.run_once(_summarize, recent[0] + _ALERT_WINDOW_SECONDS - now)
+        app.job_queue.run_once(
+            _summarize, recent[0] + _ALERT_WINDOW_SECONDS - time.monotonic()
+        )
     _not_shown[channel_id] = _not_shown.get(channel_id, 0) + 1
-    return False
 
 
 async def _is_no_longer_admin(app: Application, channel_id: int, user_id: int) -> bool:
@@ -628,17 +681,25 @@ async def _is_no_longer_admin(app: Application, channel_id: int, user_id: int) -
     return member.status in ("member", "restricted", "left", "kicked")
 
 
-async def _private_recipients(app: Application, channel_id: int, installer: int) -> list[int]:
-    """The installer while still an admin, else the chat's current human admins."""
+async def _private_recipients(
+    app: Application, channel_id: int, installer: int
+) -> AsyncIterator[int]:
+    """The installer while still an admin, then the chat's other current human admins.
+
+    At most MAX_ADMINS_TRIED in all. The list is read only if it is needed.
+    """
+    tried = 0
     if not await _is_no_longer_admin(app, channel_id, installer):
-        return [installer]
+        yield installer
+        tried = 1
     try:
         admins = await app.bot.get_chat_administrators(channel_id)
-        humans = [a.user.id for a in admins if not a.user.is_bot]
+        others = [a.user.id for a in admins if not a.user.is_bot and a.user.id != installer]
     except Exception as exc:  # noqa: BLE001 — the log chat is still tried
         logger.info("Could not list the administrators of %s: %s", channel_id, exc)
-        return []
-    return humans[:MAX_ADMINS_TRIED]
+        return
+    for user_id in others[: MAX_ADMINS_TRIED - tried]:
+        yield user_id
 
 
 async def _installer_of(channel_id: int) -> tuple[int | None, str]:
@@ -665,46 +726,125 @@ async def send_to_admins(
     reply_markup: InlineKeyboardMarkup | None = None,
     dm_installer: bool = True,
     informational: bool = False,
+    count_once: tuple | None = None,
 ) -> int | None:
     """Send to the alerts chat, else an admin in private, else the log chat.
 
-    Returns the chat that received it, or None when it was not sent.
+    An informational alert over the private limit goes to the log chat, and is only
+    counted when there is none. Returns the chat that received it, or None.
     """
+    delivered = await _deliver_to_admins(
+        app,
+        channel_id,
+        text,
+        admin_ops_chat_id=admin_ops_chat_id,
+        reply_markup=reply_markup,
+        dm_installer=dm_installer,
+        informational=informational,
+        count_once=count_once,
+    )
+    return delivered[0] if delivered else None
 
-    async def _send(chat_id: int, body: str) -> bool:
+
+async def _deliver_to_admins(
+    app: Application,
+    channel_id: int,
+    text: str,
+    *,
+    admin_ops_chat_id: int | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    dm_installer: bool = True,
+    informational: bool = False,
+    count_once: tuple | None = None,
+) -> tuple[int, int | None, str] | None:
+    """send_to_admins, returning the chat, the message id and the private note sent."""
+
+    async def _send(chat_id: int, note: str) -> tuple[int, int | None, str] | None:
         try:
-            await app.bot.send_message(
-                chat_id=chat_id, text=body[:MAX_MESSAGE_LENGTH], reply_markup=reply_markup
+            message = await app.bot.send_message(
+                chat_id=chat_id,
+                text=(note + text)[:MAX_MESSAGE_LENGTH],
+                reply_markup=reply_markup,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to send an alert to %s: %s", chat_id, exc)
-            return False
-        return True
+            return None
+        return chat_id, getattr(message, "message_id", None), note
 
     ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
-    if ops_chat and await _send(ops_chat, text):
-        return ops_chat
+    if ops_chat and (sent := await _send(ops_chat, "")):
+        return sent
+    limited = False
     if dm_installer:
         installer, title = await _installer_of(channel_id)
         if installer:
-            if informational and not await _private_alert_allowed(app, channel_id):
-                return None
-            why = (
-                "I could not post in your alerts chat"
-                if ops_chat
-                else "there is no alerts chat"
-            )
-            note = f'For "{title}". You get this here because {why}.'
-            for admin in await _private_recipients(app, channel_id, installer):
-                if await _send(admin, f"{note}\n\n{text}"):
-                    if informational:
-                        _private_sent.setdefault(channel_id, []).append(time.monotonic())
-                    return admin
+            limited = informational and not await _private_alert_allowed(app, channel_id)
+            if not limited:
+                why = (
+                    "I could not post in your alerts chat"
+                    if ops_chat
+                    else "there is no alerts chat"
+                )
+                note = f'For "{title}". You get this here because {why}.\n\n'
+                async for admin in _private_recipients(app, channel_id, installer):
+                    if sent := await _send(admin, note):
+                        if informational:
+                            _private_sent.setdefault(channel_id, []).append(time.monotonic())
+                        return sent
     log_chat = await resolve_log_chat_id(channel_id)
-    if log_chat and log_chat != ops_chat and await _send(log_chat, text):
-        return log_chat
+    if log_chat and log_chat != ops_chat and (sent := await _send(log_chat, "")):
+        return sent
+    if limited:
+        _count_not_shown(app, channel_id, count_once)
+        return None
     logger.error("Nobody could be told about an alert for chat %s", channel_id)
     return None
+
+
+async def _update_held_digest(
+    app: Application, channel_id: int, digest: _HeldDigest, admin_ops_chat_id: int | None
+) -> None:
+    """Send or edit the one digest. Joiners counted while it waits share the next edit."""
+    async with digest.lock:
+        if digest.shown == digest.count:
+            return
+        count = digest.count
+        text = _held_digest_text(count)
+        if digest.message:
+            chat_id, message_id, note = digest.message
+            try:
+                await app.bot.edit_message_text(
+                    chat_id=chat_id, message_id=message_id, text=note + text
+                )
+            except TelegramError as exc:
+                logger.warning("Could not edit the held digest in %s: %s", chat_id, exc)
+                digest.message = None
+        if not digest.message:
+            sent = await _deliver_to_admins(
+                app, channel_id, text, admin_ops_chat_id=admin_ops_chat_id
+            )
+            if sent and sent[1] is not None:
+                digest.message = (sent[0], sent[1], sent[2])
+        digest.shown = count
+
+
+async def _digest_instead_of_card(
+    app: Application, channel_id: int, admin_ops_chat_id: int | None
+) -> tuple[bool, int | None]:
+    """Whether this held joiner is only counted, and if so where the count was shown."""
+    now = time.monotonic()
+    digest = _held.setdefault(channel_id, _HeldDigest())
+    if now - digest.last_held >= _HELD_WINDOW_SECONDS:
+        digest.count = digest.shown = 0
+        digest.message = None
+    digest.last_held = now
+    digest.cards = [t for t in digest.cards if now - t < _HELD_WINDOW_SECONDS]
+    if len(digest.cards) < HELD_CARDS_BEFORE_DIGEST:
+        digest.cards.append(now)
+        return False, None
+    digest.count += 1
+    await _update_held_digest(app, channel_id, digest, admin_ops_chat_id)
+    return True, digest.message[0] if digest.message else None
 
 
 async def log_to_ops_channel(
@@ -723,11 +863,58 @@ async def log_to_ops_channel(
     include_details_button: bool = False,
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
+    count_once: tuple | None = None,
 ) -> int | None:
     """Post a structured alert with optional Permit/Deny actions to the admins.
 
     Returns the chat that received it.
     """
+    if event_type == "PENDING_REVIEW":
+        only_counted, chat = await _digest_instead_of_card(app, channel_id, admin_ops_chat_id)
+        if only_counted:
+            return chat
+    message, keyboard = build_alert_card(
+        event_type,
+        channel_id=channel_id,
+        body=body,
+        user_id=user_id,
+        reason=reason,
+        risk_factors=risk_factors,
+        fingerprint_hash=fingerprint_hash,
+        matched_ban_id=matched_ban_id,
+        ban_history=ban_history,
+        include_details_button=include_details_button,
+        match_score=match_score,
+        ban_fingerprint=ban_fingerprint,
+    )
+    return await send_to_admins(
+        app,
+        channel_id,
+        message,
+        admin_ops_chat_id=admin_ops_chat_id,
+        reply_markup=keyboard,
+        dm_installer=event_type in _NEEDS_A_PERSON,
+        informational=event_type in _INFORMATIONAL,
+        count_once=count_once,
+    )
+
+
+def build_alert_card(
+    event_type: str,
+    *,
+    channel_id: int,
+    body: str | None = None,
+    user_id: int | None = None,
+    reason: str | None = None,
+    risk_factors: list[str] | None = None,
+    fingerprint_hash: str | None = None,
+    matched_ban_id: int | None = None,
+    ban_history: str | None = None,
+    include_details_button: bool = False,
+    match_score: float | None = None,
+    ban_fingerprint: str | None = None,
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """The text and buttons of one admin alert."""
     prefix = {
         "PENDING_REVIEW": "⏳ PENDING REVIEW — action required",
         "BAN_EVASION": "🚫 BAN EVASION DETECTED",
@@ -776,15 +963,7 @@ async def log_to_ops_channel(
         )
     if rows:
         keyboard = InlineKeyboardMarkup(rows)
-    return await send_to_admins(
-        app,
-        channel_id,
-        message,
-        admin_ops_chat_id=admin_ops_chat_id,
-        reply_markup=keyboard,
-        dm_installer=event_type in _NEEDS_A_PERSON,
-        informational=event_type in _INFORMATIONAL,
-    )
+    return message, keyboard
 
 
 async def resolve_log_chat_id(channel_id: int | None) -> int | None:
@@ -902,6 +1081,8 @@ async def format_admin_profile_details(
 
         async with SessionLocal() as session:
             accounts = await linked_accounts_for_user(session, user_id)
+            # An account this community has never seen is not named to it.
+            accounts = await accounts_known_in_chat(session, accounts, channel_id, user_id)
     except Exception:  # noqa: BLE001 — card enrichment only
         accounts = [user_id]
     if len(accounts) > 1:

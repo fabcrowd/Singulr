@@ -36,10 +36,17 @@ def _callback_context() -> tuple[MagicMock, MagicMock]:
     return update, context
 
 
+@pytest.fixture
+def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests have no database: the chat has a record of whoever is pressed on."""
+    monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
+
+
 @pytest.mark.asyncio
 async def test_ban_start_shows_category_picker(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    known_person: None,
 ) -> None:
     """ban_<user_id> opens the category inline keyboard."""
     monkeypatch.setenv("CHANNEL_ID", "100")
@@ -73,7 +80,7 @@ async def test_ban_cancel_answers_without_banning() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ban_cat_shows_severity_picker() -> None:
+async def test_ban_cat_shows_severity_picker(known_person: None) -> None:
     """ban_cat_<category>_<chat>_<user> shows severity buttons that carry all three."""
     update, context = _callback_context()
     update.callback_query.data = "ban_cat_harassment_100_9001"

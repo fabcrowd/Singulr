@@ -676,6 +676,7 @@ async def test_weak_fingerprint_is_not_registered_on_chain(
 async def test_admin_deny_sends_the_dm_before_declining(use_db: AsyncSession) -> None:
     from singulr.bot.handlers import on_callback
 
+    await _add(use_db, _profile(BANNED))
     update, context = _callback(f"deny_{CHANNEL_A}_{BANNED}")
     order: list[str] = []
     bot = context.application.bot

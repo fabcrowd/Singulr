@@ -10,6 +10,7 @@ from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
+from singulr.domain.ban_taxonomy import BanSeverity
 from singulr.models import Ban, IPSession, Profile, VerificationToken
 from singulr.services.automation_score import (
     compute_automation_signals,
@@ -90,6 +91,28 @@ async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> 
         for entry in history
         if entry.get("status") == "active"
     ][:3]
+
+
+def _worst_ban_per_community(bans: list[Ban], policy: EffectivePolicy) -> list[dict]:
+    """Category and severity of each community's most severe blocking ban.
+
+    A community counts once, however many of its accounts share the fingerprint.
+    """
+    ranks = [severity.value for severity in BanSeverity]
+
+    def weight(meta: dict) -> tuple[int, int]:
+        rank = ranks.index(meta["severity"]) if meta["severity"] in ranks else -1
+        return rank, compute_network_score([meta], policy=policy)
+
+    worst: dict[int | None, dict] = {}
+    for ban in bans:
+        if not is_ban_blocking(ban):
+            continue
+        meta = {"category": ban.category, "severity": ban.severity}
+        kept = worst.get(ban.channel_id)
+        if kept is None or weight(meta) > weight(kept):
+            worst[ban.channel_id] = meta
+    return list(worst.values())
 
 
 def _ban_visibility(channel_id: int | None) -> list:
@@ -507,14 +530,13 @@ async def check_known_bad(
             factors.append(CHAIN_UNAVAILABLE_FACTOR)
         if reputation is not None and reputation["active_bans"] > 0:
             related_bans = (
-                await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
+                await session.scalars(
+                    select(Ban)
+                    .where(Ban.fingerprint_hash == fingerprint_hash, Ban.shared.is_(True))
+                    .order_by(Ban.channel_id, Ban.id)
+                )
             ).all()
-            # A community counts once, however many of its accounts share the fingerprint.
-            blocking = {ban.channel_id: ban for ban in related_bans if is_ban_blocking(ban)}
-            active_meta = [
-                {"category": ban.category, "severity": ban.severity}
-                for ban in blocking.values()
-            ]
+            active_meta = _worst_ban_per_community(related_bans, effective_policy)
             network_score = reputation["score"]
             if active_meta:
                 network_score = max(

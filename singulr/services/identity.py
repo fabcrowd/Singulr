@@ -17,7 +17,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.models import Ban, Identity, IdentityMergeLog, IPSession, Profile
+from singulr.models import Ban, IPSession, Identity, IdentityMergeLog, MessageLog, Profile, VerificationToken
 from singulr.services.reverification import MEMBER_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -109,6 +109,43 @@ async def linked_accounts_for_user(
         )
     ).all()
     return sorted(set(accounts))
+
+
+def of_this_chat(column, channel_id: int):
+    """Filter for rows of this chat. A row with no chat predates scoping: the primary's."""
+    if channel_id != get_settings().channel_id:
+        return column == channel_id
+    return or_(column == channel_id, column.is_(None), column == 0)
+
+
+async def is_known_in_chat(session: AsyncSession, telegram_user_id: int, channel_id: int) -> bool:
+    """True when this chat has its own record of the account.
+
+    A verification link, a profile, a recorded verification attempt, a message or a ban.
+    """
+    for model in (VerificationToken, Profile, IPSession, MessageLog, Ban):
+        found = await session.scalar(
+            select(model.telegram_user_id)
+            .where(
+                model.telegram_user_id == telegram_user_id,
+                of_this_chat(model.channel_id, channel_id),
+            )
+            .limit(1)
+        )
+        if found is not None:
+            return True
+    return False
+
+
+async def accounts_known_in_chat(
+    session: AsyncSession, accounts: list[int], channel_id: int, user_id: int
+) -> list[int]:
+    """The account asked about, and those of its linked ones that this chat knows."""
+    return [
+        account
+        for account in accounts
+        if account == user_id or await is_known_in_chat(session, account, channel_id)
+    ]
 
 
 async def find_linked_members(

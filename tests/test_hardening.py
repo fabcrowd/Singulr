@@ -70,8 +70,14 @@ async def test_permit_callback_rejects_non_admin(monkeypatch: pytest.MonkeyPatch
     assert "administrator" in query.message.reply_text.await_args.args[0].lower()
 
 
+@pytest.fixture
+def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests have no database: the chat has a record of whoever is pressed on."""
+    monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
+
+
 @pytest.mark.asyncio
-async def test_approve_callback_grants_into_alert_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_approve_callback_grants_into_alert_channel(monkeypatch: pytest.MonkeyPatch, known_person: None) -> None:
     """F1: Approve acts on the channel encoded in the alert, not the global channel."""
     monkeypatch.setenv("CHANNEL_ID", "100")
     get_settings.cache_clear()
@@ -103,6 +109,7 @@ async def test_ban_flow_bans_in_alert_channel(
     db_session.add(
         Profile(
             telegram_user_id=9001,
+            channel_id=-1005,
             fingerprint_hash="0x" + "9" * 64,
             keystroke_profile={"rhythm": [1.0]},
             device_type="desktop",
@@ -128,7 +135,10 @@ async def test_ban_flow_bans_in_alert_channel(
 
     category = MagicMock()
     category.callback_query = _admin_query("ban_cat_scam_fraud_-1005_9001")
-    await on_callback(category, context)
+    with patch("singulr.bot.handlers.SessionLocal") as session_local:
+        session_local.return_value.__aenter__ = AsyncMock(return_value=db_session)
+        session_local.return_value.__aexit__ = AsyncMock(return_value=False)
+        await on_callback(category, context)
 
     scam = list(BanCategory).index(BanCategory.SCAM_FRAUD)
     severity = MagicMock()

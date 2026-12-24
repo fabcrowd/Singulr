@@ -17,7 +17,7 @@ from telegram.error import BadRequest, Forbidden, TimedOut
 from singulr.bot.handlers import apply_verification_decision, on_callback, on_join_request
 from singulr.config import get_settings
 from singulr.copy.member import APPROVE_DM, PENDING_DM
-from singulr.models import Ban, Profile
+from singulr.models import Ban, IPSession, Profile
 from singulr.services import join_velocity
 from singulr.services.bans import record_ban
 from singulr.services.reverification import STATUS_APPROVED, STATUS_HELD
@@ -364,9 +364,18 @@ def _call_log(app: MagicMock) -> list[str]:
     return log
 
 
+async def _record_of_user(session: AsyncSession) -> None:
+    """The user opened the verification page for this chat."""
+    session.add(
+        IPSession(ip_hash="0x1", telegram_user_id=USER, channel_id=CHANNEL, action="opened")
+    )
+    await session.commit()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["approve", "flag", "approve_", "permit_"])
 async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: str) -> None:
+    await _record_of_user(bot_db)
     app = _app()
     log = _call_log(app)
 
@@ -383,6 +392,7 @@ async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["approve", "permit_"])
 async def test_failed_admission_corrects_the_dm(bot_db: AsyncSession, path: str) -> None:
+    await _record_of_user(bot_db)
     app = _app()
     log = _call_log(app)
     app.bot.approve_chat_join_request.side_effect = BadRequest("Not enough rights")
