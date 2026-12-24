@@ -34,7 +34,19 @@ MOVED_IDS_KEPT = 1000
 _moved_ids: dict[int, int] = {}
 
 # Of two profiles of one person the higher state stays; states not listed rank lowest.
-_STATE_RANK = {"held": 1, "banned": 2}
+_STATE_RANK = {"approved": 1, "reverification_required": 2, "held": 3, "banned": 4}
+
+
+# Pending chats whose question is still held back, so the installer has not seen it.
+_unasked: set[int] = set()
+
+
+def hold_question(chat_id: int) -> None:
+    _unasked.add(chat_id)
+
+
+def release_question(chat_id: int) -> None:
+    _unasked.discard(chat_id)
 
 
 def current_chat_id(chat_id: int) -> int:
@@ -117,7 +129,7 @@ async def _move_registration(
         role=old.role,
         title=old.title or str(old_id),
         assigned_by=old.assigned_by,
-        asked_again=new is not None and new.role == "pending",
+        asked_again=new is not None and new.role == "pending" and new_id not in _unasked,
     )
     if new is not None:
         await session.delete(new)
@@ -155,9 +167,6 @@ async def _drop_duplicate_profiles(session: AsyncSession, old_id: int, new_id: i
     )
     for newer_id, older_id, newer_status, older_status in pairs.all():
         stricter = _STATE_RANK.get(newer_status, 0) > _STATE_RANK.get(older_status, 0)
-        # An approved old row still wins over a held new one.
-        if (newer_status, older_status) == ("held", "approved"):
-            stricter = False
         await session.execute(delete(Profile).where(Profile.id == (older_id if stricter else newer_id)))
 
 

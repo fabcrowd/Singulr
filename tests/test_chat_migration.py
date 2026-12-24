@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from telegram import Update
 from telegram.request import HTTPXRequest
 
-from singulr.bot import group_gate, handlers
+from singulr.bot import chat_setup, group_gate, handlers
 from singulr.config import get_settings
 from singulr.db import Base, SessionLocal
 from singulr.models import (
@@ -237,7 +237,7 @@ async def test_every_stored_chat_id_moves_and_the_old_rows_win(app_db) -> None:
     assert settings[NEW].security_preset == "strict"
     assert settings[OTHER].admin_ops_chat_id == NEW
     assert sorted((p.telegram_user_id, p.status) for p in await _all(Profile)) == [
-        (7, "approved"),
+        (7, "held"),
         (8, "held"),
     ]
     assert [row.name for row in await _all(WaitingPerson)] == ["old"]
@@ -354,6 +354,9 @@ async def test_an_active_ban_under_the_new_id_is_kept(app_db, old_status) -> Non
         ("banned", "held", "banned"),
         ("left", "held", "held"),
         ("held", "approved", "held"),
+        ("approved", "held", "held"),
+        ("left", "approved", "approved"),
+        ("approved", "left", "approved"),
     ],
 )
 async def test_the_stricter_profile_state_is_kept(app_db, old_status, new_status, kept) -> None:
@@ -599,6 +602,218 @@ async def test_a_refused_removal_still_records_the_ban(
     assert [data["user_id"] for name, data in telegram.calls if name == "declineChatJoinRequest"] == [7]
 
 
+# --- the operator of an automatic ban is told when the removal is refused ---------
+
+
+@pytest.mark.parametrize(
+    ("refusal", "answer"),
+    [
+        (NO_RIGHTS, REMOVE_BY_HAND.format(title=TITLE)),
+        (
+            "Bad Request: chat is on fire",
+            "Ban recorded. I could not remove them from the chat: Chat is on fire. "
+            "Remove them by hand.",
+        ),
+    ],
+)
+async def test_a_refused_automatic_ban_is_told_to_the_admins(
+    bot_app, caplog, refusal, answer
+) -> None:
+    app, telegram = bot_app
+    await _add(_role(NEW), _role(OTHER, "ops", attached_channel_id=NEW), _ban(NEW, "auto"))
+    telegram.refused["banChatMember"] = refusal
+
+    decision = await handlers.apply_verification_decision(
+        app, decision="block", telegram_user_id=7, channel_id=NEW, reason="known bad"
+    )
+    await drain_alerts()
+
+    assert decision == "block"
+    assert [ban.status for ban in await _all(Ban)] == ["active"]
+    assert f"User 7. {answer}" in telegram.sent(OTHER)
+    assert any("BLOCKED" in text for text in telegram.sent(OTHER))
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "Could not remove" in record.getMessage()
+    ]
+    assert [record.exc_info for record in warnings] == [None]
+
+
+# --- "protected" only when it is -------------------------------------------------
+
+REGISTERED = f'"{TITLE}" is registered. One step is left before I can protect it.'
+LINK_LATER = "When that is done I will send you the invite link here."
+NOW_PROTECTED = f'✅ "{TITLE}" is now protected.'
+
+
+async def _run_jobs(app) -> None:
+    for job in _held_back(app):
+        job.schedule_removal()
+        await job.run(app)
+    await drain_alerts()
+
+
+def _held_back(app) -> tuple:
+    return app.job_queue.get_jobs_by_name(chat_setup.UPGRADE_QUESTION_JOB)
+
+
+def _promoted(app, chat_id: int = OLD, chat_type: str = "group") -> Update:
+    change = {
+        "chat": {"id": chat_id, "type": chat_type, "title": TITLE},
+        "from": _user(ADMIN),
+        "date": int(time.time()),
+        "old_chat_member": {"status": "member", "user": _user(BOT, True)},
+        "new_chat_member": _bot_admin(),
+    }
+    return Update.de_json({"update_id": 33, "my_chat_member": change}, app.bot)
+
+
+async def _protect_without_rights(app, telegram) -> str:
+    await _add(_role(OLD, "pending"))
+    telegram.rights = False
+    await app.process_update(_protect(app))
+    await drain_alerts()
+    telegram.rights = True
+    [reply] = telegram.sent(ADMIN)
+    return reply
+
+
+def _with_link(telegram) -> list[str]:
+    return [text for text in telegram.sent(ADMIN) if LINK in text]
+
+
+async def test_protect_without_rights_promises_the_link_and_sends_it_once(bot_app) -> None:
+    app, telegram = bot_app
+    reply = await _protect_without_rights(app, telegram)
+
+    assert reply.startswith(REGISTERED)
+    assert "is now protected" not in reply
+    assert f"and pick me. Turn on what is named above and save. {LINK_LATER}" in reply
+    assert "Get invite link" not in reply
+
+    await app.process_update(_promoted(app))
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    [sent] = _with_link(telegram)
+    assert sent.startswith(f'{NOW_PROTECTED}\n\nHere is the invite link for "{TITLE}":\n{LINK}')
+
+
+async def test_a_rights_edit_sends_no_link_when_none_is_owed(bot_app) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD))
+
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    assert _with_link(telegram) == []
+
+
+async def test_a_link_fetched_by_hand_is_not_sent_again(bot_app) -> None:
+    app, telegram = bot_app
+    await _protect_without_rights(app, telegram)
+    await app.process_update(_press(app, f"setup_link_{OLD}"))
+
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    assert len(_with_link(telegram)) == 1
+
+
+@pytest.mark.parametrize("promotion_first", [True, False])
+async def test_an_upgrade_and_a_promotion_give_one_link(bot_app, promotion_first) -> None:
+    app, telegram = bot_app
+    await _protect_without_rights(app, telegram)
+    updates = _service_messages(app)
+    promotion = _added_to_supergroup(app)
+    updates = [promotion, *updates] if promotion_first else [*updates, promotion]
+    updates.append(_promoted(app, NEW, "supergroup"))
+
+    for update in updates:
+        await app.process_update(update)
+    await _run_jobs(app)
+
+    assert len(_with_link(telegram)) == 1
+
+
+async def test_a_promotion_of_the_old_group_that_reveals_the_move_gives_one_link(
+    bot_app,
+) -> None:
+    app, telegram = bot_app
+    await _protect_without_rights(app, telegram)
+    telegram.upgraded = {OLD: NEW}
+
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    [sent] = _with_link(telegram)
+    assert sent.startswith(UPGRADED)
+
+
+# --- no question during an upgrade ------------------------------------------------
+
+
+def _questions(telegram) -> list[str]:
+    """Messages with role buttons, however the question is worded."""
+    return [
+        data["text"]
+        for name, data in telegram.calls
+        if name == "sendMessage" and "chatsetup_" in str(data.get("reply_markup"))
+    ]
+
+
+@pytest.mark.parametrize("question_first", [True, False])
+async def test_an_upgrade_of_a_registered_chat_asks_nothing(bot_app, question_first) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD))
+    updates = _service_messages(app)
+    added = _added_to_supergroup(app)
+    updates = [added, *updates] if question_first else [*updates, added]
+
+    for update in updates:
+        await app.process_update(update)
+    await _run_jobs(app)
+
+    assert _questions(telegram) == []
+    [notice] = [text for text in telegram.sent(ADMIN) if text.startswith(UPGRADED)]
+    assert IGNORE not in notice
+
+
+async def test_the_held_back_question_is_asked_when_no_move_follows(bot_app) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD))
+
+    await app.process_update(_added_to_supergroup(app))
+    await drain_alerts()
+    assert _questions(telegram) == []
+    [job] = _held_back(app)
+    wait = (job.job.trigger.run_date - datetime.now(UTC)).total_seconds()
+    assert 0 < wait <= chat_setup.UPGRADE_QUESTION_DELAY_SECONDS == 3
+
+    await _run_jobs(app)
+
+    assert len(_questions(telegram)) == 1
+    # It was asked, so a later move says it can be ignored.
+    await app.process_update(_service_messages(app)[0])
+    await drain_alerts()
+    assert [text for text in telegram.sent(ADMIN) if IGNORE in text]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"title": "Another"}, {"assigned_by": 1}, {"chat_type": "supergroup"}],
+)
+async def test_every_other_add_is_asked_at_once(bot_app, other) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD, **other))
+
+    await app.process_update(_added_to_supergroup(app))
+    await drain_alerts()
+
+    assert len(_questions(telegram)) == 1
+
+
 @pytest.mark.parametrize("question_first", [True, False])
 async def test_the_live_sequence_ends_with_one_protected_chat(bot_app, question_first) -> None:
     app, telegram = bot_app
@@ -621,9 +836,12 @@ async def test_the_live_sequence_ends_with_one_protected_chat(bot_app, question_
     [notice] = [text for text in telegram.sent(ADMIN) if "upgraded" in text]
     assert notice.startswith(UPGRADED)
     assert LINK in notice
-    assert (IGNORE in notice) is question_first
-    questions = [text for text in telegram.sent(ADMIN) if "What role should" in text]
-    assert len(questions) == (1 if question_first else 0)
+    # The question is held back, and the move makes it unnecessary.
+    await _run_jobs(app)
+    assert IGNORE not in notice
+    assert _questions(telegram) == []
+    assert not [text for text in telegram.sent(ADMIN) if "What role should" in text]
+    assert len([text for text in telegram.sent(ADMIN) if LINK in text]) == 1
     assert telegram.sent(OLD) == [] and telegram.sent(NEW) == []
 
 
