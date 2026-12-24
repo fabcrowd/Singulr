@@ -483,7 +483,7 @@ async def test_informational_private_alerts_are_limited(db: AsyncSession) -> Non
     await drain_alerts()
     chat, summary = _sent(app)[-1]
     assert chat == ADMIN_B
-    assert "57 more" in summary and "Admin alerts group" in summary
+    assert "57 more" in summary and "pick Alerts group" in summary
 
 
 @pytest.mark.parametrize("unreachable", [(), (301,)])

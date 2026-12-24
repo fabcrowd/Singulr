@@ -106,8 +106,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await message.reply_text(
         f"{guide}\n\n"
         "Other commands:\n"
-        "• /setup — link chats / install status\n"
-        "• /security — verification policy\n"
+        "• /setup — see how your chats are set up\n"
+        "• /security — change how careful I am\n"
         "• /held — see who is waiting for your decision\n"
         "• /reset — remove your installs (asks for confirmation)\n"
         "• /cancel — exit the /security wizard\n"

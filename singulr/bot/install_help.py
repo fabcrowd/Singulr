@@ -86,9 +86,22 @@ async def door_warning(bot, chat_id: int, title: str) -> str | None:
 
 
 async def send_share_link(
-    bot, reply: Callable[[str], Awaitable[object]], chat_id: int, title: str
+    bot,
+    reply: Callable[[str], Awaitable[object]],
+    chat_id: int,
+    title: str,
+    *,
+    intro: str = "",
+    outro: str = "",
 ) -> None:
-    """Make an invite link that needs approval, give it to the admin, warn once."""
+    """Make an invite link that needs approval, give it to the admin, warn once.
+
+    intro and outro go into the same message as the link, or as the failure text.
+    """
+
+    def _framed(text: str) -> str:
+        return "\n\n".join(part for part in (intro, text, outro) if part)
+
     try:
         link = await bot.create_chat_invite_link(
             chat_id=chat_id, name=INVITE_LINK_NAME, creates_join_request=True
@@ -96,23 +109,29 @@ async def send_share_link(
     except (BadRequest, Forbidden) as exc:
         logger.warning("Could not create an invite link for %s: %s", chat_id, exc)
         await reply(
-            f'I could not make the invite link for "{title}".\n'
-            f'Open "{title}", tap its name, tap Administrators, tap me. '
-            "Turn on Invite Users via Link (a channel may call it Add Subscribers) "
-            "and save.\n"
-            "Then send /setup and tap Get invite link."
+            _framed(
+                f'I could not make the invite link for "{title}".\n'
+                f'Open "{title}", tap its name, tap Administrators, tap me. '
+                "Turn on Invite Users via Link (a channel may call it Add Subscribers) "
+                "and save.\n"
+                "Then send /setup and tap Get invite link."
+            )
         )
         return
     except TelegramError as exc:
         logger.warning("Could not create an invite link for %s: %s", chat_id, exc)
         await reply(
-            f'Telegram did not answer, so I have no invite link for "{title}" yet.\n'
-            "Send /setup and tap Get invite link to try again."
+            _framed(
+                f'Telegram did not answer, so I have no invite link for "{title}" yet.\n'
+                "Send /setup and tap Get invite link to try again."
+            )
         )
         return
     await reply(
-        f'Here is the invite link for "{title}":\n{link.invite_link}\n\n'
-        "Share this link. Everyone who uses it is verified before they get in."
+        _framed(
+            f'Here is the invite link for "{title}":\n{link.invite_link}\n\n'
+            "Share this link. Everyone who uses it is checked before they get in."
+        )
     )
     warning = await door_warning(bot, chat_id, title)
     if warning:

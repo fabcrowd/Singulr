@@ -141,7 +141,7 @@ async def test_invite_link_is_made_with_join_approval() -> None:
     )
     text = reply.await_args_list[0].args[0]
     assert "https://t.me/+abc123" in text
-    assert "Share this link. Everyone who uses it is verified before they get in." in text
+    assert "Share this link. Everyone who uses it is checked before they get in." in text
 
 
 @pytest.mark.asyncio
@@ -205,9 +205,22 @@ def _confirm_update() -> tuple[MagicMock, MagicMock]:
 
 
 @pytest.mark.asyncio
-async def test_finishing_setup_sends_link_and_warning_once(factory, monkeypatch) -> None:
+async def test_security_on_a_registered_chat_sends_no_second_link(factory, monkeypatch) -> None:
+    """The link was given when the chat was protected."""
     monkeypatch.setattr(security_wizard, "is_channel_admin", AsyncMock(return_value=True))
     await _add(factory, _role(CHANNEL, "channel"))
+
+    update, context = _confirm_update()
+    await security_wizard.confirm_selected(update, context)
+
+    context.bot.create_chat_invite_link.assert_not_awaited()
+    update.callback_query.message.reply_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_finishing_setup_sends_link_and_warning_once(factory, monkeypatch) -> None:
+    """A chat set only in the settings was never tapped, so it has no link yet."""
+    monkeypatch.setattr(security_wizard, "is_channel_admin", AsyncMock(return_value=True))
 
     update, context = _confirm_update()
     await security_wizard.confirm_selected(update, context)
@@ -410,7 +423,27 @@ async def test_setup_summary_explains_missing_alerts_chat(factory) -> None:
     rows = [_role(CHANNEL, "channel")]
     await _add(factory, *rows)
     text, _ = await chat_setup.format_setup_status(rows)
-    assert "No alerts chat" in text and "in private" in text
+    assert "Alerts: to you in private" in text
+    assert "Log chat: none" in text
+    assert "Level: Balanced. Send /security to change it." in text
+    assert "waiting" not in text and "not set" not in text
+
+
+async def test_one_chat_admin_gets_the_settings_buttons_after_security(factory) -> None:
+    rows = [_role(CHANNEL, "channel")]
+    await _add(
+        factory,
+        *rows,
+        ChannelSecuritySettings(
+            channel_id=CHANNEL,
+            security_preset="strict",
+            wizard_completed_at=datetime.now(UTC).replace(tzinfo=None),
+        ),
+    )
+    _, markup = await chat_setup.format_setup_status(rows)
+    data = [button.callback_data for row in markup.inline_keyboard for button in row]
+    assert f"setup_pv_{CHANNEL}" in data
+    assert f"setup_link_{CHANNEL}" in data
 
 
 # --- item 6: the wizard says what happens ---

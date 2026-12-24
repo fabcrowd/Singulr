@@ -368,11 +368,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             return
     if not options:
         bot = await context.bot.get_me()
-        await update.message.reply_text(
-            admin_install_guide_text(bot_username=bot.username)
-            + "\n\n"
-            "Once your channel is linked, send /start again for a verification link."
-        )
+        await update.message.reply_text(admin_install_guide_text(bot_username=bot.username))
         return
     if len(options) > 1:
         keyboard = InlineKeyboardMarkup(
