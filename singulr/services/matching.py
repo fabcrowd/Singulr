@@ -291,8 +291,9 @@ async def _rhythm_ranks_ban_first(
     if ban.telegram_user_id is not None:
         excluded.add(ban.telegram_user_id)
     stored = Profile.keystroke_profile
-    members = await session.scalars(
-        select(Profile)
+    # A person has a row in each chat: only their newest comparable one is in the pool.
+    one_per_person = (
+        select(func.max(Profile.id))
         .where(
             Profile.status.in_(MEMBER_STATUSES),
             Profile.device_type == keystroke_profile.get("device_type"),
@@ -301,6 +302,11 @@ async def _rhythm_ranks_ban_first(
             == keystroke_profile.get("capture_method", "key_events"),
             stored["keystroke_count"].as_integer() >= MIN_RHYTHM_POSITIONS,
         )
+        .group_by(Profile.telegram_user_id)
+    )
+    members = await session.scalars(
+        select(Profile)
+        .where(Profile.id.in_(one_per_person))
         .order_by(Profile.created_at.desc(), Profile.id.desc())
         .limit(RHYTHM_MAX_MEMBERS)
     )

@@ -311,20 +311,21 @@ async def test_unique_index_includes_the_account_after_migration(old_index: str)
 # --- 3: an unban does not create members ---------------------------------------
 
 
-async def test_unban_holds_the_profile_until_the_next_verification(db: AsyncSession) -> None:
+async def test_unban_leaves_the_person_out_until_the_next_verification(db: AsyncSession) -> None:
     await _add(db, _profile(BANNED, status="held"))
     await record_ban(db, telegram_user_id=BANNED, channel_id=CHANNEL_A)
     await local_unban(db, _chain(), telegram_user_id=BANNED)
-    assert (await db.scalar(select(Profile.status))) == "held"
+    assert (await db.scalar(select(Profile.status))) == "left"
 
 
 async def test_profile_stays_banned_while_another_ban_is_active(db: AsyncSession) -> None:
-    await _add(db, _profile(BANNED))
+    await _add(db, _profile(BANNED), _profile(BANNED, channel_id=CHANNEL_B))
     for channel_id in (CHANNEL_A, CHANNEL_B):
         await record_ban(db, telegram_user_id=BANNED, channel_id=channel_id)
     [ban_a] = await _bans(db, Ban.channel_id == CHANNEL_A)
     await local_unban(db, _chain(), ban_id=ban_a.id)
-    assert (await db.scalar(select(Profile.status))) == "banned"
+    rows = await db.execute(select(Profile.channel_id, Profile.status))
+    assert dict(rows.all()) == {CHANNEL_A: "left", CHANNEL_B: "banned"}
 
 
 async def test_verifying_after_an_unban_makes_a_member(db: AsyncSession) -> None:
@@ -405,13 +406,13 @@ async def test_telegram_ban_is_never_shared_or_mirrored(
     assert result.decision.value == "approve"
 
 
-async def test_held_user_kicked_for_a_while_stays_held(db: AsyncSession) -> None:
+async def test_held_user_kicked_for_a_while_is_no_longer_held(db: AsyncSession) -> None:
     await _add(db, _profile(BANNED, status="held"))
     await handlers.on_chat_member(_temporary(ChatMemberMember, ChatMemberBanned), _context(_app()))
     await handlers.on_chat_member(
         _member_update(ChatMemberBanned, ChatMemberLeft), _context(_app())
     )
-    assert (await db.scalar(select(Profile.status))) == "held"
+    assert (await db.scalar(select(Profile.status))) == "left"
 
 
 # --- 5: no alert goes to another community -------------------------------------

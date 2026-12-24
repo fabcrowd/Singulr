@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -25,13 +26,14 @@ from singulr.services.client_ip import resolve_client_ip
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import hash_device_token, hash_fingerprint, hash_ip
-from singulr.services.identity import resolve_identity
+from singulr.services.admission import record_admission
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
 from singulr.services.reverification import (
     MEMBER_STATUSES,
     STATUS_APPROVED,
     STATUS_HELD,
+    STATUS_LEFT,
     get_profile,
     is_reverification_required,
 )
@@ -416,12 +418,15 @@ async def _store_profile(
     ip_hash: str,
     fingerprint_confidence: float | None,
 ) -> None:
-    """Create or refresh the user's profile for one device type.
+    """Create or refresh the user's profile for one device type in the token's chat.
 
     A held submission never overwrites a member's profile.
     """
     profile = await get_profile(
-        session, token_row.telegram_user_id, device_type=device_type
+        session,
+        token_row.telegram_user_id,
+        device_type=device_type,
+        channel_id=token_row.channel_id,
     )
     if profile is None:
         profile = Profile(
@@ -434,9 +439,15 @@ async def _store_profile(
         if profile.status in MEMBER_STATUSES:
             return
         profile.status = STATUS_HELD
-    elif is_reverification_required(profile) or profile.status in (STATUS_HELD, "banned"):
-        # "banned" here is left over from another community: the engine let them in.
+    elif is_reverification_required(profile) or profile.status in (
+        STATUS_HELD,
+        STATUS_LEFT,
+        "banned",
+    ):
+        # "banned" here is left over from a ban that lapsed: the engine let them in.
         profile.status = STATUS_APPROVED
+    if status == STATUS_HELD:
+        profile.held_at = datetime.now(UTC)
     profile.fingerprint_hash = fingerprint_hash
     profile.keystroke_profile = keystroke_profile
     profile.ip_hash = ip_hash
@@ -454,16 +465,21 @@ async def _withdraw_admission(
     telegram_user_id: int,
     device_type: str,
     *,
+    channel_id: int,
     previous_status: str | None,
 ) -> None:
     """Undo the approved status of a profile the bot did not admit.
 
     An admission that failed leaves an earlier member a member.
     """
-    profile = await get_profile(session, telegram_user_id, device_type=device_type)
+    profile = await get_profile(
+        session, telegram_user_id, device_type=device_type, channel_id=channel_id
+    )
     if profile is None:
         return
     profile.status = previous_status if previous_status in MEMBER_STATUSES else STATUS_HELD
+    if profile.status == STATUS_HELD:
+        profile.held_at = datetime.now(UTC)
     await session.commit()
 
 
@@ -674,7 +690,10 @@ async def submit(
 
     held = result.decision == Decision.PENDING
     previous = await get_profile(
-        session, token_row.telegram_user_id, device_type=body.device_type
+        session,
+        token_row.telegram_user_id,
+        device_type=body.device_type,
+        channel_id=token_row.channel_id,
     )
     previous_status = previous.status if previous else None
     await _store_profile(
@@ -706,19 +725,21 @@ async def submit(
             session,
             token_row.telegram_user_id,
             body.device_type,
+            channel_id=token_row.channel_id,
             previous_status=previous_status if effective_decision == "pending" else None,
         )
         return {"decision": effective_decision}
 
-    # Only a person who got in is linked, and published on chain as a member.
-    await resolve_identity(
+    await record_admission(
         session,
+        _chain,
         telegram_user_id=token_row.telegram_user_id,
+        channel_id=token_row.channel_id,
+        policy=policy,
         fingerprint_hash=fingerprint_hash,
         device_token_hash=device_token_hash,
+        publishable=not _is_fallback_visitor_id(body.visitor_id),
     )
-    if policy.network_registry_mode != "off" and not _is_fallback_visitor_id(body.visitor_id):
-        await _chain.register_fingerprint(fingerprint_hash, token_row.channel_id)
     return {"decision": "approve"}
 
 

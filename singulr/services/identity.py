@@ -16,8 +16,8 @@ from uuid import uuid4
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.config import get_settings
 from singulr.models import Ban, IPSession, Identity, IdentityMergeLog, MessageLog, Profile, VerificationToken
+from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -111,13 +111,6 @@ async def linked_accounts_for_user(
     return sorted(set(accounts))
 
 
-def of_this_chat(column, channel_id: int):
-    """Filter for rows of this chat. A row with no chat predates scoping: the primary's."""
-    if channel_id != get_settings().channel_id:
-        return column == channel_id
-    return or_(column == channel_id, column.is_(None), column == 0)
-
-
 async def is_known_in_chat(session: AsyncSession, telegram_user_id: int, channel_id: int) -> bool:
     """True when this chat has its own record of the account.
 
@@ -155,11 +148,15 @@ async def find_linked_members(
 
     Returns (user id, username, link) for accounts that share the banned
     account's device token, or both its fingerprint and its IP address.
+    Only this community's own records are compared.
     """
     own_bans = [Ban.channel_id == channel_id, Ban.status == "active"]
     evidence = [
         *await session.scalars(
-            select(Profile).where(Profile.telegram_user_id == telegram_user_id)
+            select(Profile).where(
+                Profile.telegram_user_id == telegram_user_id,
+                of_this_chat(Profile.channel_id, channel_id),
+            )
         ),
         *await session.scalars(
             select(Ban).where(Ban.telegram_user_id == telegram_user_id, *own_bans)
@@ -175,16 +172,8 @@ async def find_linked_members(
         links.append(Profile.device_token_hash.in_(tokens))
     if not links:
         return []
-    # A profile names one chat; earlier admissions elsewhere are in the sessions.
-    admitted_here = select(IPSession.telegram_user_id).where(
-        IPSession.channel_id == channel_id, IPSession.action.in_(["approve", "flag"])
-    )
     banned_here = select(Ban.telegram_user_id).where(
         Ban.telegram_user_id.is_not(None), *own_bans
-    )
-    # A profile with no chat predates channel scoping: it is the primary chat's.
-    unscoped = (
-        [Profile.channel_id.is_(None)] if channel_id == get_settings().channel_id else []
     )
     members = await session.scalars(
         select(Profile)
@@ -192,11 +181,7 @@ async def find_linked_members(
             Profile.status.in_(MEMBER_STATUSES),
             Profile.telegram_user_id != telegram_user_id,
             Profile.telegram_user_id.not_in(banned_here),
-            or_(
-                Profile.channel_id == channel_id,
-                *unscoped,
-                Profile.telegram_user_id.in_(admitted_here),
-            ),
+            of_this_chat(Profile.channel_id, channel_id),
             or_(*links),
         )
         .order_by(Profile.id)
@@ -210,7 +195,45 @@ async def find_linked_members(
                 member.username_snapshot,
                 "same browser" if by_token else "same device model and IP address",
             )
+    for account in await _admitted_without_a_record(session, channel_id, pairs, banned_here):
+        if account != telegram_user_id and account not in found:
+            found[account] = (account, None, "same device model and IP address")
     return list(found.values())
+
+
+async def _admitted_without_a_record(
+    session: AsyncSession, channel_id: int, pairs: set[tuple[str, str]], banned_here
+) -> list[int]:
+    """Members admitted here before each chat had its own profile row.
+
+    Such a row names one chat only, so this chat's own verification attempts are read.
+    """
+    if not pairs:
+        return []
+    has_row_here = select(Profile.telegram_user_id).where(
+        of_this_chat(Profile.channel_id, channel_id)
+    )
+    member_somewhere = select(Profile.telegram_user_id).where(
+        Profile.status.in_(MEMBER_STATUSES)
+    )
+    rows = await session.scalars(
+        select(IPSession.telegram_user_id)
+        .where(
+            IPSession.channel_id == channel_id,
+            IPSession.action.in_(["approve", "flag"]),
+            or_(
+                *[
+                    and_(IPSession.fingerprint_hash == fingerprint, IPSession.ip_hash == ip)
+                    for fingerprint, ip in pairs
+                ]
+            ),
+            IPSession.telegram_user_id.in_(member_somewhere),
+            IPSession.telegram_user_id.not_in(has_row_here),
+            IPSession.telegram_user_id.not_in(banned_here),
+        )
+        .order_by(IPSession.id)
+    )
+    return list(rows)
 
 
 async def backfill_identities(session: AsyncSession) -> int:

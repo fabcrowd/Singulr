@@ -25,6 +25,7 @@ async def test_ban_stamped_with_channel_and_shared(db_session: AsyncSession) -> 
     db_session.add(
         Profile(
             telegram_user_id=7101,
+            channel_id=71,
             fingerprint_hash="0x" + "71" * 32,
             keystroke_profile={},
             device_type="desktop",
@@ -59,6 +60,7 @@ async def test_opted_out_channel_ban_stamped_unshared(db_session: AsyncSession) 
     db_session.add(
         Profile(
             telegram_user_id=7201,
+            channel_id=72,
             fingerprint_hash="0x" + "72" * 32,
             keystroke_profile={},
             device_type="desktop",
@@ -100,6 +102,7 @@ async def test_reactivated_ban_restamps_channel_and_shared(db_session: AsyncSess
     db_session.add(
         Profile(
             telegram_user_id=7301,
+            channel_id=73,
             fingerprint_hash=fingerprint,
             keystroke_profile={},
             device_type="desktop",
@@ -126,6 +129,7 @@ async def test_record_ban_covers_one_account_only(db_session: AsyncSession) -> N
     db_session.add(
         Profile(
             telegram_user_id=7401,
+            channel_id=1,
             fingerprint_hash=shared_fp,
             keystroke_profile={},
             device_type="desktop",

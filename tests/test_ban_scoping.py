@@ -138,7 +138,7 @@ async def _bans(session: AsyncSession, *where: object) -> list[Ban]:
 
 
 async def _ban_in_both(session: AsyncSession) -> None:
-    await _add(session, _profile(BANNED))
+    await _add(session, _profile(BANNED), _profile(BANNED, channel_id=CHANNEL_B))
     await record_ban(session, telegram_user_id=BANNED, channel_id=CHANNEL_A)
     await record_ban(session, telegram_user_id=BANNED, channel_id=CHANNEL_B)
 
@@ -495,9 +495,9 @@ async def test_telegram_unban_overturns_this_community_only(use_db: AsyncSession
 
     assert {b.status for b in await _bans(use_db, Ban.channel_id == CHANNEL_A)} == {"overturned"}
     assert {b.status for b in await _bans(use_db, Ban.channel_id == CHANNEL_B)} == {"active"}
-    statuses = (await use_db.scalars(select(Profile.status))).all()
-    # The other community's ban is still active, so the account stays banned.
-    assert set(statuses) == {"banned"}
+    rows = (await use_db.execute(select(Profile.channel_id, Profile.status))).all()
+    # Out of this community; the other community's ban and row are untouched.
+    assert set(rows) == {(CHANNEL_A, "left"), (CHANNEL_B, "banned")}
 
 
 def test_chat_member_handler_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:

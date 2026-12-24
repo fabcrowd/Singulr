@@ -64,6 +64,7 @@ async def _setup_dual_device_user(
     session.add(
         Profile(
             telegram_user_id=telegram_user_id,
+            channel_id=42,
             fingerprint_hash=MOBILE_FP,
             keystroke_profile={"device_type": "mobile", "rhythm": [1.0, 1.1, 0.9]},
             device_type="mobile",
@@ -74,6 +75,7 @@ async def _setup_dual_device_user(
     session.add(
         Profile(
             telegram_user_id=telegram_user_id,
+            channel_id=42,
             fingerprint_hash=DESKTOP_FP,
             keystroke_profile={"device_type": "desktop", "rhythm": [1.0, 1.05, 0.95]},
             device_type="desktop",
@@ -196,6 +198,7 @@ async def test_single_device_user_ban_only_registers_one_fingerprint(
     db_session.add(
         Profile(
             telegram_user_id=7006,
+            channel_id=42,
             fingerprint_hash=DESKTOP_FP,
             keystroke_profile={"device_type": "desktop", "rhythm": []},
             device_type="desktop",

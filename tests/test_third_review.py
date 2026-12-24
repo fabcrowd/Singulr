@@ -477,7 +477,7 @@ def _command(chat_id: int, user_id: int, app: MagicMock, *, private: bool) -> tu
 
 
 async def _held_people(db: AsyncSession, count: int) -> None:
-    start = datetime(2026, 1, 1, tzinfo=UTC)
+    start = datetime.now(UTC) - timedelta(days=1)
     await _add(
         db,
         _channel(CHANNEL_B, ADMIN_B),
@@ -730,7 +730,7 @@ async def test_unban_then_join_and_verify_makes_a_member(
         _member_update(ChatMemberMember, ChatMemberBanned), _context(app)
     )
     await handlers.on_chat_member(_member_update(ChatMemberBanned, ChatMemberLeft), _context(app))
-    assert (await db.scalar(select(Profile.status))) == "held"
+    assert (await db.scalar(select(Profile.status))) == "left"
 
     await handlers.on_join_request(_join_request(BANNED), _context(app))
     token = await db.scalar(select(VerificationToken.token))

@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.config import VERIFICATION_SENTENCE
+from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.models import Ban, Profile, VerificationToken
 from singulr.services.hashing import hash_fingerprint, hash_ip
 from singulr.services.blockchain import ChainUnavailableError
@@ -624,8 +624,11 @@ async def test_reverify_updates_legacy_profile_channel(
     _mock_notify: AsyncMock,
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Re-verification backfills channel_id on profiles created before channel scoping."""
+    monkeypatch.setenv("CHANNEL_ID", "-1002000000222")
+    get_settings.cache_clear()
     db_session.add(
         Profile(
             telegram_user_id=335,
@@ -651,6 +654,7 @@ async def test_reverify_updates_legacy_profile_channel(
     assert profile is not None
     await db_session.refresh(profile)
     assert profile.channel_id == -1002000000222
+    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio

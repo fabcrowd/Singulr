@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from singulr.config import get_settings
 from singulr.models import Ban, MessageLog, Profile, StylometryProfile, VerificationToken
 from singulr.services.blockchain import ChainClient, ChainUnavailableError
+from singulr.services.chat_scope import of_this_chat
+from singulr.services.reverification import MEMBER_STATUSES, STATUS_LEFT
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.matching import RHYTHM_MAX_MEMBERS, RHYTHM_MIN_MEMBERS
 from singulr.services.stylometry import stylometry_similarity
@@ -30,6 +32,7 @@ _chain = ChainClient()
 # Key under which a sent alert is remembered in MessageLog.message_features.
 ALERT_MARK = "watcher_alert_ban"
 _MIN_MESSAGES = 5
+_NOT_PRESENT_STATUSES = ("banned", STATUS_LEFT)
 
 
 def _alert_key(ban: Ban) -> int:
@@ -67,7 +70,7 @@ async def mark_watcher_alerted(
     await session.commit()
 
 
-async def _fallback_hashes(session: AsyncSession) -> set[str]:
+async def fallback_hashes(session: AsyncSession) -> set[str]:
     """Hashes of the fallback ids (fb_), which many unrelated people share."""
     visitor_ids = await session.scalars(
         select(VerificationToken.bound_visitor_id).where(
@@ -80,8 +83,9 @@ async def _fallback_hashes(session: AsyncSession) -> set[str]:
 async def _corroborated_ban(session: AsyncSession, profile: Profile) -> Ban | None:
     """A ban this member matches by more than the fingerprint: its browser or address."""
     bans = await session.scalars(select(Ban).where(Ban.status == "active"))
+    chat = profile.channel_id or get_settings().channel_id
     for ban in bans:
-        if not ban.shared and ban.channel_id is not None and ban.channel_id != profile.channel_id:
+        if not ban.shared and ban.channel_id is not None and ban.channel_id != chat:
             continue
         if profile.device_token_hash and ban.device_token_hash == profile.device_token_hash:
             return ban
@@ -99,12 +103,15 @@ async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> lis
     # Without a contract every lookup fails; start-up has already said why.
     if not chain.reads_required or not chain.reads_available:
         return []
+    # One row per chat: each community hears about its own members only.
     profiles = (
-        await session.scalars(select(Profile).where(Profile.status != "banned"))
+        await session.scalars(
+            select(Profile).where(Profile.status.not_in(_NOT_PRESENT_STATUSES))
+        )
     ).all()
     matches: list[dict] = []
     seen: dict[str, bool] = {}
-    fallback = await _fallback_hashes(session)
+    fallback = await fallback_hashes(session)
     for profile in profiles:
         fingerprint = profile.fingerprint_hash
         if not fingerprint or fingerprint in fallback:
@@ -137,25 +144,38 @@ async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> lis
     return matches
 
 
-async def _member_channel_id(session: AsyncSession, telegram_user_id: int) -> int | None:
-    """Tenant channel the member verified for, if their profile is channel-scoped."""
-    return await session.scalar(
-        select(Profile.channel_id)
-        .where(
-            Profile.telegram_user_id == telegram_user_id,
-            Profile.channel_id.is_not(None),
+async def _member_channels(session: AsyncSession, telegram_user_id: int) -> list[int | None]:
+    """The chats to judge this writer in; [None] for one with no profile at all."""
+    rows = (
+        await session.execute(
+            select(Profile.channel_id, Profile.status)
+            .where(Profile.telegram_user_id == telegram_user_id)
+            .order_by(Profile.id)
         )
-        .limit(1)
+    ).all()
+    if not rows:
+        return [None]
+    channels = dict.fromkeys(
+        channel_id for channel_id, status in rows if status not in _NOT_PRESENT_STATUSES
     )
+    # A row with no chat is the primary's: judge that chat once.
+    if get_settings().channel_id in channels:
+        channels.pop(None, None)
+    return list(channels)
 
 
 async def _ban_writer(session: AsyncSession, ban: Ban) -> int | None:
     """The banned account. A shared fingerprint alone does not identify it."""
     if ban.telegram_user_id is not None:
         return ban.telegram_user_id
+    scope = [of_this_chat(Profile.channel_id, ban.channel_id)] if ban.channel_id else []
     return await session.scalar(
         select(Profile.telegram_user_id)
-        .where(Profile.fingerprint_hash == ban.fingerprint_hash, Profile.status == "banned")
+        .where(
+            Profile.fingerprint_hash == ban.fingerprint_hash,
+            Profile.status == "banned",
+            *scope,
+        )
         .limit(1)
     )
 
@@ -165,6 +185,7 @@ def _ban_is_nearest(
     ban_vector: dict,
     score: float,
     others: list[StylometryProfile],
+    writer: int,
 ) -> bool:
     """True when the member writes more like the banned account than like any member.
 
@@ -172,7 +193,8 @@ def _ban_is_nearest(
     """
     compared = 0
     for other in others:
-        if other.telegram_user_id == member.telegram_user_id:
+        # A banned person who is still a member elsewhere is in the pool too.
+        if other.telegram_user_id in (member.telegram_user_id, writer):
             continue
         if stylometry_similarity(member.feature_vector, other.feature_vector) >= score:
             return False
@@ -202,46 +224,60 @@ async def find_watcher_matches(
             select(StylometryProfile).order_by(StylometryProfile.last_updated.desc())
         )
     ).all()
+    # Banned in one chat changes nothing in another: a banned account that is still a
+    # member somewhere is still watched and counted there.
+    members_somewhere = set(
+        await session.scalars(
+            select(Profile.telegram_user_id).where(Profile.status.in_(MEMBER_STATUSES))
+        )
+    )
     members = [
         row
         for row in profiles
-        if row.telegram_user_id not in banned_user_ids and row.message_count >= _MIN_MESSAGES
+        if (
+            row.telegram_user_id not in banned_user_ids
+            or row.telegram_user_id in members_somewhere
+        )
+        and row.message_count >= _MIN_MESSAGES
     ]
 
     for member in members:
-
-        member_channel = await _member_channel_id(session, member.telegram_user_id)
-        for ban in bans:
-            if not ban.shared and ban.channel_id is not None and ban.channel_id != member_channel:
-                continue
-            writer = await _ban_writer(session, ban)
-            if writer is None:
-                continue
-            ban_stylo = await session.get(StylometryProfile, writer)
-            if not ban_stylo or ban_stylo.message_count < _MIN_MESSAGES:
-                continue
-
-            score = stylometry_similarity(member.feature_vector, ban_stylo.feature_vector)
-            if score >= settings.stylometry_similarity_threshold and _ban_is_nearest(
-                member, ban_stylo.feature_vector, score, members
-            ):
-                if await _already_alerted(
-                    session, member.telegram_user_id, _alert_key(ban), member_channel
+        for member_channel in await _member_channels(session, member.telegram_user_id):
+            for ban in bans:
+                if (
+                    not ban.shared
+                    and ban.channel_id is not None
+                    and ban.channel_id != (member_channel or settings.channel_id)
                 ):
                     continue
-                matches.append(
-                    {
-                        "user_id": member.telegram_user_id,
-                        "channel_id": member_channel,
-                        "ban_fingerprint": ban.fingerprint_hash,
-                        "score": score,
-                        "reason": "stylometry_match",
-                        "alert_key": _alert_key(ban),
-                        "banned_username": ban.username_snapshot,
-                        "banned_display_name": ban.display_name_snapshot,
-                    }
-                )
-                break
+                writer = await _ban_writer(session, ban)
+                if writer is None or writer == member.telegram_user_id:
+                    continue
+                ban_stylo = await session.get(StylometryProfile, writer)
+                if not ban_stylo or ban_stylo.message_count < _MIN_MESSAGES:
+                    continue
+
+                score = stylometry_similarity(member.feature_vector, ban_stylo.feature_vector)
+                if score >= settings.stylometry_similarity_threshold and _ban_is_nearest(
+                    member, ban_stylo.feature_vector, score, members, writer
+                ):
+                    if await _already_alerted(
+                        session, member.telegram_user_id, _alert_key(ban), member_channel
+                    ):
+                        continue
+                    matches.append(
+                        {
+                            "user_id": member.telegram_user_id,
+                            "channel_id": member_channel,
+                            "ban_fingerprint": ban.fingerprint_hash,
+                            "score": score,
+                            "reason": "stylometry_match",
+                            "alert_key": _alert_key(ban),
+                            "banned_username": ban.username_snapshot,
+                            "banned_display_name": ban.display_name_snapshot,
+                        }
+                    )
+                    break
 
     logger.info("Watcher found %d potential matches", len(matches))
     return matches

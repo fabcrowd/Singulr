@@ -11,7 +11,8 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import AppealRecord, Ban, Profile
 from singulr.services.blockchain import ChainClient
-from singulr.services.reverification import STATUS_HELD
+from singulr.services.chat_scope import of_this_chat
+from singulr.services.reverification import STATUS_LEFT
 
 BAN_STATUS_ACTIVE = "active"
 BAN_STATUS_OVERTURNED = "overturned"
@@ -123,26 +124,40 @@ async def local_unban(
                 if tx:
                     ban.chain_tx = tx
 
-    # Nobody has been let back in yet, so the profile is held, not a member's.
-    for user_id in {b.telegram_user_id for b in bans if b.telegram_user_id is not None}:
-        still_banned = await session.scalar(
-            select(Ban.id)
-            .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
-            .limit(1)
-        )
-        if still_banned is not None:
-            continue
-        profiles = await session.scalars(
-            select(Profile).where(
-                Profile.telegram_user_id == user_id, Profile.status == "banned"
-            )
-        )
-        for profile in profiles:
-            profile.status = STATUS_HELD
+    for ban in bans:
+        await _mark_left(session, ban)
 
     await session.commit()
     await session.refresh(bans[0])
     return bans[0]
+
+
+async def _mark_left(session: AsyncSession, ban: Ban) -> None:
+    """Nobody has been let back in yet: where the ban was, the person is out, not held.
+
+    A ban of one chat changes that chat's rows only. A ban without a chat was the
+    operator's, and changes the rows it had marked banned.
+    """
+    if ban.telegram_user_id is None:
+        return
+    query = select(Profile).where(Profile.telegram_user_id == ban.telegram_user_id)
+    if ban.channel_id:
+        query = query.where(of_this_chat(Profile.channel_id, ban.channel_id))
+    else:
+        query = query.where(Profile.status == "banned")
+    active = set(
+        await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.telegram_user_id == ban.telegram_user_id, Ban.status == BAN_STATUS_ACTIVE
+            )
+        )
+    )
+    primary = get_settings().channel_id
+    for profile in await session.scalars(query):
+        chat = profile.channel_id or primary
+        still_banned = None in active or 0 in active or chat in active
+        if not still_banned:
+            profile.status = STATUS_LEFT
 
 
 async def apply_decay(

@@ -174,6 +174,7 @@ async def test_pending_does_not_overwrite_approved_profile(
     db_session.add(
         Profile(
             telegram_user_id=6003,
+            channel_id=42,
             fingerprint_hash="0x" + "cd" * 32,
             keystroke_profile={},
             device_type="desktop",
@@ -614,6 +615,7 @@ async def test_failed_admission_elsewhere_keeps_an_existing_member(
     db_session.add(
         Profile(
             telegram_user_id=6023,
+            channel_id=42,
             fingerprint_hash="0x" + "cd" * 32,
             keystroke_profile={},
             device_type="desktop",
