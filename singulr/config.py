@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     channel_id: int = 0
     log_channel_id: int = 0
     public_base_url: str = "http://localhost:8000"
+    # Empty means api.telegram.org. Form: http://host:port/bot (the token is appended).
+    telegram_api_base_url: str = ""
 
     fingerprint_public_key: str = ""
     fingerprint_secret_key: str = ""

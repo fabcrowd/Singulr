@@ -668,7 +668,10 @@ def build_bot_application() -> Application:
     if not settings.bot_token:
         raise RuntimeError("BOT_TOKEN is required")
 
-    app = Application.builder().token(settings.bot_token).build()
+    builder = Application.builder().token(settings.bot_token)
+    if settings.telegram_api_base_url:
+        builder = builder.base_url(settings.telegram_api_base_url)
+    app = builder.build()
     app.add_handler(build_security_wizard_handler())
     app.add_handler(CommandHandler("cancel", security_cancel))
     app.add_handler(CommandHandler("help", help_command))
