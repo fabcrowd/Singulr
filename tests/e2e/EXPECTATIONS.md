@@ -128,5 +128,6 @@ Further rules:
 | X16 | Community A bans someone; that person joins community B | R10: never a bare DENY in B |
 | X17 | A stranger sends `/start` or `/verify` to the bot | no list of other communities' chats; no admin alert |
 | X18 | Chat titles and names with `_ * [ ] ( ) < > &` and 255 characters | every message is delivered; nothing is broken or injected |
-| X19 | Bot loses a right (Invite Users, Restrict Members) or is removed mid-flow | `ADMIT_FAILED` path: user told "under review", admins told what to tap |
+| X19 | Bot loses a right (Invite Users, Restrict Members) mid-flow | `ADMIT_FAILED` path: user told "under review", admins told what to tap. The user is never told "you are in" while they cannot take part |
+| X19b | Bot is removed from the protected chat mid-flow | user told the request could not be completed; the community's own installer is told once, in private, that the bot was removed and joiners are no longer checked; nothing is posted in any other community's chat |
 | X20 | App restarts while a join request is waiting | the user can still finish with their link, or gets a new one on the next request; no silent dead end |
