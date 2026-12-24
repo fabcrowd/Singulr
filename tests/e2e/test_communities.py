@@ -67,7 +67,9 @@ def test_x13_forged_callbacks_for_the_other_community(app, fake):
     for data in (f"permit_{ids}", f"approve_{ids}", f"deny_{ids}", f"ban_{ids}", f"details_{ids}"):
         said[data] = _forge(two.a, data, chat_id=two.a.alerts)
     for data in (f"setup_pv_{two.b.protected}", f"setup_ed_1_{two.b.protected}",
-                 f"setup_rm_ok_{two.b.protected}", f"sec_chan_{two.b.protected}"):
+                 f"setup_rm_ok_{two.b.protected}", f"sec_chan_{two.b.protected}",
+                 f"setup_link_{two.b.protected}", f"ban_cat_spam_{ids}",
+                 f"ban_sev_high_0_{ids}"):
         said[data] = _forge(two.a, data, chat_id=two.a.admin)
     refusals = ("Only", "expired")
     answered = {d: t for d, t in said.items() if any(

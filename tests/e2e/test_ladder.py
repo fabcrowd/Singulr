@@ -45,13 +45,20 @@ def community(app, fake):
 
 def test_e0_banned_account_asks_again(community, fake, web):
     banned = a.banned_in_browser(community, web)
-    # Telegram keeps a banned account out; an admin who lifts that leaves the bot's ban.
-    fake.set_member(community.protected, banned.user, by_user_id=community.admin, status="left")
-    since = len(fake.messages(community.alerts))
-    link = a.ask_to_join(community, banned.user)
-    visit = a.verify_in(_fresh(web, community, banned), link, a.DESKTOP, RETURN)
-    why = _why("E0/R1", banned, visit)
-    a.assert_outcome(community, banned.user, "DENY", why, since=since)
+    # Telegram keeps a banned account out. It can ask again only if the removed list was
+    # cleared without the bot hearing of it (an update older than 24 hours is dropped).
+    fake.set_member(
+        community.protected, banned.user, by_user_id=community.admin, status="left",
+        silent=True,
+    )
+    sent = len(a.dms(fake, banned.user))
+    assert a.request_join(community, banned.user)
+    fake.wait_for(
+        f"E0/R1: the request to be declined; {a.describe(community, banned.user)}",
+        lambda: banned.user not in fake.pending_requests(community.protected),
+    )
+    assert fake.member(community.protected, banned.user)["status"] != "member"
+    assert len(a.dms(fake, banned.user)) == sent, a.dms(fake, banned.user)
 
 
 def test_e1_same_browser(community, web):

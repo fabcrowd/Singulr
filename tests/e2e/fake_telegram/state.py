@@ -87,13 +87,23 @@ class State:
             self.has_photo.add(user_id)
         return dict(user)
 
-    def create_chat(self, chat_type: str, title: str, owner_id: int) -> dict:
+    def create_chat(
+        self,
+        chat_type: str,
+        title: str,
+        owner_id: int,
+        username: str | None = None,
+        join_by_request: bool = False,
+    ) -> dict:
         number = next(self._chat_ids)
         chat_id = -number - 5000 if chat_type == "group" else -1001000000000 - number
         self.chats[chat_id] = {
             "id": chat_id,
             "type": chat_type,
             "title": title,
+            "username": username,
+            "join_by_request": join_by_request,
+            "invite_links": {},
             "members": {owner_id: {"status": "creator"}},
             "pending": {},
             "bot_removed": False,
@@ -113,7 +123,10 @@ class State:
         chat = self.chats.get(chat_id)
         if chat is None:
             raise Refusal("chat.not_found")
-        return {"id": chat_id, "type": chat["type"], "title": chat["title"]}
+        ref = {"id": chat_id, "type": chat["type"], "title": chat["title"]}
+        if chat["username"]:
+            ref["username"] = chat["username"]
+        return ref
 
     def group(self, chat_id: int) -> dict:
         """A non-private chat the bot may still talk about."""
@@ -145,7 +158,7 @@ class State:
             result |= {"is_member": record["is_member"], "until_date": 0}
             result |= record["permissions"]
         elif status == "kicked":
-            result["until_date"] = 0
+            result["until_date"] = record.get("until_date", 0)
         return result
 
     def is_present(self, chat_id: int, user_id: int) -> bool:

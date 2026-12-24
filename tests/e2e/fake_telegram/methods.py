@@ -211,11 +211,36 @@ async def get_chat(state: State, params: dict) -> dict:
         "unlimited_gifts", "limited_gifts", "unique_gifts", "premium_subscription",
         "gifts_from_channels",
     )
+    # ChatFullInfo.join_by_request: "True, if all users directly joining the supergroup
+    # without using an invite link need to be approved by supergroup administrators."
+    if chat_id < 0 and state.chats[chat_id]["join_by_request"]:
+        ref["join_by_request"] = True
     return ref | {
         "accent_color_id": 0,
         "max_reaction_count": 11,
         "accepted_gift_types": {name: False for name in gifts},
     }
+
+
+@method("createChatInviteLink", "chat_id", "name", "creates_join_request")
+async def create_chat_invite_link(state: State, params: dict) -> dict:
+    chat_id = _int(params, "chat_id")
+    chat = state.group(chat_id)
+    if not state.bot_can(chat_id, "can_invite_users"):
+        raise Refusal("invite.not_enough_rights")
+    creates_join_request = bool(params.get("creates_join_request"))
+    link = f"https://t.me/+e2e{-chat_id}x{len(chat['invite_links']) + 1}"
+    chat["invite_links"][link] = creates_join_request
+    result = {
+        "invite_link": link,
+        "creator": state.user(state.bot_id),
+        "creates_join_request": creates_join_request,
+        "is_primary": False,
+        "is_revoked": False,
+    }
+    if params.get("name"):
+        result["name"] = params["name"]
+    return result
 
 
 @method("getChatMember", "chat_id", "user_id")

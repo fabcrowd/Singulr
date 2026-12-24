@@ -52,6 +52,16 @@ _RULE_LIST = [
         doc_quote=_JOIN_RIGHT,
     ),
     Rule(
+        "invite.not_enough_rights", 400,
+        "Bad Request: not enough rights to manage chat invite link",
+        doc_quote=(
+            "Use this method to create an additional invite link for a chat. The bot must "
+            "be an administrator in the chat for this to work and must have the "
+            "appropriate administrator rights."
+        ),
+        note="Which right (can_invite_users) and the wording are field knowledge.",
+    ),
+    Rule(
         "join.no_pending_request", 400, "Bad Request: HIDE_REQUESTER_MISSING",
         field_knowledge=True, note="Approve or decline with no pending request.",
     ),

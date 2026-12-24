@@ -48,7 +48,10 @@ def test_deny_tells_how_to_appeal(how, app, fake, web):
             fake, community.admin, f"deny_{community.protected}_{user}", "denied and banned",
             chat_id=community.alerts,
         )
-    a.assert_outcome(community, user, "DENY", how)
+    if how == "automatic-deny":
+        a.assert_outcome(community, user, "DENY", how)
+    else:  # the admin's own press adds replies to the alerts chat
+        assert fake.member(community.protected, user)["status"] == "kicked"
     told = a.dms(fake, user)[-1]
     assert "appeal" in (told + page_text).lower(), (
         f"DENY does not say how to appeal. Telegram DM: {told!r}; page: {page_text!r}"
@@ -88,7 +91,9 @@ def test_x3_forged_challenge_proof(app, fake):
 
 
 def test_x4_forged_forwarded_for_from_untrusted_peer(start_app):
-    app = start_app(TRUSTED_PROXY_IPS="")
+    # Uvicorn itself believes a loopback peer's header unless told otherwise, so the test's
+    # own address has to be made as untrusted as a remote one.
+    app = start_app(TRUSTED_PROXY_IPS="", FORWARDED_ALLOW_IPS="192.0.2.1")
     codes = [_status(app, harness.new_address()) for _ in range(40)]
     assert 429 in codes, (
         f"X4: 40 requests with 40 forged addresses were never limited, so the header of an "
@@ -232,7 +237,8 @@ def test_x12_non_admin_presses_admin_buttons(app, fake):
     short = f"{chat}_{held}"
     real = [f"permit_{short}", f"deny_{short}", f"details_{short}"]
     forged = [
-        f"approve_{short}", f"ban_{short}", "ban_sev_critical", "ban_cat_spam",
+        f"approve_{short}", f"ban_{short}", f"ban_sev_high_0_{short}",
+        f"ban_cat_spam_{short}",
         f"chatsetup_channel_{protected}", f"chatsetup_ops_{alerts}",
         f"chatsetup_log_{community.log}", f"chatsetup_skip_{alerts}",
     ]

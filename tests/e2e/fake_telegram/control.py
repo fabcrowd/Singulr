@@ -23,6 +23,8 @@ class ChatBody(BaseModel):
     type: str
     title: str
     owner_id: int
+    username: str | None = None
+    join_by_request: bool = False
 
 
 class BotMemberBody(BaseModel):
@@ -49,10 +51,20 @@ class PressBody(BaseModel):
 class ChatMemberBody(BaseModel):
     by_user_id: int
     status: str
+    until_date: int = 0
+    # The bot never hears of the change: "Incoming updates are stored on the server until
+    # the bot receives them either way, but they will not be kept longer than 24 hours."
+    silent: bool = False
 
 
 class UserRef(BaseModel):
     user_id: int
+    # The test's clock control: how long ago the person asked. No clock is patched.
+    age_seconds: int = 0
+
+
+class LinkJoinBody(UserRef):
+    invite_link: str
 
 
 def control_router(state: State) -> APIRouter:
@@ -84,7 +96,9 @@ def control_router(state: State) -> APIRouter:
     @router.post("/chats")
     async def create_chat(body: ChatBody) -> dict:
         user_or_404(body.owner_id)
-        return state.create_chat(body.type, body.title, body.owner_id)
+        return state.create_chat(
+            body.type, body.title, body.owner_id, body.username, body.join_by_request
+        )
 
     @router.put("/chats/{chat_id}/bot")
     async def set_bot_member(chat_id: int, body: BotMemberBody) -> dict:
@@ -113,7 +127,7 @@ def control_router(state: State) -> APIRouter:
             raise HTTPException(400, "already a member")
         if chat["members"].get(body.user_id, {}).get("status") == "kicked":
             raise HTTPException(400, RULES["join.user_banned"].description)
-        now = time.time()
+        now = time.time() - body.age_seconds
         chat["pending"][body.user_id] = now
         # "The bot must have the can_invite_users administrator right in the chat to
         # receive these updates."
@@ -127,6 +141,16 @@ def control_router(state: State) -> APIRouter:
             },
         )
         return {"delivered": delivered}
+
+    @router.post("/invite_links")
+    async def join_by_link(body: LinkJoinBody) -> dict:
+        """A person opens a link the bot made and taps Request to join."""
+        for chat_id, chat in state.chats.items():
+            if body.invite_link in chat["invite_links"]:
+                if not chat["invite_links"][body.invite_link]:
+                    raise HTTPException(400, "this link admits without a join request")
+                return await request_to_join(chat_id, body)
+        raise HTTPException(400, "unknown invite link")
 
     @router.get("/chats/{chat_id}/join_requests")
     async def pending_requests(chat_id: int) -> list[int]:
@@ -152,10 +176,13 @@ def control_router(state: State) -> APIRouter:
         record: dict = {"status": body.status}
         if body.status == "administrator":
             record["rights"] = {"can_manage_chat": True}
+        if body.status == "kicked":
+            record["until_date"] = body.until_date
         chat["members"][user_id] = record
         if body.status == "kicked":
             chat["pending"].pop(user_id, None)
-        state.member_changed(chat_id, user_id, old, body.by_user_id)
+        if not body.silent:
+            state.member_changed(chat_id, user_id, old, body.by_user_id)
         return state.member(chat_id, user_id)
 
     @router.post("/messages")

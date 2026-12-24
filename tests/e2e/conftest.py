@@ -203,6 +203,10 @@ class App:
         env = self.env()
         seen = harness.prove_env_isolation(self.tmp_path, env)
         assert seen.pop("env_file_present") is False, "a .env is visible to the app"
+        for name, check in (("CHANNEL_ID", "channel_id_unset"),
+                            ("LOG_CHANNEL_ID", "log_channel_unset")):
+            if name in self.overrides:  # set on purpose by this row
+                seen.pop(check)
         assert all(seen.values()), f"app settings differ from the harness environment: {seen}"
         if not env["DATABASE_URL"].startswith("sqlite"):
             if os.environ.get("PYTEST_XDIST_WORKER"):

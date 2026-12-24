@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import math
 import random
+import re
 import uuid
 from dataclasses import dataclass, field
 
@@ -20,7 +21,7 @@ from fake_telegram.client import BotMessage, FakeTelegramClient
 
 PROFILES = harness.PROFILES
 DESKTOP = PROFILES["desktop-chromium"]
-CATEGORIES = ("sec_cat_done", "sec_ib_done", "sec_soc_done", "sec_auto_pending", "sec_confirm_yes")
+LINK_IN_TEXT = re.compile(r"https://t\.me/\+\S+")
 END_STATES = "#success:not(.hidden), #pending:not(.hidden), #blocked:not(.hidden)"
 SHOWN = "document.querySelector('.state:not(.hidden)').id"
 OK_ENV = {
@@ -54,6 +55,42 @@ class Community:
     alerts: int = 0
     log: int = 0
     app_url: str = ""
+    invite: str = ""  # the invite link the bot made for the admin
+
+
+def wizard_steps(preset: str) -> tuple[str, ...]:
+    """The buttons of /security; Strict has no automation question."""
+    automation = () if preset == "strict" else ("sec_auto_pending",)
+    return (
+        f"sec_preset_{preset}", "sec_net_read_write", "sec_soc_done", *automation,
+        "sec_confirm_yes",
+    )
+
+
+def offered(fake: FakeTelegramClient, chat_id: int, prefix: str) -> str:
+    """The callback data the bot's newest keyboard offers that starts with the prefix."""
+    def find():
+        return next(
+            (d for d in reversed(buttons(fake, chat_id)) if d.startswith(prefix)), None
+        )
+
+    return fake.wait_for(
+        f"a button {prefix}... in chat {chat_id}; offered: {buttons(fake, chat_id)[-12:]}", find
+    )
+
+
+def invite_link(fake: FakeTelegramClient, admin: int, after: int = 0) -> str:
+    """The newest invite link the bot sent the admin after `after` messages."""
+    def find():
+        for message in reversed(fake.messages(admin)[after:]):
+            found = LINK_IN_TEXT.search(message.text)
+            if found:
+                return found.group()
+        return None
+
+    return fake.wait_for(
+        f"an invite link; last: {[m.text[:200] for m in fake.messages(admin)[-3:]]}", find
+    )
 
 
 def rights_for(chat_type: str) -> tuple[str, ...]:
@@ -106,8 +143,13 @@ def install(
     preset: str | None = "balanced",
     admin_name: str = "Morgan",
     short: str = "Harbor",
+    alerts_chat: bool = True,
 ) -> Community:
-    """An admin installs through the bot's buttons; `preset=None` leaves the wizard unanswered."""
+    """An admin installs through the bot's buttons; `preset=None` leaves the wizard unanswered.
+
+    With `alerts_chat=False` nothing is attached, `alerts` is the admin's private chat and
+    the policy stays at the default.
+    """
     admin = fake.create_user(admin_name, username=f"{admin_name.lower()}_boss", language_code="en")
     fake.send(admin, "/start")
     fake.wait_for(f"the bot's answer to /start to {admin}", lambda: fake.messages(admin))
@@ -116,20 +158,28 @@ def install(
     fake.set_bot(protected, by_user_id=admin, rights=rights_for(chat_type))
     press_and_wait(fake, admin, f"chatsetup_channel_{protected}", "protected channel")
 
-    alerts = fake.create_chat("supergroup", f"{short} Staff", owner_id=admin)
-    fake.set_bot(alerts, by_user_id=admin)
-    press_and_wait(fake, admin, f"chatsetup_ops_{alerts}", "Admin alerts group")
+    alerts = admin
+    if alerts_chat:
+        alerts = fake.create_chat("supergroup", f"{short} Staff", owner_id=admin)
+        fake.set_bot(alerts, by_user_id=admin)
+        press_and_wait(fake, admin, f"chatsetup_ops_{alerts}", "Admin alerts group")
+    else:
+        preset = None
 
     log = fake.create_chat("channel", f"{short} Audit", owner_id=admin)
     fake.set_bot(log, by_user_id=admin, rights=("can_post_messages",))
     press_and_wait(fake, admin, f"chatsetup_log_{log}", "Log chat")
 
+    before = len(fake.messages(admin))
     if preset is not None:
-        for data in (f"sec_preset_{preset}", "sec_evasion_high_only", "sec_ops_admin",
-                     "sec_net_read_write", *CATEGORIES):
+        for data in wizard_steps(preset):
             press(fake, admin, data)
         fake.wait_for_message(admin, "Security settings saved")
-    return Community(fake, chat_type, title, admin, protected, alerts, log)
+    else:
+        fake.send(admin, "/setup")
+        press(fake, admin, f"setup_link_{protected}")
+    link = invite_link(fake, admin, before)
+    return Community(fake, chat_type, title, admin, protected, alerts, log, invite=link)
 
 
 def new_user(fake: FakeTelegramClient, first_name: str = "Alex", **kwargs) -> int:
@@ -146,11 +196,18 @@ def user_for(fake: FakeTelegramClient, persona: harness.Persona) -> int:
     )
 
 
+def request_join(community: Community, user: int, *, age_seconds: int = 0) -> bool:
+    """Ask to join, through the bot's invite link when the install produced one."""
+    if community.invite:
+        return community.fake.join_by_link(community.invite, user, age_seconds=age_seconds)
+    return community.fake.request_to_join(community.protected, user, age_seconds=age_seconds)
+
+
 def ask_to_join(community: Community, user: int) -> str:
     """Request to join and return the verification link the bot sends."""
     fake = community.fake
     before = len(fake.messages(user))
-    assert fake.request_to_join(community.protected, user), "the bot was not told about the request"
+    assert request_join(community, user), "the bot was not told about the request"
     invite = wait_new(fake, user, before, "Finish joining")
     assert len(invite.links) == 1, f"the invite has {len(invite.links)} links: {invite.text!r}"
     return invite.links[0]
@@ -252,8 +309,13 @@ def ban_from_note(community: Community, user: int) -> None:
     press_and_wait(
         fake, admin, f"ban_{community.protected}_{user}", "choose category", chat_id=alerts
     )
-    press_and_wait(fake, admin, "ban_cat_spam", "choose severity", chat_id=alerts)
-    press_and_wait(fake, admin, "ban_sev_high", "permanently banned", chat_id=alerts)
+    press_and_wait(
+        fake, admin, offered(fake, alerts, "ban_cat_spam_"), "choose severity", chat_id=alerts
+    )
+    press_and_wait(
+        fake, admin, offered(fake, alerts, "ban_sev_high_"), "permanently banned",
+        chat_id=alerts,
+    )
     assert fake.member(community.protected, user)["status"] == "kicked", "the Ban did not ban"
 
 

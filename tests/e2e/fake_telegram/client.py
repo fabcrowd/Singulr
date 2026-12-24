@@ -70,8 +70,22 @@ class FakeTelegramClient:
         }
         return self._call("POST", "/users", json=body)["id"]
 
-    def create_chat(self, chat_type: str, title: str, *, owner_id: int) -> int:
-        body = {"type": chat_type, "title": title, "owner_id": owner_id}
+    def create_chat(
+        self,
+        chat_type: str,
+        title: str,
+        *,
+        owner_id: int,
+        username: str | None = None,
+        join_by_request: bool = False,
+    ) -> int:
+        body = {
+            "type": chat_type,
+            "title": title,
+            "owner_id": owner_id,
+            "username": username,
+            "join_by_request": join_by_request,
+        }
         return self._call("POST", "/chats", json=body)["id"]
 
     def set_bot(
@@ -85,9 +99,13 @@ class FakeTelegramClient:
         body = {"by_user_id": by_user_id, "status": status, "rights": list(rights)}
         return self._call("PUT", f"/chats/{chat_id}/bot", json=body)
 
-    def request_to_join(self, chat_id: int, user_id: int) -> bool:
-        body = {"user_id": user_id}
+    def request_to_join(self, chat_id: int, user_id: int, *, age_seconds: int = 0) -> bool:
+        body = {"user_id": user_id, "age_seconds": age_seconds}
         return self._call("POST", f"/chats/{chat_id}/join_requests", json=body)["delivered"]
+
+    def join_by_link(self, invite_link: str, user_id: int, *, age_seconds: int = 0) -> bool:
+        body = {"invite_link": invite_link, "user_id": user_id, "age_seconds": age_seconds}
+        return self._call("POST", "/invite_links", json=body)["delivered"]
 
     def pending_requests(self, chat_id: int) -> list[int]:
         return self._call("GET", f"/chats/{chat_id}/join_requests")
@@ -115,8 +133,14 @@ class FakeTelegramClient:
         }
         return self._call("POST", "/callbacks", json=body)
 
-    def set_member(self, chat_id: int, user_id: int, *, by_user_id: int, status: str) -> dict:
-        body = {"by_user_id": by_user_id, "status": status}
+    def set_member(
+        self, chat_id: int, user_id: int, *, by_user_id: int, status: str, until_date: int = 0,
+        silent: bool = False,
+    ) -> dict:
+        body = {
+            "by_user_id": by_user_id, "status": status, "until_date": until_date,
+            "silent": silent,
+        }
         return self._call("PUT", f"/chats/{chat_id}/members/{user_id}", json=body)
 
     def messages(self, chat_id: int) -> list[BotMessage]:

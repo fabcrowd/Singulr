@@ -229,7 +229,7 @@ def test_join_request_while_the_app_is_down(name, app, fake, web):
     community = a.install(fake, CHAT_OF[name])
     user = a.user_for(fake, persona)
     app.stop()
-    assert fake.request_to_join(community.protected, user), "the fake did not queue the request"
+    assert a.request_join(community, user), "the fake did not queue the request"
     app.start()
     try:
         link = a.wait_new(fake, user, 0, "Finish joining").links[0]
