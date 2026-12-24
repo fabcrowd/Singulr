@@ -41,8 +41,9 @@ ROLE_LABELS = {
     ROLE_LOG: "Log chat",
 }
 
+# The primary chat (channel_id) comes from configuration only: it inherits every old
+# record that names no chat, so it is never guessed from the stored chats.
 _ROLE_SETTINGS_ATTR = {
-    ROLE_CHANNEL: "channel_id",
     ROLE_OPS: "admin_ops_chat_id",
     ROLE_LOG: "log_channel_id",
 }

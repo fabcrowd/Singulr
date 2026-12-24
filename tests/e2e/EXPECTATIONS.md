@@ -8,12 +8,16 @@ evader counts before and after (`docs/BALANCE.md`).
 
 | Name | Telegram state | What the admins get | What the user is told |
 |------|----------------|---------------------|-----------------------|
-| ADMIT | member (a supergroup member is not restricted) | nothing that asks for action | you are in |
-| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | you are in |
+| ADMIT | member. The bot restricts nobody and lifts no restriction: a mute set by an admin stays | nothing that asks for action | they passed and are being let in |
+| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | they passed and are being let in |
 | HOLD | not a member, join request still open | one card with Approve, Deny & Ban and Details | under review |
 | DENY | join request declined, banned from the chat | one record with Details | not admitted, and how to appeal |
 
 "Admitted" in every table means the Telegram state, never only what the page showed.
+The bot messages a person before it approves their join request, because Telegram refuses a message to a requester
+once the request is processed. That message therefore says they passed and are being let in; it never says they are in.
+An admin's install needs one chat: the protected one. An alerts group, a log chat and `/security` are optional, and
+the invite link is handed over as soon as the protected chat is registered.
 The default policy (no `/security` run) behaves as the balanced preset.
 
 ## What each signal is worth
@@ -128,6 +132,6 @@ Further rules:
 | X16 | Community A bans someone; that person joins community B | R10: never a bare DENY in B |
 | X17 | A stranger sends `/start` or `/verify` to the bot | no list of other communities' chats; no admin alert |
 | X18 | Chat titles and names with `_ * [ ] ( ) < > &` and 255 characters | every message is delivered; nothing is broken or injected |
-| X19 | Bot loses a right (Invite Users, Restrict Members) mid-flow | `ADMIT_FAILED` path: user told "under review", admins told what to tap. The user is never told "you are in" while they cannot take part |
+| X19 | Bot loses the Invite Users right mid-flow | `ADMIT_FAILED` path: user told "under review", admins told what to tap. The user is never told "you are in" while they are not in the chat. Losing Ban Users does not stop admissions; a ban then fails with a message that names the switch |
 | X19b | Bot is removed from the protected chat mid-flow | user told the request could not be completed; the community's own installer is told once, in private, that the bot was removed and joiners are no longer checked; nothing is posted in any other community's chat |
 | X20 | App restarts while a join request is waiting | the user can still finish with their link, or gets a new one on the next request; no silent dead end |

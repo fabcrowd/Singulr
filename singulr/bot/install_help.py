@@ -34,9 +34,12 @@ def missing_rights(member, chat_type: str) -> list[str]:
 
 def rights_text(title: str, missing: list[str]) -> str:
     """Which switch to turn on, and where."""
+    effect = "Without this I cannot check new members."
+    if missing == ["Ban Users"]:
+        effect = "Without this I can check new members but cannot ban anyone."
     return (
         f'In "{title}" I am missing: {" and ".join(missing)}.\n'
-        "Without this I cannot check new members.\n"
+        f"{effect}\n"
         f'Open "{title}", tap its name, tap Administrators, tap me. '
         "Turn it on and save. Then send /setup to check again."
     )

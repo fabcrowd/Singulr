@@ -17,6 +17,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.models import Ban, IPSession, Identity, IdentityMergeLog, MessageLog, Profile, VerificationToken
+from singulr.services.markers import is_logged_message
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES
 
@@ -122,6 +123,7 @@ async def is_known_in_chat(session: AsyncSession, telegram_user_id: int, channel
             .where(
                 model.telegram_user_id == telegram_user_id,
                 of_this_chat(model.channel_id, channel_id),
+                *([is_logged_message()] if model is MessageLog else []),
             )
             .limit(1)
         )

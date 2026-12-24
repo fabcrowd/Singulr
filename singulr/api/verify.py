@@ -475,6 +475,8 @@ async def _store_profile(
         profile.status = STATUS_APPROVED
     if status == STATUS_HELD:
         profile.held_at = datetime.now(UTC)
+    # A new check starts a new wait: no admin has been told about it yet.
+    profile.announced_at = None
     profile.fingerprint_hash = fingerprint_hash
     profile.keystroke_profile = keystroke_profile
     profile.ip_hash = ip_hash

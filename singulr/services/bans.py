@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +16,7 @@ from singulr.services.channel_policy import EffectivePolicy, get_effective_chann
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.stylometry import stylometry_hash
+from singulr.services.waiting import forget_waiting
 
 _chain = ChainClient()
 
@@ -65,6 +68,8 @@ async def _upsert_ban_for_fingerprint(
         if existing.status != BAN_STATUS_ACTIVE:
             existing.status = BAN_STATUS_ACTIVE
             existing.overturned_at = None
+            # A new ban from now on. Whole seconds, as the database's own times are.
+            existing.banned_at = datetime.now(UTC).replace(microsecond=0)
             existing.reason = reason
             existing.category = category.value
             existing.severity = severity.value
@@ -212,6 +217,8 @@ async def record_ban(
     A community's ban uses only its own profile rows; devices known only from another
     community are left out. The operator's ban (``channel_id`` 0) covers every row.
     """
+    # A banned person no longer waits. Committed with the ban below.
+    await forget_waiting(session, channel_id, telegram_user_id)
     if share:
         await _categorise_telegram_bans(
             session,

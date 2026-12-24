@@ -10,13 +10,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram import ChatPermissions, User
+from telegram import User
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, TimedOut
 
 from singulr.bot.handlers import apply_verification_decision, on_callback, on_join_request
 from singulr.config import get_settings
-from singulr.copy.member import APPROVE_DM, PENDING_DM
+from singulr.copy.member import ADMIN_APPROVED_DM, ADMIT_FAILED_DM, PASSED_DM
 from singulr.models import Ban, IPSession, Profile
 from singulr.services import join_velocity
 from singulr.services.bans import record_ban
@@ -205,11 +205,11 @@ async def test_approve_still_logs_when_alerts_and_log_share_a_chat(
     assert "VERIFIED" in line["text"]
 
 
-# 1. Lifting restrictions
+# 1. Restrictions
 
 
 @pytest.mark.asyncio
-async def test_grant_access_passes_every_permission() -> None:
+async def test_grant_access_leaves_a_restriction_as_it_is() -> None:
     app = _app()
     app.bot.get_chat_member = AsyncMock(
         return_value=MagicMock(status=ChatMemberStatus.RESTRICTED, is_member=True)
@@ -217,8 +217,7 @@ async def test_grant_access_passes_every_permission() -> None:
 
     await grant_access(app, CHANNEL, USER)
 
-    permissions = app.bot.restrict_chat_member.await_args.kwargs["permissions"]
-    assert permissions == ChatPermissions.all_permissions()
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -320,7 +319,7 @@ async def test_flag_admits_and_sends_one_note(bot_db: AsyncSession) -> None:
     await drain_alerts()
     assert result == "flag"
     app.bot.approve_chat_join_request.assert_awaited_once()
-    assert _sent(app, USER)[0]["text"].startswith(APPROVE_DM)
+    assert _sent(app, USER)[0]["text"].startswith(f"{PASSED_DM} I am letting you into Test now.")
     (note,) = _sent(app, OPS)
     assert "Elevated risk" in note["text"]
     assert "verified from this IP" in note["text"] or "Ip velocity" in note["text"]
@@ -366,7 +365,8 @@ def _call_log(app: MagicMock) -> list[str]:
 
     async def send(**kwargs) -> None:
         if kwargs["chat_id"] == USER:
-            log.append("in" if kwargs["text"].startswith(APPROVE_DM) else kwargs["text"])
+            early = kwargs["text"].startswith((PASSED_DM, ADMIN_APPROVED_DM))
+            log.append("told" if early else kwargs["text"])
 
     join = app.bot.approve_chat_join_request.side_effect
 
@@ -403,8 +403,8 @@ async def test_admitted_dm_is_sent_before_approving(bot_db: AsyncSession, path: 
         await _decide(app, path)
 
     await drain_alerts()
-    # An admin's tap promises nothing until the request is really approved.
-    assert log == (["approve", "in"] if path.endswith("_") else ["in", "approve"])
+    # Told while Telegram still delivers, and nothing after the approval.
+    assert log == ["told", "approve"]
 
 
 @pytest.mark.asyncio
@@ -424,7 +424,7 @@ async def test_failed_admission_corrects_the_dm(bot_db: AsyncSession, path: str)
         await _decide(app, path)
 
     await drain_alerts()
-    assert log == ([PENDING_DM] if path.endswith("_") else ["in", PENDING_DM])
+    assert log == ["told", ADMIT_FAILED_DM]
 
 
 # 7. Held users keep their evidence

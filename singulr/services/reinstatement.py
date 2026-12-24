@@ -188,6 +188,50 @@ async def apply_decay(
     return expired
 
 
+async def pending_appeals(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> list[AppealRecord]:
+    """This person's undecided appeals about bans of this chat, newest first."""
+    rows = await session.scalars(
+        select(AppealRecord)
+        .join(Ban, Ban.id == AppealRecord.ban_id)
+        .where(
+            AppealRecord.telegram_user_id == telegram_user_id,
+            AppealRecord.status == APPEAL_STATUS_PENDING,
+            Ban.channel_id == channel_id,
+        )
+        .order_by(AppealRecord.id.desc())
+    )
+    return list(rows.all())
+
+
+async def current_ban_since(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> datetime | None:
+    """When the ban now in force in this chat began; None when there is none."""
+    # A ban holds one row per device: the oldest active one is when it began.
+    since = await session.scalar(
+        select(Ban.banned_at)
+        .where(
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.channel_id == channel_id,
+            Ban.status == BAN_STATUS_ACTIVE,
+        )
+        .order_by(Ban.banned_at)
+        .limit(1)
+    )
+    # SQLite returns naive UTC timestamps.
+    return since.replace(tzinfo=since.tzinfo or UTC) if since else None
+
+
+def predates(appeal: AppealRecord, ban_since: datetime | None) -> bool:
+    """True when the appeal is older than this ban, so is not about it."""
+    if ban_since is None:
+        return False
+    asked = appeal.created_at.replace(tzinfo=appeal.created_at.tzinfo or UTC)
+    return asked < ban_since
+
+
 async def create_appeal(
     session: AsyncSession,
     *,

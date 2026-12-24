@@ -90,7 +90,30 @@ class Profile(Base):
     status: Mapped[str] = mapped_column(String(32), default="approved")
     # When the person was last held here; NULL rows count from created_at.
     held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When an admin really received word that this person waits; empty until then.
+    announced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WaitingPerson(Base):
+    """A person who waits for an admin and has no profile: no link, or asked too late."""
+
+    __tablename__ = "waiting_people"
+    __table_args__ = (
+        UniqueConstraint("telegram_user_id", "channel_id", name="uq_waiting_people_user_chat"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(16))
+    # As shown when the person was recorded.
+    name: Mapped[str] = mapped_column(String(256), default="")
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    announced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Ban(Base):

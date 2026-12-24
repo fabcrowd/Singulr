@@ -439,7 +439,8 @@ async def test_role_callback_assigns_role_and_updates_settings(session_factory) 
     async with session_factory() as session:
         row = await session.get(ChatRole, CHANNEL_CHAT_ID)
     assert row.role == ROLE_CHANNEL
-    assert get_settings().channel_id == CHANNEL_CHAT_ID
+    # The primary chat comes from configuration only; registering a chat never sets it.
+    assert get_settings().channel_id == 0
     update.callback_query.message.reply_text.assert_awaited()
 
 

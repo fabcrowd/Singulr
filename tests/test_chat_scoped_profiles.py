@@ -86,7 +86,7 @@ async def _verify(
 
 
 async def _held(chat: int) -> list[int]:
-    return [user_id for _, user_id, _ in await handlers._held_people([chat])]
+    return [person.user_id for person in await handlers._held_people([chat])]
 
 
 async def _statuses(session: AsyncSession, user_id: int) -> dict[int | None, str]:
@@ -190,13 +190,12 @@ async def test_approving_someone_who_no_longer_waits(db: AsyncSession, prefix: s
     assert await _held(CHANNEL_A) == []
 
 
-@pytest.mark.parametrize(
-    ("days", "listed"), [(13, True), (15, False)], ids=["recent", "expired"]
-)
-async def test_old_held_entries_drop_out(db: AsyncSession, days: int, listed: bool) -> None:
+@pytest.mark.parametrize("days", [13, 15], ids=["recent", "old"])
+async def test_held_entries_of_any_age_are_listed(db: AsyncSession, days: int) -> None:
+    # Old requests are closed by the daily clean-up, never hidden.
     created = datetime.now(UTC) - timedelta(days=days)
     await _add(db, _profile(BANNED, status="held", created_at=created))
-    assert await _held(CHANNEL_A) == ([BANNED] if listed else [])
+    assert await _held(CHANNEL_A) == [BANNED]
 
 
 async def test_held_again_counts_from_the_new_attempt(db: AsyncSession) -> None:

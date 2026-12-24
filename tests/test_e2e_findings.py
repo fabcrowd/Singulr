@@ -521,11 +521,10 @@ async def test_an_unrestricted_member_needs_no_restriction_call() -> None:
     app.bot.restrict_chat_member.assert_not_awaited()
 
 
-async def test_a_restriction_that_cannot_be_lifted_is_not_an_admission() -> None:
+async def test_a_restricted_member_is_admitted_as_they_are() -> None:
     app = _stateful_app("left", "restricted")
-    app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
-    with pytest.raises(BadRequest):
-        await grant_access(app, CHANNEL_A, 1)
+    await grant_access(app, CHANNEL_A, 1)
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 async def test_a_person_not_in_the_chat_after_approval_is_not_admitted() -> None:
@@ -549,26 +548,15 @@ async def _auto_admit(app: MagicMock) -> str:
     return result
 
 
-@pytest.mark.parametrize(
-    "app_kwargs",
-    [
-        {"before": "restricted", "after": "restricted", "is_member": False},
-        {"before": "left", "after": "member", "invite": False},
-    ],
-    ids=["already_restricted", "no_invite_right"],
-)
-async def test_nobody_is_told_you_are_in_before_it_is_sure(
-    db: AsyncSession, app_kwargs: dict
-) -> None:
-    app = _stateful_app(**app_kwargs)
-    app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
-    if app_kwargs.get("invite") is False:
-        app.bot.approve_chat_join_request.side_effect = BadRequest("Not enough rights")
+async def test_nobody_is_told_you_are_in_before_it_is_sure(db: AsyncSession) -> None:
+    app = _stateful_app("left", "member", invite=False)
+    app.bot.approve_chat_join_request.side_effect = BadRequest("Not enough rights")
 
     assert await _auto_admit(app) == "pending"
 
-    assert len(_dms(app, 1)) == 1
-    assert _dms(app, 1)[0].startswith("Verification under review")
+    early, followup = _dms(app, 1)
+    assert early.startswith("You passed the check. I am letting you into Harbor now.")
+    assert followup == "I could not let you in yet. The admins have been told and will sort it out."
 
 
 async def test_the_sure_admission_is_told_while_telegram_still_delivers(
@@ -677,7 +665,7 @@ async def test_a_member_who_leaves_becomes_left(db: AsyncSession) -> None:
     assert set(rows) == {(CHANNEL_A, "left"), (CHANNEL_B, "approved")}
 
 
-async def test_approving_a_vanished_request_says_nothing_to_the_person(
+async def test_approving_a_vanished_request_never_says_they_are_in(
     db: AsyncSession,
 ) -> None:
     await _add(db, _profile(BANNED, status="held"))
@@ -687,7 +675,11 @@ async def test_approving_a_vanished_request_says_nothing_to_the_person(
 
     await handlers.on_callback(update, context)
 
-    assert [chat for chat, _ in _sent(app) if chat == BANNED] == []
+    # The request is only known to be gone once the approval fails.
+    assert [text for chat, text in _sent(app) if chat == BANNED] == [
+        "An admin approved your request. I am letting you into Harbor now.",
+        "I could not let you in yet. The admins have been told and will sort it out.",
+    ]
 
 
 async def test_a_denial_records_the_attempts_own_device(db: AsyncSession) -> None:

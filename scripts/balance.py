@@ -130,6 +130,8 @@ class FakeBot:
 
     async def ban_chat_member(self, **kwargs) -> None:
         self._record("ban", **kwargs)
+        # Bot API banChatMember: "the user will not be able to return to the chat on their own".
+        self.members.discard((kwargs["chat_id"], kwargs["user_id"]))
 
     async def get_chat_member(self, chat_id=None, user_id=None):
         if user_id == ADMIN_ID:

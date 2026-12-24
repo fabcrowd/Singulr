@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, call
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram import ChatPermissions
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, TimedOut
 
@@ -64,24 +63,15 @@ def _record_order(app: MagicMock, *names: str) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_grant_access_approves_then_lifts_restriction() -> None:
+async def test_grant_access_approves_and_leaves_a_restriction() -> None:
     app = _mock_app(after=ChatMemberStatus.RESTRICTED)
-    order = _record_order(app, "approve_chat_join_request", "restrict_chat_member")
 
     await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.approve_chat_join_request.assert_awaited_once_with(
         chat_id=CHANNEL_ID, user_id=USER_ID
     )
-    app.bot.restrict_chat_member.assert_awaited_once()
-    kwargs = app.bot.restrict_chat_member.await_args.kwargs
-    assert kwargs["chat_id"] == CHANNEL_ID
-    assert kwargs["user_id"] == USER_ID
-    assert kwargs["permissions"] == ChatPermissions.all_permissions()
-    assert [c[0] for c in order.mock_calls] == [
-        "approve_chat_join_request",
-        "restrict_chat_member",
-    ]
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -101,7 +91,7 @@ async def test_grant_access_skips_approve_for_restricted_member() -> None:
     await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.approve_chat_join_request.assert_not_awaited()
-    app.bot.restrict_chat_member.assert_awaited_once()
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -132,15 +122,6 @@ async def test_grant_access_propagates_approve_error() -> None:
         await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.restrict_chat_member.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_grant_access_propagates_restrict_error() -> None:
-    app = _mock_app(after=ChatMemberStatus.RESTRICTED)
-    app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
-
-    with pytest.raises(BadRequest):
-        await grant_access(app, CHANNEL_ID, USER_ID)
 
 
 @pytest.mark.asyncio
@@ -195,6 +176,9 @@ async def test_approve_decision_alerts_ops_when_admission_fails(
     log_ops = AsyncMock(side_effect=landed)
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant)
     monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
+    letting_in, failed = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
+    monkeypatch.setattr("singulr.bot.handlers.notify_admit_failed", failed)
     monkeypatch.setattr("singulr.bot.handlers.log_to_channel", log_channel)
     monkeypatch.setattr("singulr.bot.handlers.log_to_ops_channel", log_ops)
     monkeypatch.setattr(
@@ -213,10 +197,11 @@ async def test_approve_decision_alerts_ops_when_admission_fails(
     assert result == "pending"
     log_ops.assert_awaited_once()
     assert log_ops.await_args.args[1] == "ADMIT_FAILED"
-    assert notify.await_args_list == [
-        call(app, 5002, approved=True, channel_id=100),
-        call(app, 5002, approved=False, held=True),
+    assert letting_in.await_args_list == [
+        call(app, 100, 5002, by_admin=False, with_link=True)
     ]
+    assert failed.await_args_list == [call(app, 5002)]
+    notify.assert_not_awaited()
     log_channel.assert_awaited_once()
     assert log_channel.await_args.args[1] == "ADMIT_FAILED"
     assert log_channel.await_args.args[2] == log_ops.await_args.kwargs["body"]
@@ -227,7 +212,13 @@ async def test_approve_decision_alerts_ops_when_admission_fails(
 async def test_apply_verification_decision_returns_effective_decision(
     monkeypatch: pytest.MonkeyPatch, decision: str
 ) -> None:
-    for name in ("grant_access", "notify_user_result", "log_to_channel", "log_to_ops_channel"):
+    for name in (
+        "grant_access",
+        "notify_user_result",
+        "notify_letting_in",
+        "log_to_channel",
+        "log_to_ops_channel",
+    ):
         monkeypatch.setattr(f"singulr.bot.handlers.{name}", AsyncMock())
     monkeypatch.setattr(
         "singulr.bot.handlers._ban_history_for_fingerprint", AsyncMock(return_value=None)
@@ -257,6 +248,9 @@ async def test_callback_reports_admission_failure_to_admin(
     notify = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant)
     monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
+    letting_in, failed = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
+    monkeypatch.setattr("singulr.bot.handlers.notify_admit_failed", failed)
 
     query = MagicMock()
     query.data = f"{prefix}42_501"
@@ -273,32 +267,11 @@ async def test_callback_reports_admission_failure_to_admin(
 
     query.message.reply_text.assert_awaited_once()
     assert "Could not admit" in query.message.reply_text.await_args.args[0]
-    assert notify.await_args_list == [
-        call(context.application, 501, approved=False, held=True),
+    assert letting_in.await_args_list == [
+        call(context.application, 42, 501, by_admin=True, with_link=False)
     ]
-
-
-@pytest.mark.asyncio
-async def test_grant_access_looks_up_chat_before_approving() -> None:
-    app = _mock_app()
-    order = _record_order(app, "get_chat", "approve_chat_join_request")
-    app.bot.get_chat.return_value = MagicMock(type=ChatType.SUPERGROUP)
-
-    await grant_access(app, CHANNEL_ID, USER_ID)
-
-    names = [c[0] for c in order.mock_calls if c[0] in ("get_chat", "approve_chat_join_request")]
-    assert names == ["get_chat", "approve_chat_join_request"]
-
-
-@pytest.mark.asyncio
-async def test_grant_access_does_not_approve_when_chat_lookup_fails() -> None:
-    app = _mock_app()
-    app.bot.get_chat.side_effect = BadRequest("Chat not found")
-
-    with pytest.raises(BadRequest):
-        await grant_access(app, CHANNEL_ID, USER_ID)
-
-    app.bot.approve_chat_join_request.assert_not_awaited()
+    assert failed.await_args_list == [call(context.application, 501)]
+    notify.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -389,7 +362,13 @@ async def test_submit_reports_pending_when_admission_fails(
     monkeypatch.setattr("singulr.api.verify.get_application", lambda: _mock_app())
     grant = AsyncMock(side_effect=BadRequest("Not enough rights"))
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant)
-    for name in ("notify_user_result", "log_to_channel", "log_to_ops_channel"):
+    for name in (
+        "notify_user_result",
+        "notify_letting_in",
+        "notify_admit_failed",
+        "log_to_channel",
+        "log_to_ops_channel",
+    ):
         monkeypatch.setattr(f"singulr.bot.handlers.{name}", AsyncMock())
     token = await create_token(db_session, telegram_user_id=333, channel_id=99)
     proof = await challenge_proof_for(api_client, token)

@@ -47,14 +47,17 @@ async def test_approve_sends_channel_link_dm(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr("singulr.bot.handlers._ban_history_for_fingerprint", AsyncMock(return_value=None))
 
     app = _mock_app()
+    app.bot.send_message = AsyncMock()
     with patch("singulr.services.telegram_actions.channel_open_link", new_callable=AsyncMock) as link:
         link.return_value = "https://t.me/testchannel"
         await apply_verification_decision(
             app, decision="approve", telegram_user_id=501, channel_id=42
         )
 
-    notify.assert_awaited_once()
-    assert notify.await_args.kwargs.get("channel_id") == 42
+    link.assert_awaited_once_with(app, 42)
+    [told] = [c.kwargs for c in app.bot.send_message.await_args_list if c.kwargs["chat_id"] == 501]
+    assert '<a href="https://t.me/testchannel">Open channel</a>' in told["text"]
+    notify.assert_not_awaited()
 
 
 @pytest.mark.asyncio

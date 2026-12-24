@@ -75,6 +75,15 @@ async def _rebuild_sqlite_profiles(conn) -> None:
         await conn.execute(CreateIndex(index))
 
 
+def _drop_profiles_constraint(name: str) -> str:
+    """Postgres statement that drops a profiles constraint only when it exists."""
+    return (
+        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = "
+        f"'{name}' AND conrelid = 'profiles'::regclass) THEN "
+        f"ALTER TABLE profiles DROP CONSTRAINT {name}; END IF; END $$"
+    )
+
+
 async def _apply_schema_patches(conn) -> None:
     """Idempotent ALTERs for columns added after initial deploy."""
     from sqlalchemy import text
@@ -82,14 +91,18 @@ async def _apply_schema_patches(conn) -> None:
     dialect = conn.dialect.name
     if dialect == "postgresql":
         statements = [
-            # profiles: drop old single-user unique constraint
-            "ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_telegram_user_id_key",
+            # profiles: drop old single-user unique constraint. Dropping takes an exclusive
+            # lock even when there is nothing to drop, so the catalog is asked first.
+            _drop_profiles_constraint("profiles_telegram_user_id_key"),
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS held_at TIMESTAMPTZ",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS announced_at TIMESTAMPTZ",
             # profiles: one record per person, device type and chat. The old key was a
             # constraint on a fresh database and a bare index on a patched one.
-            "ALTER TABLE profiles DROP CONSTRAINT IF EXISTS uq_profiles_user_device",
-            "DROP INDEX IF EXISTS uq_profiles_user_device",
+            _drop_profiles_constraint("uq_profiles_user_device"),
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_class WHERE oid = "
+            "to_regclass('uq_profiles_user_device')) THEN "
+            "DROP INDEX uq_profiles_user_device; END IF; END $$",
             "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = "
             "'uq_profiles_user_device_chat' AND conrelid = 'profiles'::regclass) THEN "
             "ALTER TABLE profiles ADD CONSTRAINT uq_profiles_user_device_chat "
@@ -169,6 +182,8 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN display_name_snapshot VARCHAR(256)"))
     if profile_cols and "held_at" not in profile_cols:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN held_at DATETIME"))
+    if profile_cols and "announced_at" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN announced_at DATETIME"))
     if profile_cols:
         await _rebuild_sqlite_profiles(conn)
 
@@ -305,6 +320,7 @@ _CLEANUP_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_tokens_expires_at ON tokens(expires_at)",
     "CREATE INDEX IF NOT EXISTS ix_ip_sessions_timestamp ON ip_sessions(timestamp)",
     "CREATE INDEX IF NOT EXISTS ix_messages_timestamp ON messages(timestamp)",
+    "CREATE INDEX IF NOT EXISTS ix_profiles_status ON profiles(status, id)",
 )
 
 

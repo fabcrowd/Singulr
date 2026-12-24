@@ -22,6 +22,7 @@ from singulr.services.blockchain import ChainClient, ChainUnavailableError
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES, STATUS_LEFT
 from singulr.services.hashing import hash_fingerprint
+from singulr.services.markers import ALERT_MARK
 from singulr.services.matching import RHYTHM_MAX_MEMBERS, RHYTHM_MIN_MEMBERS
 from singulr.services.stylometry import stylometry_similarity
 
@@ -29,8 +30,6 @@ logger = logging.getLogger(__name__)
 
 _chain = ChainClient()
 
-# Key under which a sent alert is remembered in MessageLog.message_features.
-ALERT_MARK = "watcher_alert_ban"
 _MIN_MESSAGES = 5
 _NOT_PRESENT_STATUSES = ("banned", STATUS_LEFT)
 

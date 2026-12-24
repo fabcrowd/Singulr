@@ -13,15 +13,22 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from telegram.error import RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter
 
 logger = logging.getLogger(__name__)
 
-# Alerts waiting for one chat. Only informational ones are dropped to stay within it.
+# Messages waiting for one chat. A full queue drops the oldest informational one first,
+# then the oldest of any kind. People who wait are stored and reminded, so nothing here
+# has to be kept without limit.
 MAX_QUEUED_PER_CHAT = 100
-# Times one send is tried again after a flood wait, and the longest single wait.
-MAX_FLOOD_RETRIES = 3
-MAX_FLOOD_WAIT_SECONDS = 60
+# Tries of one send to one destination, then the next destination is used.
+MAX_SEND_TRIES = 4
+# Wait before the second try after a network error; doubled for each further try.
+TRANSIENT_RETRY_FIRST_SECONDS = 2
+# A flood wait up to this long is waited out in full. A longer one is not retried there.
+MAX_FLOOD_WAIT_SECONDS = 300
+# Successful deliveries remembered, for tests.
+DELIVERED_KEPT = 100
 # How long shutting down waits for what is still queued.
 SHUTDOWN_DRAIN_SECONDS = 10
 
@@ -46,7 +53,7 @@ class _Job:
     next: Destination | None = None
 
 
-def _seconds(retry_after: int | float | timedelta) -> float:
+def retry_seconds(retry_after: int | float | timedelta) -> float:
     if isinstance(retry_after, timedelta):
         return retry_after.total_seconds()
     return float(retry_after)
@@ -67,6 +74,8 @@ class OutboundSender:
         self._workers: dict[int, asyncio.Task] = {}
         self._open: set[_Job] = set()
         self._dropped_from: dict[int, int] = {}
+        self._follow_ups: set[asyncio.Task] = set()
+        self.delivered: deque[int] = deque(maxlen=DELIVERED_KEPT)
         self.dropped = 0
 
     def submit(
@@ -111,13 +120,12 @@ class OutboundSender:
     def _enqueue(self, chat_id: int, job: _Job) -> None:
         queue = self._queues.setdefault(chat_id, deque())
         if len(queue) >= MAX_QUEUED_PER_CHAT:
-            oldest = next((queued for queued in queue if queued.droppable), None)
-            if oldest:
-                queue.remove(oldest)
-                self._drop(chat_id, oldest)
-            elif job.droppable:
+            victim = next((queued for queued in (*queue, job) if queued.droppable), queue[0])
+            if victim is job:
                 self._drop(chat_id, job)
                 return
+            queue.remove(victim)
+            self._drop(chat_id, victim)
         queue.append(job)
         if chat_id not in self._workers:
             self._workers[chat_id] = asyncio.create_task(self._work(chat_id))
@@ -125,17 +133,25 @@ class OutboundSender:
     def _drop(self, chat_id: int, job: _Job) -> None:
         self.dropped += 1
         self._dropped_from[chat_id] = self._dropped_from.get(chat_id, 0) + 1
-        self._open.discard(job)
-        job.result.set_result(None)
+        logger.warning(
+            "The queue for chat %s is full: dropped a message (%d dropped so far)",
+            chat_id,
+            self._dropped_from[chat_id],
+        )
+        if job.on_done:
+            # Whoever queued it must learn that it was not sent.
+            task = asyncio.create_task(self._finish(job, None))
+            self._follow_ups.add(task)
+            task.add_done_callback(self._follow_ups.discard)
+        else:
+            self._open.discard(job)
+            job.result.set_result(None)
 
     async def _work(self, chat_id: int) -> None:
         queue = self._queues[chat_id]
         while queue:
             await self._advance(chat_id, queue.popleft())
-        if count := self._dropped_from.pop(chat_id, 0):
-            logger.warning(
-                "Dropped %d informational alerts for chat %s: its queue was full", count, chat_id
-            )
+        self._dropped_from.pop(chat_id, None)
         del self._queues[chat_id]
         del self._workers[chat_id]
 
@@ -160,21 +176,30 @@ class OutboundSender:
         await self._finish(job, sent_to)
 
     async def _send(self, destination: Destination) -> bool:
-        for attempt in range(MAX_FLOOD_RETRIES + 1):
+        delay = TRANSIENT_RETRY_FIRST_SECONDS
+        for attempt in range(1, MAX_SEND_TRIES + 1):
             try:
                 await destination.send()
                 return True
             except RetryAfter as exc:
-                if attempt == MAX_FLOOD_RETRIES:
+                wait = retry_seconds(exc.retry_after)
+                if attempt == MAX_SEND_TRIES or wait > MAX_FLOOD_WAIT_SECONDS:
                     logger.warning("Still flood limited in %s: %s", destination.chat_id, exc)
                     break
-                await _sleep(min(_seconds(exc.retry_after), MAX_FLOOD_WAIT_SECONDS))
+                await _sleep(wait)
             except Exception as exc:  # noqa: BLE001 — the next destination is tried
-                logger.warning("Failed to send an alert to %s: %s", destination.chat_id, exc)
-                break
+                # TimedOut is a NetworkError; so is BadRequest, which will not get better.
+                transient = isinstance(exc, NetworkError) and not isinstance(exc, BadRequest)
+                if not transient or attempt == MAX_SEND_TRIES:
+                    logger.warning("Failed to send an alert to %s: %s", destination.chat_id, exc)
+                    break
+                await _sleep(delay)
+                delay *= 2
         return False
 
     async def _finish(self, job: _Job, sent_to: int | None) -> None:
+        if sent_to is not None:
+            self.delivered.append(sent_to)
         try:
             if job.on_done:
                 await job.on_done(sent_to)

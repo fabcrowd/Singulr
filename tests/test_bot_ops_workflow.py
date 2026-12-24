@@ -233,6 +233,8 @@ async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.Mo
     """Permit callback grants channel access and notifies the user."""
     grant_access = AsyncMock()
     notify = AsyncMock()
+    letting_in = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant_access)
     monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
 
@@ -245,7 +247,10 @@ async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.Mo
     await on_callback(update, context)
 
     grant_access.assert_awaited_once_with(context.application, 42, 701)
-    notify.assert_awaited_once_with(context.application, 701, approved=True)
+    letting_in.assert_awaited_once_with(
+        context.application, 42, 701, by_admin=True, with_link=False
+    )
+    notify.assert_not_awaited()
 
 
 @pytest.mark.asyncio
