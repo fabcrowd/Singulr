@@ -674,6 +674,16 @@ def reset_private_alert_limits() -> None:
     sender.reset()
 
 
+def move_alert_limits(old_id: int, new_id: int) -> None:
+    """Carry a chat's alert counts and held digest over to its new id."""
+    for counts in (_private_sent, _not_shown, _held):
+        if old_id in counts:
+            counts[new_id] = counts.pop(old_id)
+    for once in [once for once in _counted if once[0] == old_id]:
+        _counted.remove(once)
+        _counted.add((new_id, *once[1:]))
+
+
 def tell_in_private(bot, user_id: int, text: str) -> asyncio.Future:
     """Queue a message for one person's private chat and nowhere else."""
 

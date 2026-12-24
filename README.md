@@ -37,8 +37,10 @@ What the check can and cannot do:
 You need the bot running somewhere (next section). Then, in Telegram:
 
 1. Send `/start` to the bot in a private chat, so it can message you.
-2. Add the bot to your group or channel as an administrator with **Invite Users via Link** and, in a group,
-   **Ban Users**. The bot tells you in plain words if a switch is missing.
+2. Add the bot to your group or channel as an administrator with **Invite Users via Link** (some apps call it
+   Add Users, a channel calls it Add Subscribers) and, in a group, **Ban Users**. The bot tells you in plain words if
+   a switch is missing. If Telegram upgrades an ordinary group to a supergroup when you do this, the bot follows
+   the chat to its new id and sends you the link again.
 3. The bot messages you in private. Tap **Protect this chat**. It answers with your invite link.
 4. Share that link. Everyone who uses it is checked before they get in.
 
