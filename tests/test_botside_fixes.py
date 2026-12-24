@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram import ChatPermissions, User
+from telegram import User
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, TimedOut
 
@@ -205,11 +205,11 @@ async def test_approve_still_logs_when_alerts_and_log_share_a_chat(
     assert "VERIFIED" in line["text"]
 
 
-# 1. Lifting restrictions
+# 1. Restrictions
 
 
 @pytest.mark.asyncio
-async def test_grant_access_passes_every_permission() -> None:
+async def test_grant_access_leaves_a_restriction_as_it_is() -> None:
     app = _app()
     app.bot.get_chat_member = AsyncMock(
         return_value=MagicMock(status=ChatMemberStatus.RESTRICTED, is_member=True)
@@ -217,8 +217,7 @@ async def test_grant_access_passes_every_permission() -> None:
 
     await grant_access(app, CHANNEL, USER)
 
-    permissions = app.bot.restrict_chat_member.await_args.kwargs["permissions"]
-    assert permissions == ChatPermissions.all_permissions()
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -11,8 +11,8 @@ from datetime import UTC, datetime
 from functools import partial
 from html import escape
 
-from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.constants import ChatMemberStatus, ChatType
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ChatMemberStatus
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,8 +60,6 @@ async def approval_is_sure(app: Application, channel_id: int, user_id: int) -> b
     """
     try:
         member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
-        if member.status == ChatMemberStatus.RESTRICTED:
-            return False
         if _is_present(member):
             return True
         me = await app.bot.get_chat_member(chat_id=channel_id, user_id=app.bot.id)
@@ -72,22 +70,16 @@ async def approval_is_sure(app: Application, channel_id: int, user_id: int) -> b
 
 
 async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
-    """Admit the user; returns only when Telegram shows they can take part."""
-    chat = await app.bot.get_chat(channel_id)
+    """Admit the user; returns only when Telegram shows they are in the chat.
+
+    A restriction is left as it is: the bot sets none, so an admin set it.
+    """
     member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
     if not _is_present(member):
         await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
         member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
     if not _is_present(member):
         raise BadRequest("Telegram does not show them as a member after the approval")
-    if chat.type == ChatType.CHANNEL or member.status != ChatMemberStatus.RESTRICTED:
-        return
-    # Telegram lifts a restriction only when every permission is passed as True.
-    await app.bot.restrict_chat_member(
-        chat_id=channel_id,
-        user_id=user_id,
-        permissions=ChatPermissions.all_permissions(),
-    )
 
 
 async def ban_member(app: Application, channel_id: int, user_id: int) -> None:
@@ -605,7 +597,7 @@ _PERSON_WAITING = frozenset(
     {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS", "APPEAL"}
 )
 # Alerts about one waiting person: delivering one means an admin has been told of them.
-_ANNOUNCES_PERSON = frozenset({"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED"})
+_ANNOUNCES_PERSON = frozenset({"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "APPEAL"})
 PRIVATE_ALERTS_PER_HOUR = 3
 _ALERT_WINDOW_SECONDS = 3600
 MAX_ADMINS_TRIED = 5

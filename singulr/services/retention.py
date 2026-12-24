@@ -22,7 +22,7 @@ from singulr.services.chat_scope import of_this_chat
 from singulr.services.markers import ALERT_MARK
 from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
-from singulr.services.waiting import forget_waiting, utc
+from singulr.services.waiting import APPEAL, forget_waiting, utc
 
 logger = logging.getLogger(__name__)
 
@@ -210,9 +210,17 @@ async def _close_one(
         )
     except TelegramError as exc:
         logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
+    from singulr.bot.handlers import _request_is_gone
+
     try:
         await app.bot.decline_chat_join_request(chat_id=channel_id, user_id=user_id)
     except TelegramError as exc:
+        if not _request_is_gone(exc):
+            # Still pending in Telegram, so they cannot ask again: keep them visible.
+            logger.warning(
+                "Could not decline %s in %s, will try again: %s", user_id, channel_id, exc
+            )
+            return False
         logger.info("No join request declined for %s in %s: %s", user_id, channel_id, exc)
     async with session_factory() as session:
         await session.execute(
@@ -240,7 +248,8 @@ async def close_old_requests(
             func.coalesce(Profile.held_at, Profile.created_at) < cutoff,
             [Profile.status == STATUS_HELD],
         ),
-        (WaitingPerson, WaitingPerson.created_at < cutoff, []),
+        # An appeal waits for its decision; there is no join request to close.
+        (WaitingPerson, WaitingPerson.created_at < cutoff, [WaitingPerson.kind != APPEAL]),
     )
     closed: set[tuple[int, int]] = set()
     for model, age, conditions in sources:

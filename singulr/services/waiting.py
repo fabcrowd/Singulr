@@ -1,7 +1,8 @@
 """Who waits for an admin's decision, read from stored state.
 
-Held people have a held profile row. People the bot could not send a link to, and join
-requests that were too old to message, have a row in `waiting_people`.
+Held people have a held profile row. People the bot could not send a link to, join
+requests that were too old to message, and banned people who sent /appeal have a row in
+`waiting_people`.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from singulr import db
 from singulr.models import Profile, WaitingPerson
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.matching import active_account_ban
+from singulr.services.reinstatement import current_ban_since, pending_appeals, predates
 from singulr.services.reverification import STATUS_HELD
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,7 @@ logger = logging.getLogger(__name__)
 HELD = "held"
 LINK_NOT_SENT = "link_not_sent"
 LATE_REQUEST = "late_request"
+APPEAL = "appeal"
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,8 @@ class Waiting:
     kind: str
     since: datetime
     announced: bool
+    # Of the appeal card; None for every other kind.
+    appeal_id: int | None = None
 
 
 def utc(moment: datetime) -> datetime:
@@ -75,6 +80,11 @@ async def waiting_people(session: AsyncSession, chats: list[int]) -> list[Waitin
         )
         for row in rows.all():
             name = f"{row.name} (@{row.username})" if row.username else row.name
+            appeal_id = None
+            if row.kind == APPEAL:
+                appeal_id = await _open_appeal_id(session, row.telegram_user_id, channel_id)
+                if appeal_id is None:
+                    continue
             people.setdefault(
                 (channel_id, row.telegram_user_id),
                 Waiting(
@@ -84,14 +94,26 @@ async def waiting_people(session: AsyncSession, chats: list[int]) -> list[Waitin
                     row.kind,
                     utc(row.created_at),
                     row.announced_at is not None,
+                    appeal_id,
                 ),
             )
+    # A ban ends every wait but the wait for an answer about that ban.
     found = [
         person
         for person in people.values()
-        if not await active_account_ban(session, person.user_id, person.channel_id)
+        if person.kind == APPEAL
+        or not await active_account_ban(session, person.user_id, person.channel_id)
     ]
     return sorted(found, key=lambda person: person.since)
+
+
+async def _open_appeal_id(session: AsyncSession, user_id: int, channel_id: int) -> int | None:
+    """The appeal still to decide; None when the ban was lifted or replaced since."""
+    since = await current_ban_since(session, user_id, channel_id)
+    appeals = await pending_appeals(session, user_id, channel_id)
+    if since is None or not appeals or predates(appeals[0], since):
+        return None
+    return appeals[0].id
 
 
 async def record_waiting(
@@ -123,10 +145,26 @@ async def record_waiting(
 
 
 async def forget_waiting(session: AsyncSession, channel_id: int, user_id: int) -> None:
-    """Drop the waiting row; the caller commits."""
+    """Drop the waiting row; the caller commits.
+
+    Not an appeal: only an admin's decision ends that wait.
+    """
     await session.execute(
         delete(WaitingPerson).where(
-            WaitingPerson.telegram_user_id == user_id, WaitingPerson.channel_id == channel_id
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+            WaitingPerson.kind != APPEAL,
+        )
+    )
+
+
+async def forget_appeal(session: AsyncSession, channel_id: int, user_id: int) -> None:
+    """Drop the row of a decided appeal; the caller commits."""
+    await session.execute(
+        delete(WaitingPerson).where(
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+            WaitingPerson.kind == APPEAL,
         )
     )
 

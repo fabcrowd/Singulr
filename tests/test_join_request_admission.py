@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, call
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram import ChatPermissions
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, TimedOut
 
@@ -64,24 +63,15 @@ def _record_order(app: MagicMock, *names: str) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_grant_access_approves_then_lifts_restriction() -> None:
+async def test_grant_access_approves_and_leaves_a_restriction() -> None:
     app = _mock_app(after=ChatMemberStatus.RESTRICTED)
-    order = _record_order(app, "approve_chat_join_request", "restrict_chat_member")
 
     await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.approve_chat_join_request.assert_awaited_once_with(
         chat_id=CHANNEL_ID, user_id=USER_ID
     )
-    app.bot.restrict_chat_member.assert_awaited_once()
-    kwargs = app.bot.restrict_chat_member.await_args.kwargs
-    assert kwargs["chat_id"] == CHANNEL_ID
-    assert kwargs["user_id"] == USER_ID
-    assert kwargs["permissions"] == ChatPermissions.all_permissions()
-    assert [c[0] for c in order.mock_calls] == [
-        "approve_chat_join_request",
-        "restrict_chat_member",
-    ]
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -101,7 +91,7 @@ async def test_grant_access_skips_approve_for_restricted_member() -> None:
     await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.approve_chat_join_request.assert_not_awaited()
-    app.bot.restrict_chat_member.assert_awaited_once()
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -132,15 +122,6 @@ async def test_grant_access_propagates_approve_error() -> None:
         await grant_access(app, CHANNEL_ID, USER_ID)
 
     app.bot.restrict_chat_member.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_grant_access_propagates_restrict_error() -> None:
-    app = _mock_app(after=ChatMemberStatus.RESTRICTED)
-    app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
-
-    with pytest.raises(BadRequest):
-        await grant_access(app, CHANNEL_ID, USER_ID)
 
 
 @pytest.mark.asyncio
@@ -276,29 +257,6 @@ async def test_callback_reports_admission_failure_to_admin(
     assert notify.await_args_list == [
         call(context.application, 501, approved=False, held=True),
     ]
-
-
-@pytest.mark.asyncio
-async def test_grant_access_looks_up_chat_before_approving() -> None:
-    app = _mock_app()
-    order = _record_order(app, "get_chat", "approve_chat_join_request")
-    app.bot.get_chat.return_value = MagicMock(type=ChatType.SUPERGROUP)
-
-    await grant_access(app, CHANNEL_ID, USER_ID)
-
-    names = [c[0] for c in order.mock_calls if c[0] in ("get_chat", "approve_chat_join_request")]
-    assert names == ["get_chat", "approve_chat_join_request"]
-
-
-@pytest.mark.asyncio
-async def test_grant_access_does_not_approve_when_chat_lookup_fails() -> None:
-    app = _mock_app()
-    app.bot.get_chat.side_effect = BadRequest("Chat not found")
-
-    with pytest.raises(BadRequest):
-        await grant_access(app, CHANNEL_ID, USER_ID)
-
-    app.bot.approve_chat_join_request.assert_not_awaited()
 
 
 @pytest.mark.asyncio

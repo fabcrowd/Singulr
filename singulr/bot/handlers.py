@@ -77,6 +77,7 @@ from singulr.services.telegram_actions import (
     send_verification_dm,
 )
 from singulr.services.waiting import (
+    APPEAL,
     HELD,
     LATE_REQUEST,
     LINK_NOT_SENT,
@@ -310,16 +311,16 @@ async def _mark_no_longer_waiting(channel_id: int, user_id: int) -> None:
 
 
 async def _mark_missed_departure(channel_id: int, user_id: int) -> None:
-    """Only a non-member can ask to join: an approved row here is a departure not seen.
+    """Only a non-member can ask to join: a member's row here is a departure not seen.
 
-    Left as approved, a held result would not be stored and the person would wait unseen.
+    Left as a member's, a held result would not be stored and the person would wait unseen.
     """
     async with SessionLocal() as session:
         await session.execute(
             sql_update(Profile)
             .where(
                 Profile.telegram_user_id == user_id,
-                Profile.status == STATUS_APPROVED,
+                Profile.status.in_(MEMBER_STATUSES),
                 of_this_chat(Profile.channel_id, channel_id),
             )
             .values(status=STATUS_LEFT)
@@ -517,6 +518,11 @@ async def _held_people(chats: list[int]) -> list[Waiting]:
 async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineKeyboardMarkup]:
     """The card of one waiting person, with the buttons that fit why they wait."""
     where = await get_channel_title(app, person.channel_id)
+    if person.kind == APPEAL:
+        # Imported here: the appeals module uses this one's admin checks.
+        from singulr.bot.appeals import waiting_appeal_card
+
+        return await waiting_appeal_card(person, where)
     if person.kind == HELD:
         who = f"{person.name}, held for {where}" if person.name else f"Held for {where}"
         return build_alert_card(
@@ -822,6 +828,8 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     try:
         await _send_link_dm(context.application, user.id, url, title)
+        # The link got through, so an earlier "no link" wait is over.
+        await remove_waiting(channel_id, user.id)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not DM user %s: %s", user.id, exc)
         who = _person(user)
@@ -1059,7 +1067,7 @@ async def _let_in(
         if query.message:
             await query.message.reply_text(
                 f"Could not admit user {user_id}: {exc}. Check that I am an admin with "
-                "the Invite Users and Restrict Members rights, then try again."
+                "the Invite Users right, then try again."
             )
         return
     await _approve_held_profiles(channel_id, user_id)

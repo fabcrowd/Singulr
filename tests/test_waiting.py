@@ -508,7 +508,7 @@ async def test_old_requests_are_closed_and_the_person_told(db: AsyncSession) -> 
     await _wait_row(db, 4)
     app = _admin_app()
     app.bot.get_chat.return_value = SimpleNamespace(title="Harbor")
-    app.bot.decline_chat_join_request.side_effect = [BadRequest("gone"), None]
+    app.bot.decline_chat_join_request.side_effect = [BadRequest("Hide_requester_missing"), None]
 
     await retention.close_old_requests(app, lambda: _SessionContext(db))
 

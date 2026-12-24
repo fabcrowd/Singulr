@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +68,8 @@ async def _upsert_ban_for_fingerprint(
         if existing.status != BAN_STATUS_ACTIVE:
             existing.status = BAN_STATUS_ACTIVE
             existing.overturned_at = None
+            # A new ban from now on. Whole seconds, as the database's own times are.
+            existing.banned_at = datetime.now(UTC).replace(microsecond=0)
             existing.reason = reason
             existing.category = category.value
             existing.severity = severity.value

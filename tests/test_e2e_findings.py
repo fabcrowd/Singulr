@@ -521,11 +521,10 @@ async def test_an_unrestricted_member_needs_no_restriction_call() -> None:
     app.bot.restrict_chat_member.assert_not_awaited()
 
 
-async def test_a_restriction_that_cannot_be_lifted_is_not_an_admission() -> None:
+async def test_a_restricted_member_is_admitted_as_they_are() -> None:
     app = _stateful_app("left", "restricted")
-    app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
-    with pytest.raises(BadRequest):
-        await grant_access(app, CHANNEL_A, 1)
+    await grant_access(app, CHANNEL_A, 1)
+    app.bot.restrict_chat_member.assert_not_awaited()
 
 
 async def test_a_person_not_in_the_chat_after_approval_is_not_admitted() -> None:
@@ -549,21 +548,9 @@ async def _auto_admit(app: MagicMock) -> str:
     return result
 
 
-@pytest.mark.parametrize(
-    "app_kwargs",
-    [
-        {"before": "restricted", "after": "restricted", "is_member": False},
-        {"before": "left", "after": "member", "invite": False},
-    ],
-    ids=["already_restricted", "no_invite_right"],
-)
-async def test_nobody_is_told_you_are_in_before_it_is_sure(
-    db: AsyncSession, app_kwargs: dict
-) -> None:
-    app = _stateful_app(**app_kwargs)
-    app.bot.restrict_chat_member.side_effect = BadRequest("Not enough rights")
-    if app_kwargs.get("invite") is False:
-        app.bot.approve_chat_join_request.side_effect = BadRequest("Not enough rights")
+async def test_nobody_is_told_you_are_in_before_it_is_sure(db: AsyncSession) -> None:
+    app = _stateful_app("left", "member", invite=False)
+    app.bot.approve_chat_join_request.side_effect = BadRequest("Not enough rights")
 
     assert await _auto_admit(app) == "pending"
 
