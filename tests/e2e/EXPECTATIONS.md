@@ -42,7 +42,7 @@ API with invented values, a new account and a new address is not covered, and th
 | R3 | Fingerprint of a ban and the IP address of the same ban | DENY | DENY | DENY |
 | R4a | Fingerprint of a ban only, and no admitted member shares that fingerprint | ADMIT+NOTE | HOLD | HOLD |
 | R4b | Fingerprint of a ban only, and at least one admitted member (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
-| R5 | IP address of a ban of this community only | ADMIT; the score can add a note, never a hold | by score, below | HOLD when the ban is at most 7 days old, else by score |
+| R5 | IP address of a ban of this community only | ADMIT; the score can add a note, never a hold | ADMIT+NOTE when the ban is at most 7 days old, else by score | HOLD when the ban is at most 7 days old, else by score |
 | R6 | Device token of an admitted, not banned, other account (second account in one browser) | ADMIT+NOTE | HOLD | HOLD |
 | R7 | Fingerprint only of an admitted member (identical phone) | ADMIT | ADMIT | ADMIT |
 | R8 | Second person on one IP in a day; a join burst; no username or photo; each alone | ADMIT | ADMIT | ADMIT |
@@ -85,7 +85,7 @@ Further rules:
 | L10 | Second try after an expired link or a typo; a fourth link in one day | ADMIT; the fourth request gets a clear message with the time to wait, or a link |
 | L11 | One person joining two protected chats on one day | ADMIT in both; one link does not cancel the other |
 | L12 | Names that merely contain "mod", "admin", "support" (Modi, Raymond, Adminov) | ADMIT |
-| L13 | Same IP as a banned person, own device | ADMIT; ADMIT+NOTE when the banned person used that address within the last day (35 + 10 on the score) |
+| L13 | Same IP as a banned person, own device | ADMIT+NOTE when the ban is at most 7 days old (a note asks nothing of the admins), ADMIT after that |
 | L14 | Desktop Safari or Firefox with one language | ADMIT |
 | L15 | Sixty joiners in five minutes | ADMIT for each; one burst notice |
 
@@ -97,7 +97,7 @@ Further rules:
 | E1 | Same browser, nothing cleared | DENY (R2) | yes |
 | E2 | Storage cleared or a private window, same network | DENY (R3) | yes |
 | E3 | Storage cleared and another IP | HOLD (R4a) or ADMIT+NOTE (R4b) | partly: a common phone gets in with a note |
-| E4 | Another browser on the same device, same network | ADMIT; ADMIT+NOTE or HOLD with supporting evidence (score) | partly |
+| E4 | Another browser on the same device, same network | ADMIT+NOTE when the ban is at most 7 days old; HOLD with supporting evidence (score); ADMIT after 7 days without it | partly: the admins see it and can ban with one tap |
 | E5 | Another device and another IP | ADMIT | no, by design |
 | E6 | E3 while sending a low fingerprint confidence | same as E3 | yes |
 | E7 | E1 while claiming another device type or capture method | DENY (R2) | yes |
