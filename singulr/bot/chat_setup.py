@@ -26,7 +26,7 @@ from singulr.bot.install_help import (
 from singulr.config import get_settings
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.services.chat_migration import current_chat_id, hold_question, release_question
-from singulr.services.markers import owe_link, take_owed_link
+from singulr.services.markers import owe_link, owed_link_recipient, take_owed_link
 from singulr.services.telegram_actions import tell_in_private
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
@@ -473,6 +473,11 @@ async def _send_owed_link(bot, member, row: ChatRole) -> None:
     if member.status != "administrator" or member.can_invite_users is not True:
         return
     async with SessionLocal() as session:
+        recipient = await owed_link_recipient(session, row.chat_id, row.assigned_by)
+    # Someone who no longer administers the chat gets nothing; /setup offers it to others.
+    if recipient is None or not await _user_administers_chat(bot, row.chat_id, recipient):
+        return
+    async with SessionLocal() as session:
         if not await take_owed_link(session, row.chat_id):
             return
     title = row.title or str(row.chat_id)
@@ -480,7 +485,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> None:
     async def reply(text: str) -> None:
         # Making the link can reveal an upgrade; its notice then carries the link.
         if current_chat_id(row.chat_id) == row.chat_id:
-            await bot.send_message(chat_id=row.assigned_by, text=text)
+            await bot.send_message(chat_id=recipient, text=text)
 
     try:
         named_rights = await send_share_link(
@@ -496,7 +501,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> None:
         named_rights = True
     if named_rights:
         async with SessionLocal() as session:
-            await owe_link(session, row.chat_id)
+            await owe_link(session, row.chat_id, recipient)
 
 
 _ADMIN_STATUSES = {"administrator", "creator"}
@@ -857,7 +862,7 @@ async def _reply_now_protected(
     )
     if named_rights:
         async with SessionLocal() as session:
-            await owe_link(session, channel.chat_id)
+            await owe_link(session, channel.chat_id, query.from_user.id)
     return named_rights
 
 

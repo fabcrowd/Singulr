@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 from telegram import Update
+from telegram.error import NetworkError
 from telegram.request import HTTPXRequest
 
 from singulr.bot import chat_setup, group_gate, handlers
@@ -53,6 +54,8 @@ class Telegram:
         self.refused: dict[str, str] = {}
         # Accounts Telegram shows as outside the chat; everyone else is its creator.
         self.outside: set[int] = set()
+        # Method names that get no answer at all.
+        self.unreachable: set[str] = set()
 
     def sent(self, chat_id: int) -> list[str]:
         return [
@@ -66,6 +69,8 @@ class Telegram:
         data = dict(request_data.parameters) if request_data else {}
         self.calls.append((name, data))
         chat = data.get("chat_id")
+        if name in self.unreachable:
+            raise NetworkError("no answer")
         if name in self.refused:
             refusal = {"ok": False, "error_code": 400, "description": self.refused[name]}
             return 400, json.dumps(refusal).encode()
@@ -90,7 +95,7 @@ class Telegram:
         elif name == "getChatMember":
             result = self._member(data["user_id"])
         elif name == "getChatAdministrators":
-            result = [self._member(ADMIN)]
+            result = [] if ADMIN in self.outside else [self._member(ADMIN)]
         elif name == "sendMessage":
             result = {"message_id": 1, "date": 0, "chat": {"id": chat, "type": "private"}}
         elif name == "createChatInviteLink":
@@ -304,16 +309,16 @@ def _added_to_supergroup(app) -> Update:
     return Update.de_json({"update_id": 31, "my_chat_member": change}, app.bot)
 
 
-def _protect(app) -> Update:
+def _protect(app, user_id: int = ADMIN) -> Update:
     query = {
         "id": "q",
-        "from": _user(ADMIN),
+        "from": _user(user_id),
         "chat_instance": "c",
         "data": f"chatsetup_channel_{OLD}",
         "message": {
             "message_id": 5,
             "date": int(time.time()),
-            "chat": {"id": ADMIN, "type": "private"},
+            "chat": {"id": user_id, "type": "private"},
         },
     }
     return Update.de_json({"update_id": 32, "callback_query": query}, app.bot)
@@ -447,16 +452,16 @@ NO_RECORD = "I have no record of that person in this chat."
 SEE_HELD = " Send /held to see everyone who is waiting."
 
 
-def _press(app, data: str) -> Update:
+def _press(app, data: str, user_id: int = ADMIN) -> Update:
     query = {
         "id": "q",
-        "from": _user(ADMIN),
+        "from": _user(user_id),
         "chat_instance": "c",
         "data": data,
         "message": {
             "message_id": 5,
             "date": int(time.time()),
-            "chat": {"id": ADMIN, "type": "private"},
+            "chat": {"id": user_id, "type": "private"},
         },
     }
     return Update.de_json({"update_id": 50, "callback_query": query}, app.bot)
@@ -538,11 +543,16 @@ async def test_the_map_of_moved_chats_is_bounded(app_db) -> None:
 # --- 5: a ban when the bot lacks Ban Users ---------------------------------------
 
 NO_RIGHTS = "Bad Request: not enough rights to restrict/unrestrict chat member"
-REMOVE_BY_HAND = (
+NOT_REMOVED = (
     'Ban recorded. I could not remove them from "{title}" because Ban Users is turned off '
-    "for me. Turn it on (open the chat, tap its name, tap Administrators, tap me), or "
-    "remove them by hand."
+    "for me. "
 )
+TAP_AGAIN = (
+    NOT_REMOVED + "Turn it on (open the chat, tap its name, tap Administrators, tap me) and "
+    "tap the button again, or remove them by hand."
+)
+# An automatic ban has no button to tap again.
+BY_HAND_ONLY = NOT_REMOVED + "Remove them by hand."
 
 
 def _join_request(app, chat_id: int, user_id: int) -> Update:
@@ -559,7 +569,7 @@ def _join_request(app, chat_id: int, user_id: int) -> Update:
 @pytest.mark.parametrize(
     ("refusal", "answer"),
     [
-        (NO_RIGHTS, REMOVE_BY_HAND.format(title=TITLE)),
+        (NO_RIGHTS, TAP_AGAIN.format(title=TITLE)),
         (
             "Bad Request: chat is on fire",
             "Ban recorded. I could not remove them from the chat: Chat is on fire. "
@@ -602,13 +612,33 @@ async def test_a_refused_removal_still_records_the_ban(
     assert [data["user_id"] for name, data in telegram.calls if name == "declineChatJoinRequest"] == [7]
 
 
+@pytest.mark.parametrize(
+    ("data", "done"),
+    [("deny_{chat}_7", "denied and banned"), ("ban_sev_high_0_{chat}_7", "permanently banned")],
+)
+async def test_the_same_button_removes_them_once_ban_users_is_on(bot_app, data, done) -> None:
+    app, telegram = bot_app
+    await _add(_role(NEW), _profile(NEW, 7, "held"))
+    telegram.refused["banChatMember"] = NO_RIGHTS
+    await app.process_update(_press(app, data.format(chat=NEW)))
+    await drain_alerts()
+    telegram.refused.clear()
+    telegram.calls.clear()
+
+    await app.process_update(_press(app, data.format(chat=NEW)))
+    await drain_alerts()
+
+    assert [call["user_id"] for name, call in telegram.calls if name == "banChatMember"] == [7]
+    assert [text for text in telegram.sent(ADMIN) if done in text]
+
+
 # --- the operator of an automatic ban is told when the removal is refused ---------
 
 
 @pytest.mark.parametrize(
     ("refusal", "answer"),
     [
-        (NO_RIGHTS, REMOVE_BY_HAND.format(title=TITLE)),
+        (NO_RIGHTS, BY_HAND_ONLY.format(title=TITLE)),
         (
             "Bad Request: chat is on fire",
             "Ban recorded. I could not remove them from the chat: Chat is on fire. "
@@ -749,6 +779,73 @@ async def test_a_promotion_of_the_old_group_that_reveals_the_move_gives_one_link
 
     [sent] = _with_link(telegram)
     assert sent.startswith(UPGRADED)
+
+
+# --- who gets the owed link -------------------------------------------------------
+
+SECOND_ADMIN = 5555
+
+
+async def test_an_installer_who_left_gets_no_link_and_it_stays_owed(bot_app) -> None:
+    app, telegram = bot_app
+    await _protect_without_rights(app, telegram)
+    telegram.outside.add(ADMIN)
+
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    assert _with_link(telegram) == []
+    # Still owed: it goes out at the next rights change once they administer the chat.
+    telegram.outside.clear()
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+    assert len(_with_link(telegram)) == 1
+
+
+async def test_a_current_admin_can_fetch_the_link_the_leaver_did_not_get(bot_app) -> None:
+    app, telegram = bot_app
+    await _protect_without_rights(app, telegram)
+    telegram.outside.add(ADMIN)
+    await app.process_update(_promoted(app))
+
+    await app.process_update(_press(app, f"setup_link_{OLD}", SECOND_ADMIN))
+    await drain_alerts()
+
+    assert [text for text in telegram.sent(SECOND_ADMIN) if LINK in text]
+    assert _with_link(telegram) == []
+
+
+async def test_a_failed_admin_check_sends_no_link_and_keeps_it_owed(bot_app) -> None:
+    app, telegram = bot_app
+    await _protect_without_rights(app, telegram)
+    telegram.unreachable = {"getChatMember", "getChatAdministrators"}
+
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    assert _with_link(telegram) == []
+    telegram.unreachable = set()
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+    assert len(_with_link(telegram)) == 1
+
+
+async def test_the_link_goes_to_the_admin_who_was_promised_it(bot_app) -> None:
+    app, telegram = bot_app
+    await _add(_role(OLD, "pending"))
+    telegram.rights = False
+    await app.process_update(_protect(app, SECOND_ADMIN))
+    await drain_alerts()
+    [promise] = telegram.sent(SECOND_ADMIN)
+    assert LINK_LATER in promise
+    telegram.rights = True
+
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+
+    [sent] = [text for text in telegram.sent(SECOND_ADMIN) if LINK in text]
+    assert sent.startswith(NOW_PROTECTED)
+    assert _with_link(telegram) == []
 
 
 # --- no question during an upgrade ------------------------------------------------
