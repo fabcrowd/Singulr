@@ -140,8 +140,8 @@ none of about 750,000 pairs of different people's samples reached the copy thres
 
 Speed, measured with `powershell -File scripts\bench.ps1` on Postgres 16 with 50,000 profiles, 5,000 bans and
 200,000 address sessions (95th percentile of one decision): a joiner on a recent ban's address with a typing
-profile 127 ms before, 38 ms after; a clean newcomer 12 ms at the median before and after; the whole submit request 27 ms
-before, 35 ms after (the copy check reads and compares up to 100 recent samples).
+profile 127 ms before, 51 ms after; a clean newcomer 12 ms at the median before and after; the whole submit request 27 ms
+before, 42 ms after (the copy check reads up to 100 recent samples and compares each in two ways).
 
 ## What it costs, stated plainly
 
@@ -161,7 +161,8 @@ before, 35 ms after (the copy check reads and compares up to 100 recent samples)
   also held instead of denied. At the strict level both are denied.
 - **About 1 to 2.5 of 100 strangers on a banned person's address are held instead of noted**, because their
   typing falsely links to the ban. An admin clears each with one tap.
-- **Every submit is about 8 ms slower**, the price of the copied-sample check.
+- **Every submit is about 15 ms slower** (42 ms against 27 ms at the 95th percentile), the price of the
+  copied-sample check. A person submits once per join.
 - **A replayed typing sample is only recognized against samples this community stored in the last 7 days.**
   A denied attempt stores no sample, so a replay of a denied attempt's sample is not recognized. Nor is a copy
   with one event added or removed, or with larger random changes. The rule stops the lazy replay, not a
