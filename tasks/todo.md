@@ -1,4 +1,43 @@
-# Goal: tested end to end, attacked, hardened, easy for admins (owner, 2026-12-24)
+# Goal 2: detection debugged and enhanced, thresholds tuned, fringe cases hardened, faster (owner, 2026-12-24)
+
+Owner's words: "debug and further enhance the detection process, fine tune thresholds, and work on any fringe case hardening and speed". Branch `detection-tuning`, started from the tip of `e2e-harness` (pull request 3).
+
+## End state (each line has the command that proves it)
+
+1. **Debug.** Findings come from reviewers who did not write the code and are kept in the list "Goal 2 findings" below. Each fix has a test that fails on the parent commit, or the finding is listed as not fixed with the reason. Found so far (file and line in the list): an IPv6 address is hashed whole, so a person whose address changes inside their own network (normal on IPv6) is not matched by the network rules R3 and R5; a one-event typing sample and a sample without `flight` values skip both script checks (R9c); the typing duration is only what the client claims, the server does not look at the time since the precheck; a member of any other community downgrades R4a to R4b, and R6 fires on a member of another community (both let one community change outcomes in another); blocking the fingerprint script changes the id, so a banned person with an ad-blocker is not matched by R3 or R4; R3 knows only the one address stored on the ban, not the banned account's other recent addresses. Proof: `pytest -q`.
+2. **Enhance.** Measured by `powershell -File scripts\balance.ps1` at the balanced preset, with new personas added before any rule changes:
+   - a banned person who returns over IPv6 from the same network with cleared storage is denied (R3), as on IPv4;
+   - rung E4 (another browser on the same device and network) is held, not admitted, for all four evaders, also after seven days while the ban is at most 30 days old. The device values of each browser in the simulator are taken from captures of real Chromium, Firefox and WebKit on one machine, including the values a browser hides, not invented; a hidden or missing value never counts as a match;
+   - a banned person who returns with the fingerprint script blocked, same network, is held or denied, not admitted;
+   - the same typing sample sent by several accounts (exact, rescaled, and with small random changes) is held from the second account on, and no two different recorded human samples in the CMU data trigger that rule. This is an exception to "no decision rests on typing rhythm alone" and is written into `tests/e2e/EXPECTATIONS.md` as such: it is evidence of a copied sample, not of who the person is;
+   - the original 72 legitimate joiners: no fewer than 64 get in with no admin action, no more than 6 are held, none is denied;
+   - new legitimate personas, added before the rules change and reported with before and after: an identical office computer on a banned colleague's address in another browser; the same phone model behind a carrier address that a banned person used; two privacy browsers that hide their device values behind that address; a family computer shared with a banned person's sibling; identical phones in one IPv6 /64 next to a banned one; a member of community A who joins community B with a second account in the same browser. Of these, only the ones that share BOTH the address and the device with a banned person may be held or denied, and each such outcome is stated as a cost; every other one gets in with no admin action.
+3. **Tune.** A committed script reports, for typing rhythm on the CMU data, the catch rate of a returning person at a false rate of at most 3%, on tuning subjects and once on held-out subjects, for the current method and for each candidate. The candidate is picked on the tuning subjects only and the held-out subjects are scored once. The method is changed only if the held-out catch rate gains at least 10 percentage points with a held-out false rate of at most 3%; otherwise it stays and the table says so. The script-detection thresholds (timing variation 0.08, 3 second floor) are checked both ways: zero recorded humans flagged, and the catch rate on scripted samples (constant timing, timing with small random changes, instant submit) reported before and after.
+4. **Fringe cases.** Each has a test: non-finite, negative and absurd numbers in typing data; IPv4-mapped IPv6 addresses; two submits of one link at the same moment; timestamps that go backwards; empty and one-key samples; a profile stored before this change (no new fields) compared with a new one.
+5. **Speed.** A committed benchmark seeds Postgres 16 with 50,000 profiles, 5,000 bans and 200,000 address sessions and reports the median and 95th percentile of one full decision (`check_known_bad`) and of the HTTP submit, for a stated mix of joiners that includes the slow paths (a fingerprint match, an address match with the rhythm comparison, a device-token match). Target: the 95th percentile of the slowest joiner kind is at most half of the baseline measured first; if every kind is already under 50 ms at baseline, that is recorded as "no speed work needed" and only regressions are guarded. The new rules of this goal must not raise the 95th percentile of any kind above its baseline. The page: time from opening the link to the first precheck request in a real browser (`scripts\e2e.ps1` records it per profile) is reported before and after and does not grow by more than 10%.
+6. Gates: `pytest -q`, `ruff check singulr tests orchestrator scripts`, `powershell -File scripts\verify.ps1`, `powershell -File scripts\e2e.ps1` ends `E2E: PASS`, the Postgres upgrade check for any schema change, a cold review with verdict ACCEPT, the pull request merged with CI green, the final image on the VPS.
+
+Constraints: a detection is loosened or tightened only with the legitimate and evader counts before and after; a rule change is written into `tests/e2e/EXPECTATIONS.md` first; a value the client sends never lowers an outcome; no decision rests on typing rhythm alone; tests never call real Telegram and never read `.env`; nothing of the TelcoinPoker stack is touched.
+
+Bound: four cycles (measure, change, review, merge). The work stops after four cycles even if a target is not met; anything still open is reported as not done, with its evidence.
+
+Audit of this goal before the start (independent reviewer): REVISE; its points are worked into the lines above. Known limits it named, accepted: a carrier that changes a phone's whole IPv6 /64 still breaks the network rules; old full-address hashes of IPv6 bans cannot be converted, so bans are matched by both the prefix hash and the old full hash.
+
+## Goal 2 findings (kept as they come in)
+
+- [ ] IPv6 hashed whole: `singulr/services/hashing.py:29`, used by `singulr/api/verify.py:530,650`.
+- [ ] One-event sample passes submit: `singulr/api/verify.py:623`; script checks skipped: `singulr/services/keystroke_validation.py:85-90`; omitted or all-zero `flight` skips the variation check.
+- [ ] No server-side time since precheck: `singulr/api/verify.py:592-594`.
+- [ ] R4b counts a member of any community: `singulr/services/matching.py:440-449`.
+- [ ] R6 counts a member of any community: `singulr/services/matching.py:460-470`.
+- [ ] Fallback id discarded when the real id arrives, so blocking the script changes the id: `singulr/api/verify.py:273-275`.
+- [ ] R3 compares only the ban's own address: `singulr/services/matching.py:415-420`.
+
+Not doing: account-age estimates from Telegram user ids (Telegram does not document that ids grow with time, so a rule on it would rest on field knowledge); paid fingerprint or IP-reputation services; vendoring the fingerprint library into this public repository without checking its license.
+
+---
+
+# Goal 1: tested end to end, attacked, hardened, easy for admins (owner, 2026-12-24)
 
 Owner's words: "fully test this bot, end to end, multiple times on mobile and PC, improving and fixing all issues and bugs so it works flawlessly and can be deployed by any admin on any telegram server. you must use all your logic, multiple test and attack/spoofing vectors, and harden. above all else, finding a balance of detection and ease of use for admins is the most important. Do not stop until completed".
 
