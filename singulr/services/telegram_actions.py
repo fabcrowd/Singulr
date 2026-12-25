@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.services.markers import PRIVATE_CARD_MARK
-from singulr.services.outbound import Destination, sender
+from singulr.services.outbound import Destination, retry_seconds, sender
 from singulr.services.waiting import mark_announced
 from singulr.services.identity import (
     accounts_known_in_chat,
@@ -56,16 +56,36 @@ async def is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
     return _is_present(await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id))
 
 
+# A longer flood wait is not sat out before an approval: the caller reports the failure.
+BEFORE_APPROVAL_MAX_WAIT_SECONDS = 5
+BEFORE_APPROVAL_FLOOD_RETRIES = 2
+
+
+async def is_in_chat_before_approving(app: Application, channel_id: int, user_id: int) -> bool:
+    """``is_in_chat`` for the read ahead of an approval: a short flood wait is waited out.
+
+    Failing on it would report an admission as failed though nothing was tried.
+    """
+    for _ in range(BEFORE_APPROVAL_FLOOD_RETRIES):
+        try:
+            return await is_in_chat(app, channel_id, user_id)
+        except RetryAfter as flood:
+            wait = retry_seconds(flood.retry_after)
+            if wait > BEFORE_APPROVAL_MAX_WAIT_SECONDS:
+                raise
+            await asyncio.sleep(wait)
+    return await is_in_chat(app, channel_id, user_id)
+
+
 async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
     """Admit the user; returns only when Telegram shows they are in the chat.
 
     A restriction is left as it is: the bot sets none, so an admin set it.
     """
-    member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
-    if not _is_present(member):
-        await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
-        member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
-    if not _is_present(member):
+    if await is_in_chat_before_approving(app, channel_id, user_id):
+        return
+    await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
+    if not await is_in_chat(app, channel_id, user_id):
         raise BadRequest("Telegram does not show them as a member after the approval")
 
 
@@ -107,7 +127,8 @@ async def send_verification_dm(
     # HTML, with every value escaped: chat titles may hold any character.
     text = (
         f"Finish joining <b>{escape(channel_name, quote=False)}</b>:\n\n"
-        f'<a href="{escape(verify_url)}">Complete verification</a>'
+        f'<a href="{escape(verify_url)}">Complete verification</a>\n\n'
+        "If the link no longer works, send /verify to me here for a new one."
     )
     await app.bot.send_message(
         chat_id=user_id,
@@ -207,6 +228,7 @@ def truncate_fingerprint_hash(fingerprint_hash: str) -> str:
 _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_fingerprint_match": "Device fingerprint matches a banned user",
     "exact_device_token_match": "Browser device token matches a banned user",
+    "cleared_on_appeal": "Matches a ban that an approved appeal was about",
     "multi_account_fingerprint": "Another Telegram account already verified on this device",
     "ip_hash_match": "IP address matches an active ban",
     "device_profile_match": "Same kind of device as on a ban with this address",

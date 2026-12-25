@@ -80,7 +80,8 @@ async def test_a_link_from_start_ends_the_link_wait(db: AsyncSession, delivered:
             await handlers.start_command(update, context)
 
     assert "/verify?token=" in update.message.reply_text.await_args.args[0]
-    assert len(await _rows(db)) == (0 if delivered else 1)
+    kind = waiting.LINK_SENT if delivered else waiting.LINK_NOT_SENT
+    assert [row.kind for row in await _rows(db)] == [kind]
 
 
 # --- 3: the rights text ----------------------------------------------------------

@@ -607,9 +607,12 @@ async def test_every_queue_is_bounded(caplog: pytest.LogCaptureFixture) -> None:
 # --- the link message -----------------------------------------------------------
 
 
-@pytest.mark.parametrize(("seconds", "links", "stored"), [(3, 2, 0), (60, 1, 1)])
+@pytest.mark.parametrize(
+    ("seconds", "links", "stored"),
+    [(3, 2, waiting.LINK_SENT), (60, 1, waiting.LINK_NOT_SENT)],
+)
 async def test_the_link_survives_a_short_flood_wait(
-    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, seconds: int, links: int, stored: int
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, seconds: int, links: int, stored: str
 ) -> None:
     await _add(db, _channel(CHANNEL_A, ADMIN_A))
     slept: list[float] = []
@@ -625,7 +628,7 @@ async def test_the_link_survives_a_short_flood_wait(
     await handlers.on_join_request(*_join_request(app))
     await drain_alerts()
 
-    assert (send.await_count, len(await _rows(db))) == (links, stored)
+    assert (send.await_count, [row.kind for row in await _rows(db)]) == (links, [stored])
     assert slept == ([seconds] if links == 2 else [])
 
 

@@ -22,3 +22,6 @@ tasks/NEXT_TASK.md
 tasks/REPO_LEAD_AGENT_COMMAND.txt
 tasks/REPO_LEAD_HANDOFF.txt
 orchestrator/briefs/AP-*.md
+# The operator's blocklist holds Telegram user ids.
+data/*
+!data/social_blocklist.example.json

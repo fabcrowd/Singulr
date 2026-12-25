@@ -2,7 +2,8 @@
 
 Held people have a held profile row. People the bot could not send a link to, join
 requests that were too old to message, and banned people who sent /appeal have a row in
-`waiting_people`.
+`waiting_people`. So does a join request whose link is not used yet: nobody is asked to
+decide about it, and it is kept only so that it is closed in the end.
 """
 
 from __future__ import annotations
@@ -33,8 +34,12 @@ UNDECIDED = "undecided"
 # Refused, but the request could not be closed: stays listed despite the ban.
 NOT_REMOVED = "not_removed"
 _OUTLIVES_A_BAN = (APPEAL, NOT_REMOVED)
-# The waits that a delivered link ends.
+# A join request that has its link, or was refused one for now, and no finished check.
+LINK_SENT = "link_sent"
+# The waits that a delivered link turns into LINK_SENT.
 _WAITS_FOR_A_LINK = (LINK_NOT_SENT, LATE_REQUEST)
+# Join requests with no finished check: /verify gives a link for these at any age.
+UNCHECKED = (LINK_SENT, *_WAITS_FOR_A_LINK)
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,8 @@ async def waiting_people(session: AsyncSession, chats: list[int]) -> list[Waitin
             .execution_options(populate_existing=True)
         )
         for row in rows.all():
+            if row.kind == LINK_SENT:
+                continue
             name = f"{row.name} (@{row.username})" if row.username else row.name
             appeal_id = None
             if row.kind == APPEAL:
@@ -210,15 +217,20 @@ async def remove_waiting(channel_id: int, user_id: int) -> None:
 
 
 async def end_wait_for_link(channel_id: int, user_id: int) -> None:
-    """A link got through. A request that still needs a decision stays listed."""
+    """A link got through: no admin is needed for it, but the request is still open.
+
+    A request that still needs a decision stays listed.
+    """
     try:
         async with db.SessionLocal() as session:
             await session.execute(
-                delete(WaitingPerson).where(
+                update(WaitingPerson)
+                .where(
                     WaitingPerson.telegram_user_id == user_id,
                     WaitingPerson.channel_id == channel_id,
                     WaitingPerson.kind.in_(_WAITS_FOR_A_LINK),
                 )
+                .values(kind=LINK_SENT)
             )
             await session.commit()
     except SQLAlchemyError:

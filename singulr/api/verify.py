@@ -18,7 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.security import require_admin_key
 
-from singulr.bot.handlers import apply_verification_decision, keep_for_admins
+from singulr.bot.chat_setup import get_registered_channel_ids
+from singulr.bot.handlers import (
+    _bot_is_gone,
+    apply_verification_decision,
+    keep_for_admins,
+)
 from singulr.bot.runtime import get_application
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import get_session
@@ -37,7 +42,12 @@ from singulr.services.hashing import (
 from singulr.services.admission import record_admission
 from singulr.services.copy_match import pattern_from_events
 from singulr.services.keystroke import build_keystroke_profile
-from singulr.services.matching import Decision, MatchResult, check_known_bad
+from singulr.services.matching import (
+    Decision,
+    MatchResult,
+    ask_social_profile,
+    check_known_bad,
+)
 from singulr.services.pattern_store import keep_pattern
 from singulr.services.reverification import (
     MEMBER_STATUSES,
@@ -84,7 +94,13 @@ router = APIRouter(prefix="/api", tags=["verify"], route_class=_NoEchoRoute)
 _chain = ChainClient()
 logger = logging.getLogger(__name__)
 
-LINK_USED_TEXT = "This link was already used. To get a new one, ask to join the chat again."
+LINK_USED_TEXT = (
+    "This link was already used. To get a new one, send /verify to the bot that sent you this link, in a private chat."
+)
+CHAT_NOT_PROTECTED_TEXT = (
+    "This chat no longer uses this check, so the link does nothing. "
+    "Nothing was decided about you."
+)
 # Longest values a real page sends, with room to spare. Stored columns hold 128.
 MAX_ID_LENGTH = 128
 MAX_PROOF_LENGTH = 128
@@ -373,6 +389,26 @@ async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str
         channel_url = await channel_open_link(app, row.channel_id)
     detail["channel_url"] = channel_url or _channel_link_fallback(row.channel_id)
     return detail
+
+
+async def _refuse_unprotected(session: AsyncSession, channel_id: int) -> None:
+    """A link outlives its chat's setup: nobody is let into a chat nobody protects.
+
+    A chat that removed the bot is left to the bot action, which says the request could
+    not be completed.
+    """
+    if channel_id == get_settings().channel_id:
+        return
+    if channel_id not in await get_registered_channel_ids(session):
+        # No connection is held while Telegram is asked.
+        await session.commit()
+        app = get_application()
+        if app is not None and await _bot_is_gone(app, channel_id):
+            return
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "chat_not_protected", "message": CHAT_NOT_PROTECTED_TEXT},
+        )
 
 
 async def _raise_link_expired(session: AsyncSession, token: str) -> None:
@@ -720,6 +756,7 @@ async def precheck(
     if not token_row:
         _enforce_verify_rate_limit(request)
         await _raise_link_expired(session, body.token)
+    await _refuse_unprotected(session, token_row.channel_id)
 
     _bind_precheck_visitor_id(token_row, body.visitor_id)
     if token_row.first_precheck_at is None:
@@ -841,6 +878,7 @@ async def submit(
 
     if not token_row:
         await _raise_link_expired(session, body.token)
+    await _refuse_unprotected(session, token_row.channel_id)
 
     if not verify_challenge_proof(
         token_row.verify_challenge_secret,
@@ -873,6 +911,10 @@ async def submit(
                 hash_fingerprint(visitor_id, body.request_id),
                 reputation=policy.network_registry_mode != "off",
             )
+    # The name check can call an outside service, so it is asked before the claim too, once.
+    social_answer = await ask_social_profile(session, token_row, policy)
+    # A fresh answer is cached on the link; committing it gives the write lock back.
+    await session.commit()
 
     token_row = await claim_verification_token(session, body.token)
     if not token_row:
@@ -916,6 +958,7 @@ async def submit(
             device_token_hash=device_token_hash,
             device_profile_hash=device_profile_hash,
             fingerprint_weak=_is_fallback_visitor_id(visitor_id),
+            social_answer=social_answer,
         )
 
     result = await _check(fingerprint_hash, body.visitor_id)

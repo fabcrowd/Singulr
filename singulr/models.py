@@ -212,6 +212,21 @@ class AppealRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AppealClearance(Base):
+    """Another account's ban that an approved appeal was about, for the appellant in one chat.
+
+    While the row stands, that ban gives a note for this account instead of a refusal.
+    """
+
+    __tablename__ = "appeal_clearances"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger)
+    ban_id: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class StylometryProfile(Base):
     """Writing-style fingerprint built from channel messages."""
 

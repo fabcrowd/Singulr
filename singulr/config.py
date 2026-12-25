@@ -106,6 +106,22 @@ class Settings(BaseSettings):
             raise ValueError(f"DEFAULT_SECURITY_PRESET must be open, balanced or strict, not {value!r}")
         return name
 
+    @field_validator(
+        "default_social_api_fail_mode", "default_network_registry_mode", "default_automation_flag_mode"
+    )
+    @classmethod
+    def _known_mode(cls, value: str, info) -> str:
+        """The code compares these exactly, so any other spelling would act as the weakest mode."""
+        allowed = {
+            "default_social_api_fail_mode": ("fail_open", "fail_closed"),
+            "default_network_registry_mode": ("off", "read", "read_write"),
+            "default_automation_flag_mode": ("flag", "pending", "block"),
+        }[info.field_name]
+        name = value.strip().lower() or cls.model_fields[info.field_name].default
+        if name not in allowed:
+            raise ValueError(f"{info.field_name.upper()} must be one of {', '.join(allowed)}, not {value!r}")
+        return name
+
     @field_validator("trusted_channel_ids")
     @classmethod
     def _trusted_ids_are_numbers(cls, value: str) -> str:

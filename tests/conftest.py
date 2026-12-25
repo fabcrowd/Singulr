@@ -42,6 +42,21 @@ def _clear_verify_rate_limiters() -> None:
     reset_join_velocity_tracker()
 
 
+@pytest.fixture(autouse=True)
+def _links_of_unregistered_chats_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most API tests make a link for a chat they never register, which no install does.
+
+    The refusal of such a link is switched off for them; its own tests override this.
+    """
+    api = sys.modules.get("singulr.api.verify")
+    if api is not None:
+
+        async def protected(*_args: object) -> None:
+            return None
+
+        monkeypatch.setattr(api, "_refuse_unprotected", protected)
+
+
 def _reset_process_state() -> None:
     """Forget cached settings and what an earlier start of the app left behind."""
     get_settings.cache_clear()

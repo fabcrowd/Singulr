@@ -43,7 +43,7 @@ def _decide(community, kind: str, user: int) -> None:
 def test_innocent_person_appeals_and_can_join_again(denied_by, app, fake):
     community = a.install(fake)
     if denied_by == "admin-ban":
-        user, _ = a.banned_by_api(community)
+        user, device = a.banned_by_api(community)
     else:
         _, device = a.banned_by_api(community)
         user, answer = a.join_by_api(community, device)
@@ -58,9 +58,14 @@ def test_innocent_person_appeals_and_can_join_again(denied_by, app, fake):
     _decide(community, "ok", user)
     assert "lifted your ban" in a.dms(fake, user)[-1], a.dms(fake, user)[-1]
     assert fake.member(community.protected, user)["status"] == "left", "unbanned, not added"
-    again, answer = a.join_by_api(community, a.Device(), user=user)
-    assert answer.decision == "approve", f"after the unban: {answer}; {a.describe(community, user)}"
-    assert fake.member(community.protected, again)["status"] == "member"
+    # The device that was refused. The admins get a note either way: after the automatic denial
+    # the other account's ban still matches it, and the admin-banned account has a role name.
+    mark = len(fake.messages(community.alerts))
+    again, answer = a.join_by_api(community, device, user=user)
+    a.assert_outcome(community, again, "ADMIT+NOTE", f"after the unban ({answer})", since=mark)
+    if denied_by == "automatic":
+        note = fake.messages(community.alerts)[-1].text
+        assert "approved appeal" in note, note
 
 
 @pytest.mark.parametrize("first", ["undecided", "ban-kept"])

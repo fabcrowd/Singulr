@@ -558,7 +558,7 @@ async def test_rate_limited_joiner_is_told_when_to_retry(bot_db: AsyncSession) -
     (message,) = _sent(app, USER)
     _assert_deliverable(message)
     assert "too many" in message["text"].lower()
-    assert "ask again in about 24 hours" in message["text"]
+    assert "Send /verify to me in a private chat in about 24 hours" in message["text"]
 
 
 # 10. Join burst

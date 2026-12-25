@@ -294,7 +294,8 @@ async def test_a_used_link_says_so(
     assert response.status_code == 410
     assert response.json()["detail"]["code"] == "link_used"
     assert response.json()["detail"]["message"] == (
-        "This link was already used. To get a new one, ask to join the chat again."
+        ("This link was already used. To get a new one, "
+        "send /verify to the bot that sent you this link, in a private chat.")
     )
 
 

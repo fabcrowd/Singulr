@@ -28,6 +28,9 @@ services:
       # The proxy's exact address on the shared network. X-Forwarded-For is believed from this peer and from nobody
       # else; with it unset every visitor would share one address, one rate limit and one "same IP" risk flag.
       TRUSTED_PROXY_IPS: ${EDGE_PROXY_IP:?set it in .env}
+    # For the optional blocklist (SOCIAL_BLOCKLIST_PATH=data/<file>); unused without one.
+    volumes:
+      - ../data:/app/data:ro
     expose:
       - "8000"
     # The host's first tenant keeps its memory: the kernel stops this container before it can starve the others.

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
@@ -75,11 +75,13 @@ async def local_unban(
     *,
     ban_id: int | None = None,
     telegram_user_id: int | None = None,
+    by_chat_admin: bool = False,
 ) -> Ban | None:
     """Mark bans overturned locally and on-chain when configured; returns the first.
 
     ``ban_id`` names one record, and lifts the account's others from the same source
-    with it. ``telegram_user_id`` alone is the
+    with it; ``by_chat_admin`` keeps a record with no chat from taking the operator's
+    ban (chat id 0) with it. ``telegram_user_id`` alone is the
     operator, who has no community: every active ban of the account is overturned.
     """
     if ban_id is not None:
@@ -87,12 +89,16 @@ async def local_unban(
         bans = [ban] if ban is not None and ban.status == BAN_STATUS_ACTIVE else []
         # A ban holds one row per device: the rest from the same source would keep them out.
         if bans and ban.telegram_user_id is not None:
+            # The operator's records hold chat id 0 or no chat.
+            source = Ban.channel_id == ban.channel_id
+            if not ban.channel_id and not by_chat_admin:
+                source = or_(Ban.channel_id == 0, Ban.channel_id.is_(None))
             bans += await session.scalars(
                 select(Ban)
                 .where(
                     Ban.id != ban.id,
                     Ban.telegram_user_id == ban.telegram_user_id,
-                    Ban.channel_id == ban.channel_id,
+                    source,
                     Ban.status == BAN_STATUS_ACTIVE,
                 )
                 .order_by(Ban.id)

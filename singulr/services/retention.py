@@ -31,7 +31,13 @@ from singulr.services.markers import ALERT_MARK, LINK_OWED_MARK, is_logged_messa
 from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
 from singulr.services.reverification import MEMBER_STATUSES, STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
-from singulr.services.waiting import APPEAL, forget_announced, forget_waiting, utc
+from singulr.services.waiting import (
+    APPEAL,
+    LINK_SENT,
+    forget_announced,
+    forget_waiting,
+    utc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +251,27 @@ async def _count_again(
         await session.commit()
 
 
+async def _only_had_a_link(session, channel_id: int, user_id: int) -> bool:
+    """True when nothing here was ever an admin's to decide: a link and no finished check."""
+    held = await session.scalar(
+        select(Profile.id)
+        .where(
+            Profile.telegram_user_id == user_id,
+            Profile.status == STATUS_HELD,
+            of_this_chat(Profile.channel_id, channel_id),
+        )
+        .limit(1)
+    )
+    kinds = await session.scalars(
+        select(WaitingPerson.kind).where(
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+            WaitingPerson.kind != APPEAL,
+        )
+    )
+    return held is None and set(kinds.all()) == {LINK_SENT}
+
+
 async def _close_one(
     app: Application,
     session_factory: async_sessionmaker,
@@ -259,10 +286,15 @@ async def _close_one(
     """
     async with session_factory() as session:
         latest = await _latest_activity(session, channel_id, user_id)
+        link_only = await _only_had_a_link(session, channel_id, user_id)
     if latest is not None and latest >= cutoff:
         return False
-    from singulr.bot.handlers import _bot_is_gone
+    from singulr.bot.handlers import _bot_is_gone, _protected_chats
 
+    if link_only and channel_id not in await _protected_chats():
+        # The bot no longer acts there, and the row holds the person's name.
+        await _end_wait(session_factory, channel_id, user_id)
+        return True
     try:
         member = await is_in_chat(app, channel_id, user_id)
     except TelegramError as exc:
@@ -298,6 +330,10 @@ async def _close_one(
             await _count_again(session_factory, channel_id, user_id)
             return False
         logger.info("No join request declined for %s in %s: %s", user_id, channel_id, exc)
+        if link_only:
+            # Withdrawn, or declined by an admin: nothing of theirs timed out.
+            await _end_wait(session_factory, channel_id, user_id)
+            return True
     # Only once the request is closed: a decline that keeps failing is retried every day.
     try:
         await app.bot.send_message(
