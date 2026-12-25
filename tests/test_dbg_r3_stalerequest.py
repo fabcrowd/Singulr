@@ -14,7 +14,7 @@ from telegram.constants import ChatMemberStatus
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from singulr.bot import handlers
-from singulr.config import VERIFICATION_SENTENCE
+from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import SessionLocal
 from singulr.main import app as web
 from singulr.models import ChatRole, VerificationToken, WaitingPerson
@@ -269,6 +269,27 @@ async def test_a_link_of_a_removed_chat_admits_nobody(
         assert response.status_code == 403, response.text
         assert response.json()["detail"]["code"] == "chat_not_protected"
     bot.bot.approve_chat_join_request.assert_not_awaited()
+
+
+async def test_a_link_of_the_configured_chat_works_without_a_record(
+    file_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CHANNEL_ID-only install never registers its chat."""
+    monkeypatch.setenv("CHANNEL_ID", str(CHAT))
+    get_settings.cache_clear()
+    bot = _bot_app()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    token = await _new_token()
+    async with _client() as client:
+        opened = await client.post(
+            "/api/verify/precheck", json={"token": token, "visitor_id": "vis-r3"}
+        )
+        assert opened.status_code == 200, opened.text
+        body = await _submit_body(client, token)
+        submitted = await client.post("/api/verify/submit", json=body)
+    await drain_alerts()
+
+    assert submitted.json() == {"decision": "approve"}
 
 
 async def test_a_link_of_a_chat_that_removed_the_bot_is_told_it_could_not_complete(
