@@ -964,9 +964,21 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         if not row:
+            # Skip dropped the row but left the buttons; rights depend on the chat type.
+            try:
+                chat = await context.bot.get_chat(chat_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not read chat %s: %s", chat_id, exc)
+                if query.message:
+                    await query.message.reply_text(
+                        "I could not read that chat just now. Tap the button again."
+                    )
+                return
             row = ChatRole(
                 chat_id=chat_id,
                 role=ROLE_PENDING,
+                title=chat.title or "",
+                chat_type=chat.type,
                 assigned_by=query.from_user.id if query.from_user else 0,
             )
             session.add(row)

@@ -197,3 +197,41 @@ async def test_startup_does_not_give_the_primary_another_communitys_chat(
         await session.commit()
 
     assert not await _RESOLVERS[role](CHAT_A)
+
+
+# --- a button on a prompt whose row was skipped ---------------------------------
+
+
+async def test_protect_after_skip_reads_the_title_and_type_again(app_db) -> None:
+    await _add(
+        ChatRole(
+            chat_id=-300, role="pending", title="News", chat_type="channel",
+            assigned_by=INSTALLER_A,
+        )
+    )
+    # A channel needs no Ban Users right; a group does.
+    bot = _bot(
+        return_value=MagicMock(
+            status="administrator", can_invite_users=True, can_restrict_members=False
+        )
+    )
+    bot.get_chat = AsyncMock(return_value=MagicMock(title="News", type="channel", username=None))
+    bot.create_chat_invite_link = AsyncMock(return_value=MagicMock(invite_link="L"))
+
+    await _tap("chatsetup_skip_-300", INSTALLER_A, bot)
+    told = await _tap("chatsetup_channel_-300", INSTALLER_A, bot)
+
+    async with SessionLocal() as session:
+        row = await session.get(ChatRole, -300)
+    assert (row.title, row.chat_type, row.role) == ("News", "channel", "channel")
+    assert not any("Ban Users" in text for text in told), told
+
+
+async def test_a_chat_that_cannot_be_read_is_not_registered_blank(app_db) -> None:
+    bot = _admin_bot()
+    bot.get_chat = AsyncMock(side_effect=TimedOut())
+
+    told = await _tap("chatsetup_channel_-300", INSTALLER_A, bot)
+
+    assert await _chat_ids() == set()
+    assert told == ["I could not read that chat just now. Tap the button again."]
