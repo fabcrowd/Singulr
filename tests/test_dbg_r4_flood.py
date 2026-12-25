@@ -52,7 +52,16 @@ def _join(app, chat_id: int, user_id: int, update_id: int) -> Update:
     return Update.de_json({"update_id": update_id, "chat_join_request": request}, app.bot)
 
 
-async def test_a_join_flood_in_one_chat_does_not_delay_another(app_db, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "also_asks_both",
+    [
+        pytest.param(False, id="unrelated-chats"),
+        pytest.param(True, id="someone-asked-to-join-both"),
+    ],
+)
+async def test_a_join_flood_in_one_chat_does_not_delay_another(
+    app_db, monkeypatch, also_asks_both
+) -> None:
     async with db.SessionLocal() as session:
         session.add(ChatRole(chat_id=CHAT_A, role="channel", title="A", assigned_by=11))
         session.add(ChatRole(chat_id=CHAT_B, role="channel", title="B", assigned_by=22))
@@ -63,6 +72,9 @@ async def test_a_join_flood_in_one_chat_does_not_delay_another(app_db, monkeypat
     try:
         for number in range(40):
             await app.update_queue.put(_join(app, CHAT_A, 1000 + number, number + 1))
+        if also_asks_both:
+            await app.update_queue.put(_join(app, CHAT_A, 7, 98))
+            await app.update_queue.put(_join(app, CHAT_B, 7, 99))
         await app.update_queue.put(_join(app, CHAT_B, JOINER_B, 100))
         try:
             async with asyncio.timeout(BOUND_SECONDS):
@@ -162,6 +174,112 @@ async def test_different_chats_run_together_up_to_the_cap(monkeypatch) -> None:
     work.release("0")
     await _settle()
     assert work.started[-1] == str(MAX_CHATS_AT_ONCE)
+    for name in updates:
+        work.release(name)
+    await asyncio.gather(*tasks)
+    await app.shutdown()
+
+
+ADMIN, OTHER_ADMIN, PERSON = 11, 22, 7
+
+
+def _member_change(app, chat_id: int, user_id: int) -> Update:
+    """An admin adds the person to the chat."""
+    member = {"id": user_id, "is_bot": False, "first_name": "x"}
+    change = {
+        "chat": {"id": chat_id, "type": "supergroup", "title": "t"},
+        "from": {"id": 33, "is_bot": False, "first_name": "x"},
+        "date": int(time.time()),
+        "old_chat_member": {"status": "left", "user": member},
+        "new_chat_member": {"status": "member", "user": member},
+    }
+    return Update.de_json({"update_id": 3, "chat_member": change}, app.bot)
+
+
+def _tap(app, data: str, admin: int = ADMIN) -> Update:
+    return fake.press(app, data, chat_id=admin, user_id=admin)
+
+
+async def _run_in_turn(app, work: _Work, updates: dict[str, Update]) -> None:
+    """Each update starts only when the one before it has finished."""
+    tasks = await _feed(app, work, updates)
+    names = list(updates)
+    for number, name in enumerate(names, 1):
+        assert work.started == names[:number]
+        work.release(name)
+        await _settle()
+    await asyncio.gather(*tasks)
+
+
+ABOUT = f"{CHAT_A}_{PERSON}"
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        pytest.param(f"approve_{ABOUT}", f"deny_{ABOUT}", id="approve-deny"),
+        pytest.param(f"permit_{ABOUT}", f"ban_{ABOUT}", id="permit-ban"),
+        pytest.param(f"letin_{ABOUT}", f"decline_{ABOUT}", id="letin-decline"),
+        pytest.param(f"ban_sev_low_0_{ABOUT}", f"details_{ABOUT}", id="ban-step-details"),
+        pytest.param(f"apl_ok_{CHAT_A}_3", f"apl_no_{CHAT_A}_3", id="appeal"),
+        pytest.param(f"approve_{ABOUT}", "join", id="tap-then-join"),
+        pytest.param("join", f"deny_{ABOUT}", id="join-then-tap"),
+        pytest.param(f"approve_{ABOUT}", "member", id="tap-then-member-change"),
+        pytest.param("member", f"deny_{ABOUT}", id="member-change-then-tap"),
+    ],
+)
+async def test_what_concerns_one_person_in_one_chat_stays_in_order(
+    monkeypatch, first, second
+) -> None:
+    app, _ = await fake.built_app(monkeypatch)
+
+    def build(spec: str, admin: int) -> Update:
+        if spec == "join":
+            return _join(app, CHAT_A, PERSON, 1)
+        if spec == "member":
+            return _member_change(app, CHAT_A, PERSON)
+        return _tap(app, spec, admin)
+
+    updates = {"first": build(first, ADMIN), "second": build(second, OTHER_ADMIN)}
+    await _run_in_turn(app, _Work(), updates)
+    await app.shutdown()
+
+
+async def test_a_request_waiting_on_another_chat_is_passed_but_stays_in_order(
+    monkeypatch,
+) -> None:
+    app, _ = await fake.built_app(monkeypatch)
+    work = _Work()
+    updates = {
+        "asks-a": _join(app, CHAT_A, PERSON, 1),
+        "asks-b": _join(app, CHAT_B, PERSON, 2),
+        "added-to-b": _member_change(app, CHAT_B, PERSON),
+        "other-b": _join(app, CHAT_B, JOINER_B, 3),
+    }
+    tasks = await _feed(app, work, updates)
+    assert work.started == ["asks-a", "other-b"]
+    work.release("asks-a")
+    await _settle()
+    assert work.started == ["asks-a", "other-b", "asks-b"]
+    work.release("asks-b")
+    await _settle()
+    assert work.started[-1] == "added-to-b"
+    for name in updates:
+        work.release(name)
+    await asyncio.gather(*tasks)
+    await app.shutdown()
+
+
+async def test_a_request_waiting_on_a_tap_is_passed_by_the_next_one(monkeypatch) -> None:
+    app, _ = await fake.built_app(monkeypatch)
+    work = _Work()
+    updates = {
+        "tap": _tap(app, f"approve_{ABOUT}"),
+        "same-person": _join(app, CHAT_A, PERSON, 1),
+        "other-person": _join(app, CHAT_A, JOINER_B, 2),
+    }
+    tasks = await _feed(app, work, updates)
+    assert work.started == ["tap", "other-person"]
     for name in updates:
         work.release(name)
     await asyncio.gather(*tasks)
