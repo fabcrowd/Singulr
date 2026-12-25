@@ -39,27 +39,24 @@ async def _recent_token_times(
     return list(rows.all())
 
 
-async def _invalidate_stale_tokens(
-    session: AsyncSession, telegram_user_id: int, channel_id: int
+async def expire_unused_tokens(
+    session: AsyncSession, telegram_user_id: int, channel_id: int | None
 ) -> None:
-    """Expire unused tokens for this user and chat so only the latest link works.
+    """Expire this user's unused links for one chat, or for every chat when it is None.
 
     They are not marked used: that is what a person who already sent the form is told.
+    The caller commits.
     """
-    rows = (
-        await session.scalars(
-            select(VerificationToken).where(
-                VerificationToken.telegram_user_id == telegram_user_id,
-                VerificationToken.channel_id == channel_id,
-                VerificationToken.used.is_(False),
-            )
-        )
-    ).all()
+    conditions = [
+        VerificationToken.telegram_user_id == telegram_user_id,
+        VerificationToken.used.is_(False),
+    ]
+    if channel_id is not None:
+        conditions.append(VerificationToken.channel_id == channel_id)
+    rows = (await session.scalars(select(VerificationToken).where(*conditions))).all()
     ended = datetime.now(UTC) - timedelta(seconds=1)
     for row in rows:
         row.expires_at = min(row.expires_at.replace(tzinfo=UTC), ended)
-    if rows:
-        await session.commit()
 
 
 async def create_token(
@@ -85,7 +82,9 @@ async def create_token(
             + timedelta(hours=24),
         )
 
-    await _invalidate_stale_tokens(session, telegram_user_id, channel_id)
+    # Only the latest link works.
+    await expire_unused_tokens(session, telegram_user_id, channel_id)
+    await session.commit()
 
     settings = get_settings()
     token = secrets.token_urlsafe(32)

@@ -18,6 +18,7 @@ from telegram.request import HTTPXRequest
 from singulr.bot.chat_setup import (
     ROLE_CHANNEL,
     ROLE_PENDING,
+    ask_pending_setups,
     get_registered_channel_ids,
     on_chat_attach_callback,
     on_chat_setup_callback,
@@ -47,7 +48,7 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.copy.member import CHAT_UNAVAILABLE_DM
+from singulr.copy.member import BANNED_DM, CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import (
     Ban,
@@ -67,6 +68,7 @@ from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.retention import RETENTION_INTERVAL_SECONDS, run_close_old_requests_job
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
+    alert_link_not_sent,
     ban_member,
     build_alert_card,
     forget_held_digest,
@@ -418,6 +420,9 @@ async def _join_facts(app: Application, user, channel_id: int) -> dict:
 
 async def _send_verify_link(app: Application, message, user, channel_id: int) -> None:
     """Create a verification token and reply with the verify URL."""
+    if await _has_active_ban(user.id, channel_id):
+        await message.reply_text(BANNED_DM)
+        return
     settings = get_settings()
     facts = await _join_facts(app, user, channel_id)
     try:
@@ -441,16 +446,34 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     settings = get_settings()
     async with SessionLocal() as session:
         rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
+        pending = (
+            await session.scalars(
+                select(ChatRole).where(
+                    ChatRole.role == ROLE_PENDING,
+                    ChatRole.assigned_by == update.effective_user.id,
+                )
+            )
+        ).all()
     options = [(row.chat_id, row.title or str(row.chat_id)) for row in rows]
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
         options.insert(0, (settings.channel_id, "your channel"))
+    await ask_pending_setups(update.message, pending)
     if options:
         own = await _own_verification_chats(update.effective_user.id)
+        protected = [chat_id for chat_id, _ in options]
         options = [option for option in options if option[0] in own]
         if not options:
-            await update.message.reply_text(NOTHING_WAITING_TEXT)
+            # A ban removes the waiting record, so a banned account can have nothing here.
+            for chat_id in protected:
+                if await _has_active_ban(update.effective_user.id, chat_id):
+                    await update.message.reply_text(BANNED_DM)
+                    return
+            if not pending:
+                await update.message.reply_text(NOTHING_WAITING_TEXT)
             return
     if not options:
+        if pending:
+            return
         bot = await context.bot.get_me()
         await update.message.reply_text(admin_install_guide_text(bot_username=bot.username))
         return
@@ -515,7 +538,8 @@ async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAU
     if not query.message:
         return
     if channel_id not in await _own_verification_chats(query.from_user.id):
-        await query.message.reply_text(NOTHING_WAITING_TEXT)
+        banned = await _has_active_ban(query.from_user.id, channel_id)
+        await query.message.reply_text(BANNED_DM if banned else NOTHING_WAITING_TEXT)
         return
     await _send_verify_link(context.application, query.message, query.from_user, channel_id)
 
@@ -861,6 +885,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if await _has_active_ban(user.id, channel_id):
         logger.debug("Declined the join request of banned user %s in %s", user.id, channel_id)
         await remove_waiting(channel_id, user.id)
+        # Before the decline: Telegram refuses a message once the request is processed.
+        try:
+            await context.application.bot.send_message(chat_id=user.id, text=BANNED_DM)
+        except TelegramError as exc:
+            logger.info("Could not tell banned user %s: %s", user.id, exc)
         try:
             await context.application.bot.decline_chat_join_request(
                 chat_id=channel_id, user_id=user.id
@@ -905,12 +934,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
             await _record_joiner(channel_id, user, LINK_NOT_SENT)
-            await log_to_ops_channel(
+            await alert_link_not_sent(
                 context.application,
-                "VERIFY_DM_FAILED",
-                channel_id=channel_id,
-                user_id=user.id,
-                body=(
+                channel_id,
+                user.id,
+                (
                     f"{_person(user)}, user ID {user.id}, asked too many times today, "
                     "so I sent no link and could not tell them.\n"
                     "Their join request is waiting. You can approve or decline it in "
@@ -929,12 +957,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         logger.warning("Could not DM user %s: %s", user.id, exc)
         who = _person(user)
         await _record_joiner(channel_id, user, LINK_NOT_SENT)
-        await log_to_ops_channel(
+        await alert_link_not_sent(
             context.application,
-            "VERIFY_DM_FAILED",
-            channel_id=channel_id,
-            user_id=user.id,
-            body=(
+            channel_id,
+            user.id,
+            (
                 f"I could not send the verification link to {who}, user ID {user.id}.\n"
                 "Their join request is waiting. You can approve it by hand in the "
                 "chat's join requests. Or decline it there and ask them to ask to "

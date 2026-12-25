@@ -8,6 +8,7 @@ independent channel owners can each install the bot without interfering.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1453,6 +1454,18 @@ async def on_setup_remove_callback(update: Update, context: ContextTypes.DEFAULT
         )
 
 
+async def ask_pending_setups(message: Message, rows: Sequence[ChatRole]) -> None:
+    """Ask again what each chat is for.
+
+    The question sent on adding cannot reach someone who had not started the bot.
+    """
+    for row in rows:
+        await message.reply_text(
+            _prompt_text(row.title or str(row.chat_id)),
+            reply_markup=role_keyboard(row.chat_id),
+        )
+
+
 async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """DM command: re-prompt pending chats or show per-channel setup status."""
     message = update.message
@@ -1474,11 +1487,7 @@ async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Re-add me to those chats as admin to set up again."
         )
     pending = [r for r in rows if r.role == ROLE_PENDING]
-    for row in pending:
-        await message.reply_text(
-            _prompt_text(row.title or str(row.chat_id)),
-            reply_markup=role_keyboard(row.chat_id),
-        )
+    await ask_pending_setups(message, pending)
     # A waiting chat the sender does not administer cannot be answered by them, so it
     # must not stand in front of the chats they do administer.
     if pending and not any(r.role == ROLE_CHANNEL for r in rows):
