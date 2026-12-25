@@ -994,7 +994,7 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         row = await session.get(StylometryProfile, user.id)
         if row:
             vectors = [row.feature_vector, features]
-            row.feature_vector = merge_feature_vectors(vectors)
+            row.feature_vector = merge_feature_vectors(vectors, [row.message_count, 1])
             row.message_count += 1
         else:
             session.add(

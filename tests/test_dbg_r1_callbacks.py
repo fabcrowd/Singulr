@@ -6,15 +6,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import select
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from singulr import db
 from singulr.bot import handlers
 from singulr.config import get_settings
 from singulr.copy.member import ADMIT_FAILED_DM
-from singulr.models import Profile
+from singulr.models import Profile, StylometryProfile
 from singulr.services.bans import record_ban
 from singulr.services.outbound import sender
+from singulr.services.stylometry import extract_features
 
 CHAT = -1001234567890
 ADMIN = 1
@@ -222,3 +224,28 @@ async def test_failed_refusal_reply_still_leaves_the_person_listed(app_db, monke
 
     waiting.assert_awaited_once()
     listed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_writing_profile_is_the_average_of_every_message(app_db, monkeypatch):
+    monkeypatch.setattr(handlers, "_is_watched_chat", AsyncMock(return_value=True))
+    texts = ["This is a fairly long message about the meeting we had on Tuesday evening."] * 10
+    texts.append("OK")
+    context = MagicMock()
+    context.application.bot_data = {}
+    for number, text in enumerate(texts, 1):
+        update = SimpleNamespace(
+            effective_message=SimpleNamespace(text=text, message_id=number),
+            effective_user=SimpleNamespace(
+                id=42, username="u", first_name="U", last_name=None
+            ),
+            effective_chat=SimpleNamespace(id=CHAT),
+        )
+        await handlers.on_channel_message(update, context)
+
+    async with db.SessionLocal() as session:
+        row = await session.scalar(select(StylometryProfile))
+    features = [extract_features(text) for text in texts]
+    assert row.message_count == 11
+    for key, value in row.feature_vector.items():
+        assert value == pytest.approx(sum(f[key] for f in features) / len(features)), key
