@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from singulr.services import admission
+from singulr.config import get_settings
+from singulr.models import VerificationToken
+from singulr.services import admission, retention
 from singulr.services.channel_policy import (
     get_effective_channel_policy,
     upsert_channel_security_settings,
@@ -85,3 +89,60 @@ async def test_the_notices_say_what_outlasts_the_usual_periods(
         assert "newest logged message of each person in each chat" in text, name
         assert "until your account is banned again" in text, name
         assert "link you never use is closed after 14 days" in text, name
+
+
+async def test_a_blocked_script_link_keeps_only_what_the_watcher_reads(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONTRACT_ADDRESS", "0x" + "1" * 40)
+    monkeypatch.setenv("WALLET_PRIVATE_KEY", "0x" + "1" * 64)
+    get_settings.cache_clear()
+    monkeypatch.setattr(retention, "RETENTION_BATCH_SIZE", 2)
+    now = datetime.now(UTC)
+    links = {f"old{i}": now - timedelta(days=400) for i in range(3)}
+    links["recent"] = now - timedelta(days=2)
+    db_session.add_all(
+        VerificationToken(
+            token=name,
+            telegram_user_id=7,
+            channel_id=MEMBER_CHAT,
+            expires_at=expired,
+            used=True,
+            bound_visitor_id="fb_abc",
+            join_username="alice",
+            join_display_name="Alice Example",
+            join_language_code="en",
+            join_has_profile_photo=True,
+            join_channel_title="Harbor",
+            social_profile_cache={"username": "alice"},
+            social_analyzed_at=expired,
+            verify_challenge_secret="secret",
+        )
+        for name, expired in links.items()
+    )
+    await db_session.commit()
+
+    factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    await retention.purge_old_data(factory)
+
+    async with factory() as session:
+        rows = {row.token: row for row in await session.scalars(select(VerificationToken))}
+    assert set(rows) == set(links)
+    for name, row in rows.items():
+        personal = (
+            row.join_username,
+            row.join_display_name,
+            row.join_language_code,
+            row.join_has_profile_photo,
+            row.join_channel_title,
+            row.social_profile_cache,
+            row.social_analyzed_at,
+            row.verify_challenge_secret,
+        )
+        assert row.bound_visitor_id == "fb_abc"
+        if name == "recent":
+            assert row.telegram_user_id == 7 and all(value is not None for value in personal)
+        else:
+            assert row.telegram_user_id == 0 and personal == (None,) * len(personal)
+    runbook = _words((ROOT / "docs" / "DEPLOY.md").read_text(encoding="utf-8"))
+    assert "only the fallback id" in runbook

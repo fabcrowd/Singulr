@@ -1,7 +1,8 @@
 """Daily removal of data that no rule reads any more.
 
 Bans, profiles, chat registrations, the watcher's sent-once marks and the mark of an invite
-link still owed are never deleted.
+link still owed are never deleted. With the chain on, a link bound to a fallback id stays
+too, with everything about the person blanked: the watcher reads only that id.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, tuple_, update
+from sqlalchemy import delete, func, null, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import aliased
 from telegram.error import TelegramError
@@ -153,7 +154,48 @@ async def purge_old_data(session_factory: async_sessionmaker = SessionLocal) -> 
             after = [age >= last_age, tuple_(age, key) > tuple_(last_age, last_key)]
             await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
         removed[model.__tablename__] = total
+    if get_settings().chain_enabled:
+        await _blank_fallback_links(session_factory)
     return removed
+
+
+async def _blank_fallback_links(session_factory: async_sessionmaker) -> None:
+    """The expired links kept for their fallback id lose what is about the person."""
+    cutoff = datetime.now(UTC) - timedelta(days=TOKEN_RETENTION_DAYS)
+    while True:
+        async with session_factory() as session:
+            keys = (
+                await session.scalars(
+                    select(VerificationToken.token)
+                    .where(
+                        VerificationToken.expires_at < cutoff,
+                        VerificationToken.bound_visitor_id.startswith("fb_", autoescape=True),
+                        # 0 marks a row already blanked.
+                        VerificationToken.telegram_user_id != 0,
+                    )
+                    .limit(RETENTION_BATCH_SIZE)
+                )
+            ).all()
+            if keys:
+                await session.execute(
+                    update(VerificationToken)
+                    .where(VerificationToken.token.in_(keys))
+                    .values(
+                        telegram_user_id=0,
+                        join_username=None,
+                        join_display_name=None,
+                        join_language_code=None,
+                        join_has_profile_photo=None,
+                        join_channel_title=None,
+                        social_profile_cache=null(),
+                        social_analyzed_at=None,
+                        verify_challenge_secret=None,
+                    )
+                )
+                await session.commit()
+        if len(keys) < RETENTION_BATCH_SIZE:
+            return
+        await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
 
 
 async def _old_waits(session_factory, model, age, conditions):
