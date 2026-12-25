@@ -1615,6 +1615,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     Ban.telegram_user_id == user_id,
                     # In the primary chat this includes bans from before chats were stored.
                     of_this_chat(Ban.channel_id, channel_id),
+                    # The operator's ban is not a chat admin's to lift.
+                    Ban.channel_id.is_distinct_from(0),
                     Ban.status == BAN_STATUS_ACTIVE,
                 )
             )

@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from singulr import db
 from singulr.bot.appeals import on_appeal_callback
+from singulr.bot.handlers import on_chat_member
 from singulr.config import get_settings
 from singulr.models import AppealRecord, Ban
 from singulr.services.reinstatement import create_appeal
@@ -75,6 +76,25 @@ async def _statuses() -> list[tuple[int | None, str]]:
     async with db.SessionLocal() as session:
         rows = await session.scalars(select(Ban).order_by(Ban.id))
         return [(row.channel_id, row.status) for row in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_telegram_unban_leaves_the_operator_ban(app_db):
+    await _add_bans(0, CHAT, None)
+    user = SimpleNamespace(id=USER, username=None, first_name="x", last_name=None)
+    change = SimpleNamespace(
+        chat=SimpleNamespace(id=CHAT),
+        from_user=SimpleNamespace(id=ADMIN),
+        old_chat_member=SimpleNamespace(status="kicked", user=user, until_date=None),
+        new_chat_member=SimpleNamespace(status="left", user=user, until_date=None),
+    )
+    app = _app()
+
+    await on_chat_member(
+        SimpleNamespace(chat_member=change), SimpleNamespace(application=app, bot=app.bot)
+    )
+
+    assert await _statuses() == [(0, "active"), (CHAT, "overturned"), (None, "overturned")]
 
 
 @pytest.mark.asyncio
