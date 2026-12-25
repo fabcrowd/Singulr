@@ -592,6 +592,23 @@ async def test_telegram_unban_lifts_bans_without_a_chat(
     assert app.bot.decline_chat_join_request.await_count == (status == "active")
 
 
+async def test_telegram_unban_keeps_the_operators_ban_beside_an_old_one(
+    db: AsyncSession,
+) -> None:
+    await _add(
+        db,
+        Ban(telegram_user_id=BANNED, channel_id=None, fingerprint_hash=FP, status="active"),
+        Ban(telegram_user_id=BANNED, channel_id=0, fingerprint_hash=FP, status="active"),
+    )
+    await handlers.on_chat_member(
+        _member_update(ChatMemberBanned, ChatMemberLeft), _context(_app())
+    )
+    assert {ban.channel_id: ban.status for ban in await _bans(db)} == {
+        None: "overturned",
+        0: "active",
+    }
+
+
 async def test_unban_elsewhere_leaves_the_old_bans(db: AsyncSession) -> None:
     await _add(
         db,
