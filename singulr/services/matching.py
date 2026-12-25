@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanSeverity
+from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import (
     AppealClearance,
     Ban,
@@ -249,7 +250,8 @@ async def record_clearance(
 ) -> None:
     """After an approved appeal: remember which other accounts' bans it was about.
 
-    Those are the ones R2 or R3 match on a device of a record just lifted. The caller commits.
+    Those are the ones this chat made that R2 or R3 match on a device of a record just lifted:
+    its admins have no say over the operator's ban or a trusted chat's. The caller commits.
     """
     tokens = {ban.device_token_hash for ban in lifted if ban.device_token_hash}
     tokens.update(
@@ -270,7 +272,7 @@ async def record_clearance(
             or_(Ban.device_token_hash.in_(tokens), Ban.id.in_(remembering), *devices),
             or_(Ban.telegram_user_id.is_(None), Ban.telegram_user_id != telegram_user_id),
             Ban.status == "active",
-            *_own_ban(channel_id),
+            Ban.channel_id == channel_id,
         )
     )
     session.add_all(
@@ -315,6 +317,33 @@ async def _cleared_matches(
         .order_by(Ban.id)
     )
     return list(found)
+
+
+async def _only_cleared_chain_entries(
+    session: AsyncSession, chain: ChainClient, fingerprint_hash: str, cleared: list[int]
+) -> bool:
+    """True when every active registry entry for this fingerprint is of a cleared ban."""
+    written = {
+        channel_id_to_chain(channel)
+        for channel in await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.id.in_(cleared),
+                Ban.fingerprint_hash == fingerprint_hash,
+                Ban.chain_tx.is_not(None),
+            )
+        )
+    }
+    if not written:
+        return False
+    # The history is empty when it cannot be read, and holds only the last entries: the
+    # count shows whether all the active ones are there.
+    active_bans = (await chain.get_reputation(fingerprint_hash))["active_bans"]
+    active = [
+        entry
+        for entry in await chain.get_ban_history(fingerprint_hash)
+        if entry["status"] == "active"
+    ]
+    return len(active) == active_bans and all(entry["channel_id"] in written for entry in active)
 
 
 class Decision(str, Enum):
@@ -858,7 +887,10 @@ async def check_known_bad(
             factors.append("chain_blacklist")
             factors.extend(await _network_origin_factors(chain, fingerprint_hash))
             # An own-community fingerprint ban is already decided by R4a/R4b.
-            if not ban_by_fp and not cleared:
+            if not ban_by_fp and not (
+                cleared
+                and await _only_cleared_chain_entries(session, chain, fingerprint_hash, cleared)
+            ):
                 outcomes.append(
                     (foreign_decision, "Cross-channel network history requires review", None)
                 )
@@ -898,7 +930,7 @@ async def check_known_bad(
             )
             if network_outcome in {"block", "pending"}:
                 factors.extend(await _network_origin_factors(chain, fingerprint_hash))
-                if not ban_by_fp and not cleared:
+                if not ban_by_fp:
                     outcomes.append((foreign_decision, "Network reputation review", None))
 
     if channel_id is not None and not fingerprint_weak:

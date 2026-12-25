@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from singulr import db
 from singulr.api import admin
@@ -14,6 +14,7 @@ from singulr.bot import runtime
 from singulr.bot.appeals import on_appeal_callback
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import Ban
 from singulr.services import bans
 from singulr.services.chain_reconcile import reconcile_chain_writes
@@ -21,6 +22,8 @@ from singulr.services.matching import Decision, check_known_bad
 from singulr.services.reinstatement import create_appeal, local_unban
 
 CHAT = -1001000000001
+TRUSTED = -1002000000002
+OTHER_CHAT = -1003000000003
 ADMIN = 1
 VILLAIN = 4000
 USER = 5000
@@ -46,12 +49,14 @@ def _chain() -> MagicMock:
     return chain
 
 
-async def _ban(user: int, token: str, *, fingerprint: str = FP, ip: str = IP) -> None:
+async def _ban(
+    user: int, token: str, *, fingerprint: str = FP, ip: str = IP, chat: int | None = CHAT
+) -> None:
     async with db.SessionLocal() as session:
         await bans.record_ban(
             session,
             telegram_user_id=user,
-            channel_id=CHAT,
+            channel_id=chat,
             category=BanCategory.SPAM,
             severity=BanSeverity.HIGH,
             fingerprint_hash=fingerprint,
@@ -129,12 +134,85 @@ async def test_approved_appeal_lets_the_same_device_in_with_a_note(app_db, token
 
 
 @pytest.mark.asyncio
-async def test_a_chain_entry_of_the_cleared_ban_does_not_hold(app_db):
-    await _refused_then_cleared(OWN_TOKEN)
+@pytest.mark.parametrize("owner", [0, None, TRUSTED])
+@pytest.mark.parametrize("token", [OWN_TOKEN, VILLAIN_TOKEN])  # R3, R2
+async def test_an_appeal_does_not_clear_a_ban_this_chat_did_not_make(
+    app_db, monkeypatch, owner, token
+):
+    monkeypatch.setattr(get_settings(), "trusted_channel_ids", str(TRUSTED))
+    await _ban(VILLAIN, VILLAIN_TOKEN, chat=owner)
+    assert (await _join(token)).decision == Decision.BLOCK
+    await _ban(USER, token)
+    await _unban_on_appeal()
+
+    result = await _join(token)
+
+    assert result.decision == Decision.BLOCK, result
+    assert "cleared_on_appeal" not in result.risk_factors
+
+
+def _listed(*chats: int) -> MagicMock:
+    """A registry with an active entry for the fingerprint from each of these chats."""
     chain = _chain()
     chain.is_banned = AsyncMock(return_value=True)
+    chain.get_reputation = AsyncMock(return_value={"score": 60, "active_bans": len(chats)})
+    chain.get_ban_history = AsyncMock(
+        return_value=[
+            {
+                "category": "spam",
+                "severity": "high",
+                "status": "active",
+                "channel_id": channel_id_to_chain(chat),
+            }
+            for chat in chats
+        ]
+    )
+    return chain
 
-    assert (await _join(OWN_TOKEN, chain=chain)).decision == Decision.FLAG
+
+async def _written_to_chain(user: int) -> None:
+    async with db.SessionLocal() as session:
+        await session.execute(update(Ban).where(Ban.telegram_user_id == user).values(chain_tx="0x1"))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_chain_entry_of_the_cleared_ban_does_not_hold(app_db):
+    await _refused_then_cleared(OWN_TOKEN)
+    await _written_to_chain(VILLAIN)
+
+    result = await _join(OWN_TOKEN, chain=_listed(CHAT))
+
+    assert result.decision == Decision.FLAG, result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "written, chats",
+    [
+        (False, (OTHER_CHAT,)),  # the cleared ban never reached the registry
+        (True, (OTHER_CHAT,)),
+        (True, (CHAT, OTHER_CHAT)),
+    ],
+)
+async def test_a_chain_entry_of_another_ban_still_holds(app_db, written, chats):
+    await _refused_then_cleared(OWN_TOKEN)
+    if written:
+        await _written_to_chain(VILLAIN)
+
+    result = await _join(OWN_TOKEN, chain=_listed(*chats))
+
+    assert result.decision == Decision.PENDING, result
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_chain_history_still_holds(app_db):
+    await _refused_then_cleared(OWN_TOKEN)
+    await _written_to_chain(VILLAIN)
+    chain = _listed(CHAT)
+    chain.get_ban_history = AsyncMock(return_value=[])
+
+    assert (await _join(OWN_TOKEN, chain=chain)).decision == Decision.PENDING
 
 
 @pytest.mark.asyncio
