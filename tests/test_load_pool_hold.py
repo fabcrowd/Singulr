@@ -31,7 +31,7 @@ from telegram.error import BadRequest, RetryAfter
 from singulr.bot import appeals, chat_setup, handlers
 from singulr.config import VERIFICATION_SENTENCE
 from singulr.db import Base, SessionLocal, engine
-from singulr.models import AppealRecord, Ban, ChatRole, Profile
+from singulr.models import AppealRecord, Ban, ChatRole, Profile, VerificationToken
 from singulr.services.hashing import hash_device_token, hash_fingerprint
 from singulr.services.matching import Decision, MatchResult
 from singulr.services.outbound import sender
@@ -457,6 +457,36 @@ async def _refuse_writes(write: str) -> None:
             )
         )
         await session.commit()
+
+
+@pytest.mark.parametrize("table", ["ip_sessions", "typing_patterns"])
+async def test_a_refused_attempt_write_leaves_the_link_unspent(
+    world, monkeypatch, table
+) -> None:
+    link = await world.link()
+    secret = (await world.precheck(link))["challenge_secret"]
+    _engine_says(monkeypatch, Decision.APPROVE)
+    # After the precheck, which writes to ip_sessions too.
+    await _refuse_writes(f"INSERT ON {table}")
+    # The page gets the server's error answer, not the exception.
+    world.client._transport.raise_app_exceptions = False
+    proof = compute_challenge_proof(secret, token=link, visitor_id="new-visitor")
+    form = {
+        "token": link, "visitor_id": "new-visitor", "device_type": "desktop",
+        "typed_text": VERIFICATION_SENTENCE, "privacy_accepted": True,
+        "keystrokes": [{"down": 10, "up": 20}], "env_flags": {},
+        "challenge_proof": proof,
+    }
+
+    refused = await world.client.post("/api/verify/submit", json=form)
+
+    # The page offers the form again on a server error.
+    assert refused.status_code == 500
+    async with SessionLocal() as session:
+        assert await session.scalar(select(VerificationToken.used)) is False
+        await session.execute(text("DROP TRIGGER refused"))
+        await session.commit()
+    assert await world.submit(link, secret) == {"decision": "approve"}
 
 
 @pytest.mark.parametrize("decision", [Decision.APPROVE, Decision.PENDING])

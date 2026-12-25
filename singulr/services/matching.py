@@ -10,7 +10,7 @@ from sqlalchemy import Row, Select, and_, func, not_, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import BanSeverity
+from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanSeverity
 from singulr.models import Ban, BanDeviceToken, IPSession, Profile, VerificationToken
 from singulr.services.automation_score import (
     compute_automation_signals,
@@ -604,7 +604,7 @@ async def check_known_bad(
     if ban_by_user:
         return MatchResult(
             Decision.BLOCK,
-            "Known banned user ID",
+            EXISTING_BAN_REASON,
             ["exact_user_id_match"],
             matched_ban_id=ban_by_user.id,
         )

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from enum import Enum
 
+# The reason rule R1 gives, so stored on the record a refusal for an existing ban writes.
+EXISTING_BAN_REASON = "Known banned user ID"
+
 
 class BanCategory(str, Enum):
     """Network-wide ban reason category."""

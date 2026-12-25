@@ -8,7 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanCategory, BanSeverity
 from singulr.models import Ban, BanDeviceToken, Profile, StylometryProfile
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 from singulr.services.blockchain import ChainClient
@@ -23,10 +23,6 @@ _chain = ChainClient()
 # The reason stored for a ban made in Telegram's own interface. It marks a ban that no
 # admin has categorised yet.
 TELEGRAM_BAN_REASON = "Banned in Telegram by an admin"
-
-# The reason rule R1 gives, so stored on the record a refusal for an existing ban writes.
-EXISTING_BAN_REASON = "Known banned user ID"
-
 
 # Further browser tokens kept per ban, so one account cannot grow the table without end.
 MAX_REMEMBERED_TOKENS = 20
@@ -119,6 +115,11 @@ async def _upsert_ban_for_fingerprint(
             if device_profile_hash and existing.reason == EXISTING_BAN_REASON:
                 changed = existing.device_profile_hash != device_profile_hash
                 existing.device_profile_hash = device_profile_hash
+            # From now on it is this chat's ban, under the new ban's reason and category.
+            if existing.reason == EXISTING_BAN_REASON and reason != EXISTING_BAN_REASON:
+                existing.reason = reason
+                existing.category = category.value
+                changed = True
             if device_token_hash and not existing.device_token_hash:
                 existing.device_token_hash = device_token_hash
                 changed = True

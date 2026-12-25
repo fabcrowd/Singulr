@@ -15,7 +15,9 @@ import singulr.api.verify as verify_api
 from singulr.bot.handlers import _stored_evidence
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import Base, SessionLocal, _apply_schema_patches
+from singulr.domain.ban_taxonomy import BanCategory
 from singulr.models import Ban, BanDeviceToken, IPSession, Profile
+from singulr.services import bans, matching
 from singulr.services.bans import TELEGRAM_BAN_REASON, record_ban
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import get_effective_channel_policy
@@ -425,6 +427,39 @@ async def test_an_admins_ban_after_that_refusal_stores_the_profile(
 
     evidence = await _stored_evidence(db_session, 1, A)
     await record_ban(db_session, telegram_user_id=1, channel_id=A, **decision, **evidence)
+
+    assert await db_session.scalar(_record_of_a(Ban.device_profile_hash)) == PROFILE
+
+
+def test_matching_and_bans_share_the_refusal_reason() -> None:
+    assert matching.EXISTING_BAN_REASON is bans.EXISTING_BAN_REASON
+    source = Path(matching.__file__).read_text(encoding="utf-8")
+    assert bans.EXISTING_BAN_REASON not in source
+
+
+@pytest.mark.parametrize(
+    ("decision", "category"),
+    [
+        ({"reason": "admin_ban", "category": BanCategory.SPAM}, "spam"),
+        ({"reason": TELEGRAM_BAN_REASON, "share": False}, "other"),
+    ],
+    ids=["button", "telegram"],
+)
+async def test_an_admins_ban_takes_over_the_refusal_record(
+    api_client, db_session, address, monkeypatch, decision, category
+) -> None:
+    await _refused_for_a_ban_elsewhere(api_client, db_session, monkeypatch, 0)
+    assert not await bans._banned_by_this_source(db_session, 1, A)
+
+    evidence = await _stored_evidence(db_session, 1, A)
+    await record_ban(db_session, telegram_user_id=1, channel_id=A, **decision, **evidence)
+
+    assert await db_session.scalar(_record_of_a(Ban.reason)) == decision["reason"]
+    assert await db_session.scalar(_record_of_a(Ban.category)) == category
+    assert await bans._banned_by_this_source(db_session, 1, A)
+
+    later = {**evidence, "device_profile_hash": hash_device_profile(OTHER_MACHINE)}
+    await record_ban(db_session, telegram_user_id=1, channel_id=A, **decision, **later)
 
     assert await db_session.scalar(_record_of_a(Ban.device_profile_hash)) == PROFILE
 
