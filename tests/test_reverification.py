@@ -141,6 +141,7 @@ async def test_on_join_request_sends_verify_link_without_granting_access(
 ) -> None:
     """Join handler restricts the user and DMs a verify link only."""
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:8000")
+    monkeypatch.setenv("CHANNEL_ID", "-100123")
     get_settings.cache_clear()
     db_session.add(_sample_profile(7200, status=STATUS_REVERIFICATION_REQUIRED))
     await db_session.commit()
@@ -255,6 +256,7 @@ async def test_on_join_request_dm_on_token_rate_limit(
 ) -> None:
     """Token rate limit during join sends a user-facing DM instead of failing silently."""
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:8000")
+    monkeypatch.setenv("CHANNEL_ID", "-100123")
     get_settings.cache_clear()
 
     user = User(id=7500, is_bot=False, first_name="Member")

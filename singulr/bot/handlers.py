@@ -808,6 +808,12 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     channel_id = request.chat.id
     user = request.from_user
 
+    # The bot can be an admin of chats nobody asked it to protect: it lets nobody into those.
+    if channel_id != settings.channel_id:
+        async with SessionLocal() as session:
+            if channel_id not in await get_registered_channel_ids(session):
+                return
+
     # The request may be old (the bot was down): an admin can have let them in already.
     membership_known = True
     try:
