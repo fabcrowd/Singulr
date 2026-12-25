@@ -27,6 +27,7 @@ from singulr.models import (
     WaitingPerson,
 )
 from singulr.services.bans import remember_token
+from singulr.services.pattern_store import trim_patterns
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 
 # The service messages and a refused call can report the same move at once.
@@ -115,6 +116,7 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             await session.execute(
                 update(column.class_).where(column == old_id).values({column.key: new_id})
             )
+        await trim_patterns(session, new_id)
         await session.commit()
         _moved_ids[old_id] = new_id
         if len(_moved_ids) > MOVED_IDS_KEPT:

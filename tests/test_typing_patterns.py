@@ -11,12 +11,14 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from singulr.config import VERIFICATION_SENTENCE, get_settings
-from singulr.db import Base, _apply_schema_patches
+from singulr.db import Base, SessionLocal, _apply_schema_patches
 from singulr.models import IPSession, Profile, TypingPattern
+from singulr.services.chat_migration import move_chat
 from singulr.services.copy_match import (
     MIN_ALIGNED_GAPS,
     Pattern,
     encode,
+    find_copy,
     is_copy,
     pattern_from_events,
     pattern_from_profile,
@@ -26,6 +28,7 @@ from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.pattern_store import (
     PATTERN_ROWS,
     backfill_patterns,
+    keep_pattern,
     pattern_row,
     recent_patterns,
 )
@@ -107,6 +110,32 @@ def test_a_short_sample_is_compared_in_place_only() -> None:
     assert not is_copy(tiny, tiny)
 
 
+def _alike_sample(seed: int, length: int) -> list[dict]:
+    """``_sample(1)`` with each gap changed by about 5%: another person with the same shape."""
+    rng = random.Random(seed)
+    downs = _times(_sample(1, length))
+    out = [0.0]
+    for index in range(1, length):
+        out.append(out[-1] + (downs[index] - downs[index - 1]) * rng.lognormvariate(0, 0.05))
+    return _events([round(down, 1) for down in out])
+
+
+@pytest.mark.parametrize("length", [21, 31, MIN_ALIGNED_GAPS])
+def test_a_short_sample_counts_only_when_nearly_identical(length: int) -> None:
+    original = pattern_from_events(_sample(1, length))
+
+    assert not is_copy(pattern_from_events(_alike_sample(7, length)), original)
+    for scale in (1.0, 0.8, 1.25):
+        copy = _events([round(down * scale, 1) for down in _times(_sample(1, length))])
+        assert is_copy(pattern_from_events(copy), original)
+
+
+def test_a_full_sample_that_close_is_still_a_copy() -> None:
+    original = pattern_from_events(_sample(1, MIN_ALIGNED_GAPS + 1))
+
+    assert is_copy(pattern_from_events(_alike_sample(7, MIN_ALIGNED_GAPS + 1)), original)
+
+
 @pytest.mark.parametrize(
     "gaps",
     [
@@ -178,6 +207,120 @@ async def test_a_row_without_a_chat_belongs_to_the_primary_chat(
     await db_session.commit()
 
     assert await recent_patterns(db_session, telegram_user_id=2, channel_id=CHANNEL)
+
+
+async def _keep(session, user_id: int, seed: int, *, days: float, channel_id=CHANNEL) -> None:
+    await keep_pattern(
+        session,
+        pattern_from_events(_sample(seed)),
+        telegram_user_id=user_id,
+        channel_id=channel_id,
+        created_at=datetime.now(UTC) - timedelta(days=days),
+    )
+    await session.commit()
+
+
+async def _stored(session, user_id: int) -> list[bytes]:
+    """The down gaps an account has stored, oldest first."""
+    rows = await session.scalars(
+        select(TypingPattern.down_gaps)
+        .where(TypingPattern.telegram_user_id == user_id)
+        .order_by(TypingPattern.created_at, TypingPattern.id)
+    )
+    return list(rows)
+
+
+def _downs(*seeds: int) -> list[bytes]:
+    return [pattern_from_events(_sample(seed)).down for seed in seeds]
+
+
+async def test_one_account_cannot_push_another_sample_out(
+    api_client, db_session, address  # noqa: F811
+) -> None:
+    await _keep(db_session, 71, 1, days=2)
+    for number in range(PATTERN_ROWS):
+        await _keep(db_session, 72, 100 + number, days=1 - number / 1000)
+
+    address("10.9.0.3")
+    assert await _submit(api_client, db_session, 73) == "pending"
+
+
+async def test_an_account_keeps_its_first_and_newest_pattern(db_session: AsyncSession) -> None:
+    for seed, days in ((1, 4), (2, 3), (3, 2), (4, 1)):
+        await _keep(db_session, 71, seed, days=days)
+
+    assert await _stored(db_session, 71) == _downs(1, 4)
+    read = await recent_patterns(db_session, telegram_user_id=73, channel_id=CHANNEL)
+    assert find_copy(pattern_from_events(_sample(1)), read)
+
+
+async def test_each_community_keeps_its_own_two(db_session: AsyncSession) -> None:
+    for seed, days in ((1, 4), (2, 3), (3, 2)):
+        await _keep(db_session, 71, seed, days=days)
+    await _keep(db_session, 71, 4, days=1, channel_id=OTHER_CHANNEL)
+
+    assert await _stored(db_session, 71) == _downs(1, 3, 4)
+
+
+async def test_after_the_clean_up_the_oldest_left_is_the_first(tmp_path) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'two.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            await _keep(session, 71, 1, days=7.1)
+            await _keep(session, 71, 2, days=2)
+
+        await purge_old_data(factory)
+
+        async with factory() as session:
+            await _keep(session, 71, 3, days=1)
+            await _keep(session, 71, 4, days=0)
+            assert await _stored(session, 71) == _downs(2, 4)
+    finally:
+        await engine.dispose()
+
+
+async def test_a_moved_chat_keeps_two_patterns_per_account(app_db) -> None:
+    async with SessionLocal() as session:
+        for seed, days, chat in (
+            (1, 4, CHANNEL), (2, 3, OTHER_CHANNEL), (3, 2, CHANNEL), (4, 1, OTHER_CHANNEL)
+        ):
+            await _keep(session, 71, seed, days=days, channel_id=chat)
+
+    await move_chat(CHANNEL, OTHER_CHANNEL)
+
+    async with SessionLocal() as session:
+        assert await _stored(session, 71) == _downs(1, 4)
+
+
+async def test_the_backfill_keeps_first_and_newest(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "channel_id", CHANNEL)
+    now = datetime.now(UTC)
+    # A profile without a chat belongs to the primary one: three samples of one account there.
+    for seed, days, device, chat in (
+        (1, 3, "desktop", None), (2, 2, "mobile", CHANNEL), (3, 1, "desktop", CHANNEL)
+    ):
+        db_session.add(
+            _member(
+                71,
+                channel_id=chat,
+                device_type=device,
+                created_at=now - timedelta(days=days),
+                keystroke_profile=build_keystroke_profile(_sample(seed), "desktop"),
+            )
+        )
+    await db_session.commit()
+
+    assert await backfill_patterns(db_session) == 2
+
+    stored = await db_session.scalars(
+        select(TypingPattern.created_at).order_by(TypingPattern.created_at)
+    )
+    assert [round((now.replace(tzinfo=None) - at).total_seconds() / 86400) for at in stored] == [3, 1]
 
 
 async def test_the_clean_up_deletes_patterns_after_a_week(tmp_path) -> None:

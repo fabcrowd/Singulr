@@ -356,6 +356,8 @@ _TYPING_PATTERN_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_typing_patterns_chat "
     "ON typing_patterns(channel_id, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_typing_patterns_created_at ON typing_patterns(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_typing_patterns_account "
+    "ON typing_patterns(channel_id, telegram_user_id)",
 )
 
 
