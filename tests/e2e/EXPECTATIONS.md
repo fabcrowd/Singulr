@@ -45,15 +45,15 @@ API with invented values, a new account and a new address is not covered, and th
 | R2 | The browser's device token belongs to a ban of this community | DENY | DENY | DENY |
 | R3 | Fingerprint of a ban and the IP address of the same ban | DENY | DENY | DENY |
 | R4a | Fingerprint of a ban only, and no admitted member shares that fingerprint | ADMIT+NOTE | HOLD | HOLD |
-| R4b | Fingerprint of a ban only, and at least one admitted member (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
+| R4b | Fingerprint of a ban only, and at least one admitted member of this community (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
 | R5 | IP address of a ban of this community only | ADMIT; the score can add a note, never a hold | ADMIT+NOTE when the ban is at most 7 days old, else by score | HOLD when the ban is at most 7 days old, else by score |
-| R6 | Device token of an admitted, not banned, other account (second account in one browser) | ADMIT+NOTE | HOLD | HOLD |
+| R6 | Device token of an admitted, not banned, other account of this community (second account in one browser) | ADMIT+NOTE | HOLD | HOLD |
 | R7 | Fingerprint only of an admitted member (identical phone) | ADMIT | ADMIT | ADMIT |
-| R8 | Second person on one IP in a day; a join burst; no username or photo; each alone | ADMIT | ADMIT | ADMIT |
+| R8 | Second person on one IP in a day in this community; a join burst; no username or photo; each alone | ADMIT | ADMIT | ADMIT |
 | R9a | `webdriver` or a headless user agent | HOLD | HOLD | DENY |
 | R9b | Only weak automation signs (one language, no plugins, software renderer) | ADMIT | ADMIT | ADMIT |
-| R9c | Constant typing timing, or the sentence typed in under 3 seconds | HOLD | HOLD | DENY |
-| R10 | A ban made by another community, matched by account, device token or fingerprint (its IP address counts for nothing). An on-chain blacklist hit is treated the same way. Three or more earlier blocked or held attempts in at least two other communities are treated the same way. | ADMIT+NOTE | HOLD | HOLD |
+| R9c | Constant typing timing, or the sentence typed in under 3 seconds. The server works the timing out itself from the key-down times when they are sent, and also counts the time on its own clock between the page's first request and the submit: under 3 seconds is the same sign | HOLD | HOLD | DENY |
+| R10 | A ban made by another community, matched by account, device token or fingerprint (its IP address counts for nothing). An on-chain blacklist hit is treated the same way. Three or more earlier blocked or held attempts in at least two other communities are treated the same way, unless an admitted member of this community shares that fingerprint (a common phone): then they are recorded and decide nothing. | ADMIT+NOTE | HOLD | HOLD |
 | R11 | Profile text on the social blocklist's hard categories | DENY | DENY | DENY |
 
 Score for R5 and for supporting evidence (existing lines: note at 40, hold at 70):
@@ -62,6 +62,8 @@ ban first among at least 20 comparable members 35; earlier blocked attempts up t
 no username 7; no photo 8.
 
 Further rules:
+- One community never changes an outcome in another beyond R10. "Member" in R4b, R6 and R7, the second person on an IP in R8, and the members typing rhythm is ranked against all mean people of this community.
+- A ban of this community is always seen by this community, whether or not it is shared with others.
 - A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome. One accepted exception: typing rhythm is compared only between samples of the same device type and capture method, so a client that lies about them loses the supporting points.
 - "A ban of this community" means a ban made in this chat, a ban made by the operator (no chat), or a ban made in a chat the operator listed in `TRUSTED_CHANNEL_IDS`. Each community that bans someone gets its own ban record, also when another community banned the same account or device first.
 - The fallback id (`fb_...`, used before the fingerprint script has loaded and by people who block it) is a hash of browser version, language, screen and time zone, so many people share it. It is a weak fingerprint: R3 with it gives HOLD instead of DENY, R4a is treated as R4b, and a ban recorded at the first precheck does not store it.
@@ -89,7 +91,7 @@ Further rules:
 | L10 | Second try after an expired link or a typo; a fourth link in one day | ADMIT; the fourth request gets a clear message with the time to wait, or a link |
 | L11 | One person joining two protected chats on one day | ADMIT in both; one link does not cancel the other |
 | L12 | Names that merely contain "mod", "admin", "support" (Modi, Raymond, Adminov) | ADMIT |
-| L13 | Same IP as a banned person, own device | ADMIT+NOTE when the ban is at most 7 days old (a note asks nothing of the admins), ADMIT after that |
+| L13 | Same IP as a banned person, own device | ADMIT+NOTE when the ban is at most 7 days old (a note asks nothing of the admins), ADMIT after that; while the ban is at most 30 days old other weak signs can still add up to a note (R5 "by score"), never to a hold on their own |
 | L14 | Desktop Safari or Firefox with one language | ADMIT |
 | L15 | Sixty joiners in five minutes | ADMIT for each; one burst notice |
 
