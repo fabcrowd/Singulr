@@ -13,6 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import MessageEntityType
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
@@ -523,12 +524,17 @@ async def _user_administers_chat(bot, chat_id: int, user_id: int) -> bool:
 
 
 async def _bot_is_active_in_chat(bot, chat_id: int) -> bool:
-    """True when the bot is still a member/administrator of the chat."""
+    """False only when Telegram says the bot is no longer in the chat."""
     try:
         me = await bot.get_me()
         member = await bot.get_chat_member(chat_id, me.id)
-    except Exception:  # noqa: BLE001
+    except Forbidden:
         return False
+    except BadRequest as exc:
+        return "chat not found" not in str(exc).lower()
+    except Exception as exc:  # noqa: BLE001 — a passing error must not delete an install
+        logger.info("Could not check my membership of %s: %s", chat_id, exc)
+        return True
     return member.status not in _DEPARTED_STATUSES
 
 
