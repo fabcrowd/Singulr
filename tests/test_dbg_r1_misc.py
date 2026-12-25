@@ -141,6 +141,31 @@ async def test_old_requests_of_a_chat_without_the_bot_are_closed(db: AsyncSessio
     assert _sent(app) == []
 
 
+async def test_a_refused_decline_in_a_chat_without_the_bot_closes_the_request(
+    db: AsyncSession,
+) -> None:
+    old = datetime.now(UTC) - timedelta(days=15)
+    await _add(db, _channel(CHANNEL_A, ADMIN_A))
+    await _wait_row(db, 2, created_at=old)
+    app = _app()
+
+    async def member(chat_id, user_id):
+        if user_id == app.bot.id:
+            raise Forbidden("bot is not a member of the channel chat")
+        return SimpleNamespace(status="left")
+
+    app.bot.get_chat_member = AsyncMock(side_effect=member)
+    app.bot.decline_chat_join_request = AsyncMock(
+        side_effect=Forbidden("bot is not a member of the channel chat")
+    )
+
+    closed = await retention.close_old_requests(app, lambda: _SessionContext(db))
+
+    assert closed == 1
+    assert await waiting.waiting_people(db, [CHANNEL_A]) == []
+    assert _sent(app) == []
+
+
 # --- upgrading the oldest databases -----------------------------------------------
 
 

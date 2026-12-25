@@ -246,6 +246,10 @@ async def _close_one(
         await app.bot.decline_chat_join_request(chat_id=channel_id, user_id=user_id)
     except TelegramError as exc:
         if not _request_is_gone(exc):
+            # The person can be looked up in some chats the bot has left.
+            if await _bot_is_gone(app, channel_id):
+                await _end_wait(session_factory, channel_id, user_id)
+                return True
             # Still pending in Telegram, so they cannot ask again: keep them visible.
             logger.warning(
                 "Could not decline %s in %s, will try again: %s", user_id, channel_id, exc
