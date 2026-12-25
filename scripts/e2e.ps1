@@ -17,6 +17,11 @@ function Complete-E2e([bool]$Passed) {
 
 if (-not $Python) { $Python = $env:E2E_PYTHON }
 if (-not $Python) { $Python = Join-Path (Get-Location) ".venv\Scripts\python.exe" }
+if (-not (Test-Path $Python)) {
+    # A git worktree has no virtual environment of its own: use the main checkout's.
+    $common = git rev-parse --path-format=absolute --git-common-dir
+    $Python = Join-Path (Split-Path -Parent $common) '.venv\Scripts\python.exe'
+}
 
 $cache = Join-Path (Get-Location) "cache\e2e"
 $script = Join-Path $cache "fingerprintjs.iife.min.js"

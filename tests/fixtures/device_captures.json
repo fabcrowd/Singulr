@@ -1,0 +1,71 @@
+{
+  "_note": "Captured with scripts/capture_device.py --headed on one Windows desktop. The time zone and the GPU names were replaced with neutral values because this repository is public; which values are equal across the three engines is as captured (equal: screen, available size, depths, pixel ratio, time zone, platform, touch points, primary language; different: cores, language list, renderer, vendor, user agent).",
+  "chromium": {
+    "screen_w": 2560,
+    "screen_h": 1440,
+    "avail_w": 2560,
+    "avail_h": 1392,
+    "color_depth": 24,
+    "pixel_depth": 24,
+    "dpr": 1,
+    "tz": "Etc/UTC",
+    "tz_offset": 0,
+    "platform": "Win32",
+    "cores": 16,
+    "memory": null,
+    "touch": 0,
+    "languages": [
+      "en-US",
+      "en"
+    ],
+    "language": "en-US",
+    "renderer": "ANGLE (GPU vendor, discrete GPU model (0x00000000) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "vendor": "Google Inc. (GPU vendor)",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36"
+  },
+  "firefox": {
+    "screen_w": 2560,
+    "screen_h": 1440,
+    "avail_w": 2560,
+    "avail_h": 1392,
+    "color_depth": 24,
+    "pixel_depth": 24,
+    "dpr": 1,
+    "tz": "Etc/UTC",
+    "tz_offset": 0,
+    "platform": "Win32",
+    "cores": 16,
+    "memory": null,
+    "touch": 0,
+    "languages": [
+      "en-US",
+      "en"
+    ],
+    "language": "en-US",
+    "renderer": "ANGLE (GPU vendor, older GPU model of the same vendor Direct3D11 vs_5_0 ps_5_0), or similar",
+    "vendor": "Google Inc. (GPU vendor)",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0"
+  },
+  "webkit": {
+    "screen_w": 2560,
+    "screen_h": 1440,
+    "avail_w": 2560,
+    "avail_h": 1392,
+    "color_depth": 24,
+    "pixel_depth": 24,
+    "dpr": 1,
+    "tz": "Etc/UTC",
+    "tz_offset": 0,
+    "platform": "Win32",
+    "cores": 8,
+    "memory": null,
+    "touch": 0,
+    "languages": [
+      "en-US"
+    ],
+    "language": "en-US",
+    "renderer": "Apple GPU",
+    "vendor": "Apple Inc.",
+    "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+  }
+}

@@ -15,5 +15,11 @@ if (-not (Test-Path $data)) {
 
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-& (Join-Path $root '.venv\Scripts\python.exe') (Join-Path $root 'scripts\balance.py')
+$python = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path $python)) {
+    # A git worktree has no virtual environment of its own: use the main checkout's.
+    $common = git -C $root rev-parse --path-format=absolute --git-common-dir
+    $python = Join-Path (Split-Path -Parent $common) '.venv\Scripts\python.exe'
+}
+& $python (Join-Path $root 'scripts\balance.py')
 exit $LASTEXITCODE

@@ -27,6 +27,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import balance_personas2 as goal2
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -72,6 +74,8 @@ def configure_environment(db_path: Path) -> None:
         ADMIN_OPS_CHAT_ID=str(OPS_CHAT),
         TRUSTED_PROXY_IPS=PEER_IP,
         PUBLIC_BASE_URL="https://verify.invalid",
+        # Personas submit at once: their typing time passes on a virtual clock only.
+        MIN_VERIFY_ELAPSED_MS="0",
     )
     get_settings.cache_clear()
 
@@ -313,6 +317,7 @@ class Sim:
         from singulr.main import app
         from singulr.services import join_velocity, rate_limit
 
+        self.verify_api = verify_api
         self.db_path = db_path
         self.pro_confidence = pro_confidence
         self.sentence = VERIFICATION_SENTENCE
@@ -470,6 +475,7 @@ class Sim:
         }
         data: dict = {}
         for payload in (body, second):
+            payload = goal2.add_device_profile(payload, self.verify_api.PrecheckBody, device)
             status, data = await self.post(who, "/api/verify/precheck", payload)
             if status != 200:
                 outcome.kind = f"error:{status}/{data['detail']}"
@@ -513,6 +519,7 @@ class Sim:
             "env_flags": None if who.empty else who.device.env_flags(),
             "challenge_proof": compute_challenge_proof(secret, token=token, visitor_id=visitor),
         }
+        body = goal2.add_device_profile(body, self.verify_api.SubmitBody, who.device)
         status, data = await self.post(who, "/api/verify/submit", body)
         if status != 200:
             # Empty telemetry is expected to be refused; any other failure is an error.
@@ -563,10 +570,11 @@ class Sim:
         if who.flow == "expired":
             await self.expire(token)
             yield 8.0
+            body = {"token": token, "visitor_id": who.device.fallback_id}
             status, data = await self.post(
                 who,
                 "/api/verify/precheck",
-                {"token": token, "visitor_id": who.device.fallback_id},
+                goal2.add_device_profile(body, self.verify_api.PrecheckBody, who.device),
             )
             if status == 200:
                 outcome.kind = "error:expired_link_accepted"
@@ -924,6 +932,8 @@ class Result:
     seed: list[Outcome]
     evidence: list[tuple[Persona, bool, dict[str, bool]]]
     errors: list[str]
+    # Telegram members and last attempt row in the after-burst snapshot.
+    state: tuple = ()
 
 
 async def run_scenario(
@@ -961,7 +971,7 @@ async def run_scenario(
         await sim.restore(snapshot, state)
         sim.clock.now += 3600
         rungs.append((rung, await sim.run_one(who)))
-    return Result(legit, rungs, seed, evidence, list(sim.errors))
+    return Result(legit, rungs, seed, evidence, list(sim.errors), state)
 
 
 def plain(text: str) -> str:
@@ -1158,12 +1168,18 @@ async def simulate(args: argparse.Namespace, scratch: Path) -> list[str]:
     sim = Sim(scratch / "balance.db", pro_confidence=False)
     try:
         report = header(people, plan) if not args.smoke else ["# Smoke run", ""]
-        results = {}
+        results, added = {}, {}
         for preset in policies:
             results[preset] = await run_scenario(sim, plan, preset, scratch)
+            if not args.smoke:
+                added[preset] = await goal2.run(
+                    sys.modules[__name__], sim, preset, results[preset].state, scratch, people
+                )
         for preset in policies:
             name = "no wizard run" if preset == "none" else f"preset {preset}"
             report += policy_report(name, results[preset])
+            if preset in added:
+                report += goal2.report_lines(sys.modules[__name__], preset, added[preset])
         report += seed_report(plan, results["none"])
         if not args.smoke:
             variants = (
@@ -1191,6 +1207,7 @@ async def simulate(args: argparse.Namespace, scratch: Path) -> list[str]:
                         report += causes_lines(result)
                     report.append("")
             report += similarity_report(people, sim.sentence)
+            report += goal2.limits_lines()
         report.append(f"## Application warnings logged: {sum(warnings.messages.values())}")
         report += [f"- {count} x {plain(text)}" for text, count in warnings.messages.most_common()]
         return report

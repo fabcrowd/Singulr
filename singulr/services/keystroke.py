@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 from typing import Any
 
@@ -16,18 +17,90 @@ from singulr.services.keystroke_validation import (
 MIN_RHYTHM_POSITIONS = 20
 
 
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _derived_flights(keystrokes: list[dict[str, Any]]) -> list[float]:
+    """Flight times as static/verify.js computes them, from `down` and `up`.
+
+    The gap from the latest key-up at or before this key-down, 0.0 when there is none. An input
+    event's `up` equals its `down`, so there this is the gap from the previous event. Empty
+    when no event has an `up`.
+    """
+    if not any(_number(event.get("up")) for event in keystrokes):
+        return []
+    flights: list[float] = []
+    pending: list[float] = []  # key-ups later than every key-down seen so far
+    released: float | None = None
+    for event in keystrokes:
+        down, up = event.get("down"), event.get("up")
+        flight = 0.0
+        if _number(down):
+            while pending and pending[0] <= down:
+                latest = heapq.heappop(pending)
+                released = latest if released is None else max(released, latest)
+            if released is not None:
+                flight = max(0.0, float(down - released))
+        flights.append(flight)
+        if _number(up):
+            heapq.heappush(pending, up)
+    return flights
+
+
+def _downsample(values: list[float], max_len: int) -> list[float]:
+    if len(values) <= max_len:
+        return values
+    step = len(values) / max_len
+    return [values[int(i * step)] for i in range(max_len)]
+
+
 def rhythm_vector(keystrokes: list[dict[str, Any]], max_len: int = 64) -> list[float]:
     """Build a normalized timing vector for comparison."""
-    flights = extract_flight_times(keystrokes)
+    flights = extract_flight_times(keystrokes) or _derived_flights(keystrokes)
     if not flights:
         return []
-    if len(flights) > max_len:
-        step = len(flights) / max_len
-        flights = [flights[int(i * step)] for i in range(max_len)]
+    flights = _downsample(flights, max_len)
     mean = sum(flights) / len(flights)
     if mean <= 0:
         return flights
     return [f / mean for f in flights]
+
+
+def hold_vector(keystrokes: list[dict[str, Any]], max_len: int = 64) -> list[float]:
+    """Per-key hold times in ms, not normalized; 0.0 where an event gives no positive hold.
+
+    One value per event and the same downsampling as ``rhythm_vector``, so positions line up.
+    """
+    holds = []
+    for event in keystrokes:
+        down, up = event.get("down"), event.get("up")
+        hold = 0.0
+        if isinstance(down, (int, float)) and isinstance(up, (int, float)):
+            hold = float(up - down)
+        holds.append(hold if math.isfinite(hold) and hold > 0 else 0.0)
+    return _downsample(holds, max_len)
+
+
+def down_gap_vector(keystrokes: list[dict[str, Any]], max_len: int = 64) -> list[float]:
+    """Gaps between key-down times in ms, not normalized; 0.0 where there is no earlier one.
+
+    One value per event and the same downsampling as ``rhythm_vector``, so positions line up.
+    Empty when fewer than two events carry a `down`.
+    """
+    gaps: list[float] = []
+    previous: float | None = None
+    downs = 0
+    for event in keystrokes:
+        down = event.get("down")
+        gap = 0.0
+        if _number(down):
+            downs += 1
+            if previous is not None:
+                gap = max(0.0, float(down - previous))
+            previous = down
+        gaps.append(gap)
+    return _downsample(gaps, max_len) if downs >= 2 else []
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -71,6 +144,13 @@ def build_keystroke_profile(
         "duration_ms": typing_duration_ms(keystrokes),
         "keystroke_count": len(keystrokes),
     }
+    holds = hold_vector(keystrokes)
+    # Soft keyboards report no holds; their profiles carry none.
+    if any(holds):
+        profile["holds"] = holds
+    down_gaps = down_gap_vector(keystrokes)
+    if down_gaps:
+        profile["down_gaps"] = down_gaps
     profile["rhythm_hash"] = hash_payload(
         {
             "rhythm": profile["rhythm"],

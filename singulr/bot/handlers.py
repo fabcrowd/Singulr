@@ -1421,6 +1421,7 @@ async def _stored_evidence(session, user_id: int, channel_id: int) -> dict[str, 
     )
     fingerprint_hash = profile.fingerprint_hash if profile else None
     ip_hash = profile.ip_hash if profile else None
+    device_profile_hash = profile.device_profile_hash if profile else None
     if not fingerprint_hash:
         # PENDING/FLAG verify writes IPSession before Profile upsert.
         session_row = await session.scalar(
@@ -1435,10 +1436,12 @@ async def _stored_evidence(session, user_id: int, channel_id: int) -> dict[str, 
         if session_row:
             fingerprint_hash = session_row.fingerprint_hash
             ip_hash = ip_hash or session_row.ip_hash
+            device_profile_hash = device_profile_hash or session_row.device_profile_hash
     return {
         "fingerprint_hash": fingerprint_hash,
         "device_token_hash": profile.device_token_hash if profile else None,
         "ip_hash": ip_hash,
+        "device_profile_hash": device_profile_hash,
         "username_snapshot": profile.username_snapshot if profile else None,
         "display_name_snapshot": profile.display_name_snapshot if profile else None,
     }

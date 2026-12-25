@@ -16,8 +16,18 @@ from uuid import uuid4
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.models import Ban, IPSession, Identity, IdentityMergeLog, MessageLog, Profile, VerificationToken
+from singulr.models import (
+    Ban,
+    BanDeviceToken,
+    IPSession,
+    Identity,
+    IdentityMergeLog,
+    MessageLog,
+    Profile,
+    VerificationToken,
+)
 from singulr.services.markers import is_logged_message
+from singulr.services.matching import _own_ban
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES
 
@@ -152,7 +162,7 @@ async def find_linked_members(
     account's device token, or both its fingerprint and its IP address.
     Only this community's own records are compared.
     """
-    own_bans = [Ban.channel_id == channel_id, Ban.status == "active"]
+    own_bans = [*_own_ban(channel_id), Ban.status == "active"]
     evidence = [
         *await session.scalars(
             select(Profile).where(
@@ -165,6 +175,13 @@ async def find_linked_members(
         ),
     ]
     tokens = {row.device_token_hash for row in evidence if row.device_token_hash}
+    tokens.update(
+        await session.scalars(
+            select(BanDeviceToken.device_token_hash)
+            .join(Ban, Ban.id == BanDeviceToken.ban_id)
+            .where(Ban.telegram_user_id == telegram_user_id, *own_bans)
+        )
+    )
     pairs = {(row.fingerprint_hash, row.ip_hash) for row in evidence if row.ip_hash}
     links = [
         and_(Profile.fingerprint_hash == fingerprint, Profile.ip_hash == ip)

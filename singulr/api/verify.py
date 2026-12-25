@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.security import require_admin_key
@@ -25,7 +25,13 @@ from singulr.services.bans import record_ban as persist_ban
 from singulr.services.client_ip import resolve_client_ip
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
-from singulr.services.hashing import hash_device_token, hash_fingerprint, hash_ip
+from singulr.services.hashing import (
+    hash_device_profile,
+    hash_device_token,
+    hash_fingerprint,
+    hash_ip,
+    legacy_ip_hash,
+)
 from singulr.services.admission import record_admission
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
@@ -40,7 +46,7 @@ from singulr.services.reverification import (
 from singulr.services.rate_limit import allow_precheck_for_token, allow_verify_request
 from singulr.services.tokens import lookup_token, validate_token, claim_verification_token
 from singulr.services.telegram_actions import channel_open_link
-from singulr.services.keystroke_validation import submit_body_too_large
+from singulr.services.keystroke_validation import down_gap_cv, submit_body_too_large
 from singulr.services.verify_ban import block_ban_taxonomy
 from singulr.services.verify_session import (
     issue_challenge_secret,
@@ -84,6 +90,7 @@ MAX_EVENT_TEXT_LENGTH = 32
 # Page timings are milliseconds since the first key press.
 MAX_EVENT_TIME_MS = 1e12
 MAX_WPM = 10_000
+_UNREAD = object()
 _DECISION_SEVERITY = {
     Decision.APPROVE: 0,
     Decision.FLAG: 1,
@@ -99,6 +106,32 @@ def _require_utf8(value: str | None) -> str | None:
     return value
 
 
+MAX_DEVICE_NUMBER = 100_000
+MAX_PIXEL_RATIO = 16
+MAX_DEVICE_TEXT_LENGTH = 64
+
+
+class DeviceProfile(BaseModel):
+    """Values every browser on one machine reports alike; any of them may be hidden."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    screen_w: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+    screen_h: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+    pixel_ratio: float | None = Field(default=None, ge=0, le=MAX_PIXEL_RATIO)
+    color_depth: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+    time_zone: str | None = Field(default=None, max_length=MAX_DEVICE_TEXT_LENGTH)
+    platform: str | None = Field(default=None, max_length=MAX_DEVICE_TEXT_LENGTH)
+    touch_points: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+
+    _utf8 = field_validator("time_zone", "platform")(_require_utf8)
+
+
+def _device_profile_hash(profile: DeviceProfile | None) -> str | None:
+    """Hash the machine values, or None when absent or incomplete."""
+    return hash_device_profile(profile.model_dump()) if profile else None
+
+
 class PrecheckBody(BaseModel):
     """Pre-render chain and registry check."""
 
@@ -107,6 +140,7 @@ class PrecheckBody(BaseModel):
     request_id: str | None = Field(default=None, max_length=MAX_ID_LENGTH)
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
+    device_profile: DeviceProfile | None = None
 
     _utf8 = field_validator("token", "visitor_id", "request_id")(_require_utf8)
 
@@ -130,6 +164,7 @@ class SubmitBody(BaseModel):
     request_id: str | None = Field(default=None, max_length=MAX_ID_LENGTH)
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
+    device_profile: DeviceProfile | None = None
     device_type: str = Field(pattern="^(mobile|desktop)$")
     capture_method: str = Field(
         default="key_events", pattern="^(key_events|input_timing)$"
@@ -170,6 +205,19 @@ class SubmitBody(BaseModel):
                     -MAX_EVENT_TIME_MS <= value <= MAX_EVENT_TIME_MS
                 ):
                     raise ValueError(f"keystroke {name} must be a finite number")
+        # The page reads one rising clock, so it cannot send any of these.
+        last_down = 0
+        for event in events:
+            down, up, flight = (event.get(name) for name in ("down", "up", "flight"))
+            if any(value is not None and value < 0 for value in (down, up, flight)):
+                raise ValueError("keystroke timings must not be negative")
+            if down is None:
+                continue
+            if up is not None and up < down:
+                raise ValueError("keystroke up must not precede its down")
+            if down < last_down:
+                raise ValueError("keystroke down times must not go backwards")
+            last_down = down
         return events
 
 
@@ -224,6 +272,25 @@ def _is_fallback_visitor_id(visitor_id: str) -> bool:
 def _allow_visitor_id_rebind(bound: str, visitor_id: str) -> bool:
     """Allow upgrading from fallback fingerprint visitor id to FingerprintJS id."""
     return _is_fallback_visitor_id(bound) and not _is_fallback_visitor_id(visitor_id)
+
+
+def _reloaded_without_script(bound: str | None, visitor_id: str) -> bool:
+    """True when the link is bound to a real id and the page now has only the fallback id."""
+    return bool(bound) and _allow_visitor_id_rebind(visitor_id, bound)
+
+
+def _stronger(first: MatchResult, second: MatchResult) -> MatchResult:
+    """The more severe of two outcomes; the first on a tie."""
+    return max(first, second, key=lambda r: _DECISION_SEVERITY[r.decision])
+
+
+def _too_fast_by_server_clock(token_row: Any) -> bool:
+    """True when the submit follows the first precheck faster than anyone types."""
+    started = token_row.first_precheck_at
+    if started is None:
+        return False
+    elapsed = datetime.now(UTC) - started.replace(tzinfo=started.tzinfo or UTC)
+    return elapsed < timedelta(milliseconds=get_settings().min_verify_elapsed_ms)
 
 
 def _channel_link_fallback(channel_id: int) -> str:
@@ -382,7 +449,7 @@ def _log_verification_decision(
 
 def _combine_mismatch(submitted: MatchResult, bound: MatchResult) -> MatchResult:
     """Outcome when the visitor id changed: a ban hit denies, anything else holds."""
-    worst = max(submitted, bound, key=lambda r: _DECISION_SEVERITY[r.decision])
+    worst = _stronger(submitted, bound)
     if worst.decision == Decision.BLOCK:
         return worst
     return replace(
@@ -404,6 +471,7 @@ async def _deny(
     fingerprint_hash: str,
     ip_hash: str,
     device_token_hash: str | None,
+    device_profile_hash: str | None,
     store_fingerprint: bool = True,
 ) -> None:
     """Persist the ban for a BLOCK result and tell the bot."""
@@ -419,6 +487,7 @@ async def _deny(
         fingerprint_hash=fingerprint_hash if store_fingerprint else None,
         ip_hash=ip_hash,
         device_token_hash=device_token_hash,
+        device_profile_hash=device_profile_hash,
         username_snapshot=token_row.join_username,
         display_name_snapshot=token_row.join_display_name,
     )
@@ -444,17 +513,21 @@ async def _store_profile(
     keystroke_profile: dict[str, Any],
     ip_hash: str,
     fingerprint_confidence: float | None,
+    device_profile_hash: str | None = None,
+    profile: Profile | None | object = _UNREAD,
 ) -> None:
     """Create or refresh the user's profile for one device type in the token's chat.
 
-    A held submission never overwrites a member's profile.
+    ``profile`` is the stored row when the caller has just read it for this person,
+    device type and chat. A held submission never overwrites a member's profile.
     """
-    profile = await get_profile(
-        session,
-        token_row.telegram_user_id,
-        device_type=device_type,
-        channel_id=token_row.channel_id,
-    )
+    if profile is _UNREAD:
+        profile = await get_profile(
+            session,
+            token_row.telegram_user_id,
+            device_type=device_type,
+            channel_id=token_row.channel_id,
+        )
     if profile is None:
         profile = Profile(
             telegram_user_id=token_row.telegram_user_id,
@@ -480,6 +553,7 @@ async def _store_profile(
     profile.fingerprint_hash = fingerprint_hash
     profile.keystroke_profile = keystroke_profile
     profile.ip_hash = ip_hash
+    profile.device_profile_hash = device_profile_hash
     profile.channel_id = token_row.channel_id
     profile.fingerprint_confidence = fingerprint_confidence
     profile.username_snapshot = token_row.join_username
@@ -525,10 +599,14 @@ async def precheck(
         await _raise_link_expired(session, body.token)
 
     _bind_precheck_visitor_id(token_row, body.visitor_id)
+    if token_row.first_precheck_at is None:
+        token_row.first_precheck_at = datetime.now(UTC)
 
     fingerprint_hash = hash_fingerprint(body.visitor_id, body.request_id)
-    ip_hash = hash_ip(_client_ip(request))
+    client_ip = _client_ip(request)
+    ip_hash = hash_ip(client_ip)
     device_token_hash = _device_token_hash(body.device_token)
+    device_profile_hash = _device_profile_hash(body.device_profile)
 
     policy = await get_effective_channel_policy(session, token_row.channel_id)
     session.add(
@@ -538,23 +616,36 @@ async def precheck(
             channel_id=token_row.channel_id,
             action="opened",
             fingerprint_hash=fingerprint_hash,
+            device_profile_hash=device_profile_hash,
             shared=policy.share_bans_to_network,
         )
     )
     await session.commit()
-    result = await check_known_bad(
-        session,
-        _chain,
-        telegram_user_id=token_row.telegram_user_id,
-        fingerprint_hash=fingerprint_hash,
-        fingerprint_confidence=body.fingerprint_confidence,
-        ip_hash=ip_hash,
-        channel_id=token_row.channel_id,
-        policy=policy,
-        token_row=token_row,
-        device_token_hash=device_token_hash,
-        fingerprint_weak=_is_fallback_visitor_id(body.visitor_id),
-    )
+
+    async def _check(checked_hash: str, visitor_id: str) -> MatchResult:
+        return await check_known_bad(
+            session,
+            _chain,
+            telegram_user_id=token_row.telegram_user_id,
+            fingerprint_hash=checked_hash,
+            fingerprint_confidence=body.fingerprint_confidence,
+            ip_hash=ip_hash,
+            legacy_ip_hash=legacy_ip_hash(client_ip),
+            channel_id=token_row.channel_id,
+            policy=policy,
+            token_row=token_row,
+            device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
+            fingerprint_weak=_is_fallback_visitor_id(visitor_id),
+        )
+
+    result = await _check(fingerprint_hash, body.visitor_id)
+    checked_id = body.visitor_id
+    bound_id = token_row.bound_visitor_id
+    if _reloaded_without_script(bound_id, body.visitor_id):
+        checked_id = bound_id
+        fingerprint_hash = hash_fingerprint(bound_id, body.request_id)
+        result = _stronger(await _check(fingerprint_hash, bound_id), result)
 
     if result.decision == Decision.BLOCK:
         # Claiming the token spends the link, so the denial is recorded once.
@@ -566,6 +657,7 @@ async def precheck(
                     channel_id=token_row.channel_id,
                     action=result.decision.value,
                     fingerprint_hash=fingerprint_hash,
+                    device_profile_hash=device_profile_hash,
                     shared=policy.share_bans_to_network,
                 )
             )
@@ -585,7 +677,8 @@ async def precheck(
                 fingerprint_hash=fingerprint_hash,
                 ip_hash=ip_hash,
                 device_token_hash=device_token_hash,
-                store_fingerprint=not _is_fallback_visitor_id(body.visitor_id),
+                device_profile_hash=device_profile_hash,
+                store_fingerprint=not _is_fallback_visitor_id(checked_id),
             )
         return {"allowed": False, "reason": "unavailable"}
 
@@ -635,9 +728,11 @@ async def submit(
         raise HTTPException(status_code=400, detail="challenge_invalid")
 
     policy = await get_effective_channel_policy(session, token_row.channel_id)
+    reloaded = _reloaded_without_script(token_row.bound_visitor_id, body.visitor_id)
     visitor_mismatch = bool(
         token_row.bound_visitor_id
         and token_row.bound_visitor_id != body.visitor_id
+        and not reloaded
     )
     if visitor_mismatch and policy.security_preset == "strict":
         raise HTTPException(status_code=400, detail="visitor_id_mismatch")
@@ -647,8 +742,10 @@ async def submit(
         await _raise_link_expired(session, body.token)
 
     fingerprint_hash = hash_fingerprint(body.visitor_id, body.request_id)
-    ip_hash = hash_ip(_client_ip(request))
+    client_ip = _client_ip(request)
+    ip_hash = hash_ip(client_ip)
     device_token_hash = _device_token_hash(body.device_token)
+    device_profile_hash = _device_profile_hash(body.device_profile)
     keystroke_profile = build_keystroke_profile(
         body.keystrokes,
         body.device_type,
@@ -656,6 +753,8 @@ async def submit(
         error_count=body.error_count,
         capture_method=body.capture_method,
     )
+    keystroke_profile["down_gap_cv"] = down_gap_cv(body.keystrokes)
+    too_fast = _too_fast_by_server_clock(token_row)
     env_flags = body.env_flags.model_dump()
     # Automation scoring discounts phone-normal signals (zero plugins,
     # single language), so it needs to know the device class.
@@ -669,20 +768,29 @@ async def submit(
             fingerprint_hash=checked_hash,
             fingerprint_confidence=body.fingerprint_confidence,
             ip_hash=ip_hash,
+            legacy_ip_hash=legacy_ip_hash(client_ip),
+            too_fast_by_server_clock=too_fast,
             keystroke_profile=keystroke_profile,
             env_flags=env_flags,
             channel_id=token_row.channel_id,
             policy=policy,
             token_row=token_row,
             device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
             fingerprint_weak=_is_fallback_visitor_id(visitor_id),
         )
 
     result = await _check(fingerprint_hash, body.visitor_id)
+    checked_id = body.visitor_id
     if visitor_mismatch:
         bound_id = token_row.bound_visitor_id
         bound_hash = hash_fingerprint(bound_id, body.request_id)
         result = _combine_mismatch(result, await _check(bound_hash, bound_id))
+    elif reloaded:
+        # The first id stays the one on record; the fallback id is checked above.
+        checked_id = token_row.bound_visitor_id
+        fingerprint_hash = hash_fingerprint(checked_id, body.request_id)
+        result = _stronger(await _check(fingerprint_hash, checked_id), result)
 
     session.add(
         IPSession(
@@ -691,6 +799,7 @@ async def submit(
             channel_id=token_row.channel_id,
             action=result.decision.value,
             fingerprint_hash=fingerprint_hash,
+            device_profile_hash=device_profile_hash,
             shared=policy.share_bans_to_network,
         )
     )
@@ -714,6 +823,7 @@ async def submit(
             fingerprint_hash=fingerprint_hash,
             ip_hash=ip_hash,
             device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
         )
         return {"decision": "block"}
 
@@ -732,9 +842,11 @@ async def submit(
         device_type=body.device_type,
         fingerprint_hash=fingerprint_hash,
         device_token_hash=device_token_hash,
+        device_profile_hash=device_profile_hash,
         keystroke_profile=keystroke_profile,
         ip_hash=ip_hash,
         fingerprint_confidence=body.fingerprint_confidence,
+        profile=previous,
     )
     payload = _decision_payload(
         decision=decision_name,
@@ -767,7 +879,7 @@ async def submit(
         policy=policy,
         fingerprint_hash=fingerprint_hash,
         device_token_hash=device_token_hash,
-        publishable=not _is_fallback_visitor_id(body.visitor_id),
+        publishable=not _is_fallback_visitor_id(checked_id),
     )
     return {"decision": "approve"}
 

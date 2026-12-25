@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     wallet_private_key: str = ""
 
     token_expiry_minutes: int = 10
+    # Shortest time on the server's clock between the first precheck and the submit.
+    min_verify_elapsed_ms: int = 3000
     watcher_interval_minutes: int = 60
     keystroke_similarity_threshold: float = 0.85
     stylometry_similarity_threshold: float = 0.80

@@ -6,9 +6,11 @@
 
 ## What the terms must always disclose
 
-1. **Data collected at verification** — device fingerprint (hash only), typing
-   rhythm (numeric profile), writing style (statistical summaries, never raw
-   messages), IP hash, Telegram account details, and per-attempt outcomes.
+1. **Data collected at verification** — device fingerprint (hash only), device
+   values (screen size, pixel ratio, color depth, time zone, platform, touch
+   points; one combined hash only), typing rhythm (numeric profile), writing
+   style (statistical summaries, never raw messages), IP hash, Telegram account
+   details, and per-attempt outcomes.
 2. **One profile across communities** — the verification profile is
    deployment-wide; accounts/devices proven to belong to the same person are
    linked internally, and banning one linked account may restrict all.

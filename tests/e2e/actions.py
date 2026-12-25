@@ -418,13 +418,25 @@ def fill_form(page, profile, persona, *, by_word: bool = False) -> None:
     page.wait_for_selector("#submit:not([disabled])")
 
 
+def block_fingerprint_script(page) -> None:
+    """A page route wins over the context's, so this tab gets no fingerprint library."""
+    page.route(
+        harness.FINGERPRINT_URL_PREFIX + "**", lambda route: route.abort("blockedbyclient")
+    )
+
+
 def verify_in(
     context, link: str, profile: harness.Profile, persona: harness.Persona | None = None,
-    *, by_word: bool = False,
+    *, by_word: bool = False, block_script: bool = False,
 ) -> Visit:
-    """Open the link in a new tab, type the sentence, press Continue."""
+    """Open the link in a new tab, type the sentence, press Continue.
+
+    `block_script` aborts the fingerprint library in this tab only.
+    """
     persona = persona or harness.Persona()
     page = context.new_page()
+    if block_script:
+        block_fingerprint_script(page)
     errors: list[str] = []
     submits: list[dict] = []
     prechecks: list[dict] = []
@@ -452,15 +464,34 @@ def verify_in(
 
 
 def key_events(text: str, *, seed: int = 1, wpm: int = 80) -> list[dict]:
+    """What static/verify.js records from a hardware keyboard.
+
+    Times count from the first key press. `flight` is the time since the last key release
+    before this press (0 when no key was released yet), so it is never negative, also when
+    the next key goes down before the previous one is up.
+    """
     rng = random.Random(seed)
     median = 12_000 / wpm / math.exp(0.08)
-    events, down, up = [], 0.0, 0.0
+    events, down = [], 0.0
     for index, char in enumerate(text):
         if index:
             down += rng.lognormvariate(math.log(median), 0.4)
-        events.append({"key": char, "down": down, "up": down + 70, "flight": down - up if index else 0})
-        up = down + 70
+        released = next((e["up"] for e in reversed(events) if e["up"] <= down), None)
+        events.append({"key": char, "down": down, "up": down + 70,
+                       "flight": 0 if released is None else down - released})
     return events
+
+
+def input_events(text: str, *, seed: int = 1, wpm: int = 80) -> list[dict]:
+    """What static/verify.js records from `input` events (soft keyboards).
+
+    `up` equals `down`, and `flight` is the time since the previous input event.
+    """
+    downs = [e["down"] for e in key_events(text, seed=seed, wpm=wpm)]
+    return [
+        {"key": "input", "down": down, "up": down, "flight": down - previous}
+        for previous, down in zip([0.0, *downs], downs, strict=False)
+    ]
 
 
 @dataclass(frozen=True)
@@ -518,6 +549,7 @@ def proof(secret: str, link: str, visitor_id: str) -> str:
 
 
 def submit_payload(link: str, device: Device, checked: dict, **changes) -> dict:
+    record = input_events if changes.get("capture_method") == "input_timing" else key_events
     payload = {
         "token": token_of(link),
         "visitor_id": device.visitor_id,
@@ -526,7 +558,7 @@ def submit_payload(link: str, device: Device, checked: dict, **changes) -> dict:
         "device_type": "desktop",
         "capture_method": "key_events",
         "typed_text": checked.get("sentence", ""),
-        "keystrokes": key_events(checked.get("sentence", ""), seed=random.randrange(1 << 30)),
+        "keystrokes": record(checked.get("sentence", ""), seed=random.randrange(1 << 30)),
         "wpm": 80,
         "error_count": 0,
         "privacy_accepted": True,
@@ -539,10 +571,22 @@ def submit_payload(link: str, device: Device, checked: dict, **changes) -> dict:
     return payload
 
 
-def api_verify(link: str, device: Device | None = None, *, between=None, **changes) -> Answer:
+# The app's default MIN_VERIFY_ELAPSED_MS (R9c), measured by the server from the first precheck.
+MIN_VERIFY_SECONDS = 3.0
+
+
+def wait_out_minimum(prechecked: float) -> None:
+    """Sleep until a submit is past R9c's minimum; `prechecked` is when the first answer came."""
+    time.sleep(max(0.0, prechecked + MIN_VERIFY_SECONDS + 0.05 - time.monotonic()))
+
+
+def api_verify(
+    link: str, device: Device | None = None, *, between=None, pace: bool = True, **changes
+) -> Answer:
     """The requests the page makes: a precheck with the fallback id, one with the real id, submit.
 
-    `between` runs after the prechecks, while the person would be typing.
+    `between` runs after the prechecks, while the person would be typing. The submit then waits
+    as long as a person needs; `pace=False` sends it at once (only rows that test R9c).
     """
     device = device or Device()
     fallback = device.visitor_id  # an ad-blocked page has only the fallback id
@@ -550,8 +594,10 @@ def api_verify(link: str, device: Device | None = None, *, between=None, **chang
         fallback = f"fb_{int(hashlib.sha256(fallback.encode()).hexdigest()[:7], 16)}"
     confidence = changes.get("fingerprint_confidence", 0.6)
     checked: dict = {}
+    prechecked = None
     for visitor_id in (fallback, device.visitor_id):
         response = precheck(link, device, visitor_id=visitor_id, confidence=confidence)
+        prechecked = prechecked or time.monotonic()
         if response.status_code != 200:
             return _answer(response)
         checked = response.json()
@@ -559,6 +605,8 @@ def api_verify(link: str, device: Device | None = None, *, between=None, **chang
             return _answer(response, "block")
     if between:
         between()
+    if pace:
+        wait_out_minimum(prechecked)
     return _answer(
         post(link.split("/verify")[0], "/api/verify/submit",
              submit_payload(link, device, checked, **changes), address=device.address)
@@ -596,12 +644,14 @@ class Banned:
 
 def banned_in_browser(
     community: Community, web: Web, profile: harness.Profile = DESKTOP,
+    *, address: str | None = None,
 ) -> Banned:
     """The same, on a real browser engine; its context keeps the storage for later rungs."""
-    persona = harness.Persona(first_name=NOTED_NAME, username="support_person")
+    # A typing seed of its own: two accounts with one seed send one sample (R9d).
+    persona = harness.Persona(first_name=NOTED_NAME, username="support_person", typing_seed=101)
     user = user_for(community.fake, persona)
     link = ask_to_join(community, user)
-    address = harness.new_address()
+    address = address or harness.new_address()
     context = web.context(link, profile, persona, address=address)
     visit = verify_in(context, link, profile, persona)
     assert visit.shown == "success", describe(community, user)

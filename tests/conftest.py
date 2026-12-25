@@ -8,6 +8,8 @@ from collections.abc import AsyncGenerator, Callable
 # Before anything from `singulr` is imported: tests never load the developer's `.env` or database.
 os.environ["SINGULR_ENV_FILE"] = ""
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+# Tests post precheck and submit back to back; the ones about the server's clock set it.
+os.environ["MIN_VERIFY_ELAPSED_MS"] = "0"
 
 import httpx
 import pytest
