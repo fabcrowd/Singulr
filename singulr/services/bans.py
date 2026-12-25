@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanCategory, BanSeverity
-from singulr.models import Ban, BanDeviceToken, Profile, StylometryProfile
+from singulr.models import (
+    AppealClearance,
+    Ban,
+    BanDeviceToken,
+    Profile,
+    StylometryProfile,
+)
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
@@ -292,6 +298,15 @@ async def record_ban(
     already_banned = further or await _banned_by_this_source(session, telegram_user_id, channel_id)
     # A banned person no longer waits. Committed with the ban below.
     await forget_waiting(session, channel_id, telegram_user_id)
+    # Banned again: what an earlier appeal cleared is over. The operator's ban and a trusted
+    # chat's also apply in other chats.
+    everywhere = not channel_id or channel_id in get_settings().trusted_channel_id_list
+    await session.execute(
+        delete(AppealClearance).where(
+            AppealClearance.telegram_user_id == telegram_user_id,
+            *([] if everywhere else [AppealClearance.channel_id == channel_id]),
+        )
+    )
     if share:
         await _categorise_telegram_bans(
             session,
