@@ -126,6 +126,8 @@ async function handlePrecheckFailure(res) {
     showError(RATE_LIMIT_MESSAGE);
   } else if (res.status >= 500) {
     showError(SERVER_ERROR_MESSAGE);
+  } else if (detail?.code === "chat_not_protected") {
+    showError(detail.message);
   } else if (detail === "visitor_id_mismatch") {
     showError(OTHER_BROWSER_MESSAGE);
   } else {

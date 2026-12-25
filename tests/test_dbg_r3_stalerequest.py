@@ -30,6 +30,11 @@ ADMIN = 42
 STATIC = Path(__file__).resolve().parents[1] / "static"
 
 
+@pytest.fixture(autouse=True)
+def _links_of_unregistered_chats_work() -> None:
+    """These tests keep the real check of the link's chat (see conftest)."""
+
+
 async def _protect() -> None:
     async with SessionLocal() as session:
         session.add(ChatRole(chat_id=CHAT, role="channel", title="Harbor"))
@@ -206,3 +211,28 @@ def test_the_page_says_to_send_verify_for_a_dead_link(start: str, end: str) -> N
 
     assert "/verify" in part
     assert "join again" not in part and "join the chat again" not in part
+
+
+# --- a link for a chat that is no longer protected (extra:0) ---------------------
+
+
+async def test_a_link_of_a_removed_chat_admits_nobody(
+    file_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _protect()
+    bot = _bot_app()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    token = await _new_token()
+    async with _client() as client:
+        body = await _submit_body(client, token)
+        await _unprotect()
+        submitted = await client.post("/api/verify/submit", json=body)
+        opened = await client.post(
+            "/api/verify/precheck", json={"token": token, "visitor_id": "vis-r3"}
+        )
+    await drain_alerts()
+
+    for response in (submitted, opened):
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["code"] == "chat_not_protected"
+    bot.bot.approve_chat_join_request.assert_not_awaited()

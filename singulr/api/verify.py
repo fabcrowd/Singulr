@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.security import require_admin_key
 
+from singulr.bot.chat_setup import get_registered_channel_ids
 from singulr.bot.handlers import apply_verification_decision, keep_for_admins
 from singulr.bot.runtime import get_application
 from singulr.config import VERIFICATION_SENTENCE, get_settings
@@ -86,6 +87,10 @@ logger = logging.getLogger(__name__)
 
 LINK_USED_TEXT = (
     "This link was already used. To get a new one, send /verify to the bot that sent you this link, in a private chat."
+)
+CHAT_NOT_PROTECTED_TEXT = (
+    "This chat no longer uses this check, so the link does nothing. "
+    "Nothing was decided about you."
 )
 # Longest values a real page sends, with room to spare. Stored columns hold 128.
 MAX_ID_LENGTH = 128
@@ -375,6 +380,17 @@ async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str
         channel_url = await channel_open_link(app, row.channel_id)
     detail["channel_url"] = channel_url or _channel_link_fallback(row.channel_id)
     return detail
+
+
+async def _refuse_unprotected(session: AsyncSession, channel_id: int) -> None:
+    """A link outlives its chat's setup: nobody is let into a chat nobody protects."""
+    if channel_id == get_settings().channel_id:
+        return
+    if channel_id not in await get_registered_channel_ids(session):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "chat_not_protected", "message": CHAT_NOT_PROTECTED_TEXT},
+        )
 
 
 async def _raise_link_expired(session: AsyncSession, token: str) -> None:
@@ -722,6 +738,7 @@ async def precheck(
     if not token_row:
         _enforce_verify_rate_limit(request)
         await _raise_link_expired(session, body.token)
+    await _refuse_unprotected(session, token_row.channel_id)
 
     _bind_precheck_visitor_id(token_row, body.visitor_id)
     if token_row.first_precheck_at is None:
@@ -843,6 +860,7 @@ async def submit(
 
     if not token_row:
         await _raise_link_expired(session, body.token)
+    await _refuse_unprotected(session, token_row.channel_id)
 
     if not verify_challenge_proof(
         token_row.verify_challenge_secret,
