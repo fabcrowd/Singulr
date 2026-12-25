@@ -1667,7 +1667,7 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if unbanned:
             chain = ChainClient()
             for ban_id in ban_ids:
-                await local_unban(session, chain, ban_id=ban_id)
+                await local_unban(session, chain, ban_id=ban_id, by_chat_admin=True)
     # Let in through Telegram itself: a member, unless this community still bans them.
     if joined and not await _has_active_ban(user_id, channel_id):
         await _approve_held_profiles(channel_id, user_id)
