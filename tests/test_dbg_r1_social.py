@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.services.matching import Decision, check_known_bad
+from singulr.services.social_profile import SocialProfileContext, TelegramNativeProvider
 from singulr.services.tokens import create_token
 from tests.test_social_profile import _chain_mock, _policy
 
@@ -178,3 +179,74 @@ async def test_blocklist_that_cannot_be_loaded_is_logged_as_error(
 
     assert result.decision == Decision.PENDING
     assert any("cannot be loaded" in r.getMessage() for r in caplog.records)
+
+
+# social:2
+
+
+async def _native(display_name: str, title: str = "Harbor Club", username: str = "someone"):
+    return await TelegramNativeProvider().analyze(
+        SocialProfileContext(
+            telegram_user_id=1,
+            channel_id=42,
+            username=username,
+            display_name=display_name,
+            channel_title=title,
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Harb\u043er Support",  # Cyrillic o
+        "Harbor Supp\u03bfrt",  # Greek omicron
+        "Harbor Sup\u200bport",  # zero width space inside a word
+        "Harbor\u200bSupport",
+        "harbor\u200bsupport",
+        "Harbor Sup\u00adport",  # soft hyphen
+        "\uff28\uff41\uff52\uff42\uff4f\uff52 \uff33\uff55\uff50\uff50\uff4f\uff52\uff54",
+        "".join(chr(0x1D400 + ord(c) - ord("A")) for c in "HARBOR")
+        + " "
+        + "".join(chr(0x1D400 + ord(c) - ord("A")) for c in "SUPPORT"),
+    ],
+    ids=["cyrillic", "greek", "zwsp", "zwsp_camel", "zwsp_lower", "shy", "fullwidth", "math"],
+)
+async def test_disguised_staff_name_scores_like_the_plain_one(name: str) -> None:
+    result = await _native(name)
+
+    assert result.risk_score == 50
+    assert "display_name_brand_overlap" in result.soft_signals
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\u041d\u0430\u0442\u0430\u0448\u0430 \u041f\u0435\u0442\u0440\u043e\u0432\u0430",
+        "\u041c\u043e\u0434 \u0421\u0430\u0448\u0430",
+        "\u0393\u03b9\u03ce\u03c1\u03b3\u03bf\u03c2 \u039d\u03b9\u03ba\u03bf\u03bb\u03ac\u03bf\u03c5",
+        "\u0645\u062d\u0645\u062f \u0639\u0644\u064a",
+        "\u0639\u0644\u06cc\u200c\u0631\u0636\u0627",
+        "\u738b\u5c0f\u660e",
+        "\u5c71\u7530 \u592a\u90ce",
+        "\uae40\ubbfc\uc900",
+    ],
+    ids=["russian", "cyrillic_mod", "greek", "arabic", "persian_zwnj", "chinese", "japanese",
+         "korean"],
+)
+async def test_ordinary_non_latin_names_score_nothing(name: str) -> None:
+    result = await _native(name)
+
+    assert result.risk_score == 0
+    assert result.soft_signals == []
+
+
+@pytest.mark.asyncio
+async def test_non_latin_title_and_name_are_not_folded() -> None:
+    # The same Cyrillic word in the title and the name, with a Latin role word beside it.
+    title = "\u041a\u043b\u0443\u0431 \u0433\u0430\u0432\u0430\u043d\u044c"
+    result = await _native("\u0413\u0430\u0432\u0430\u043d\u044c support", title=title)
+
+    assert result.risk_score == 50
