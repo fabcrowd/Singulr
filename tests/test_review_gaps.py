@@ -300,4 +300,5 @@ async def test_a_delivered_link_ends_the_no_link_wait(db: AsyncSession) -> None:
     await handlers.on_join_request(*_join_request(_admin_app()))
     await drain_alerts()
 
-    assert await _rows(db) == []
+    assert await waiting.waiting_people(db, [CHANNEL_A]) == []
+    assert [row.kind for row in await _rows(db)] == [waiting.LINK_SENT]

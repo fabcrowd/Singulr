@@ -69,7 +69,7 @@ def test_x1_used_link_says_it_was_used(app, fake, web):
     context = web.context(link, a.DESKTOP, persona)
     assert a.verify_in(context, link, a.DESKTOP, persona).shown == "success"
     text = a.verify_in(context, link, a.DESKTOP, persona).text
-    assert "already used" in text.lower() and "ask to join" in text.lower(), (
+    assert "already used" in text.lower() and "send /verify" in text.lower(), (
         f"X1: the page does not say the link was used and what to do: {text!r}"
     )
 

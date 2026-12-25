@@ -57,6 +57,7 @@ from singulr.models import (
     Profile,
     StylometryProfile,
     VerificationToken,
+    WaitingPerson,
 )
 from singulr.services.bans import TELEGRAM_BAN_REASON
 from singulr.services.bans import record_ban as persist_ban
@@ -73,6 +74,7 @@ from singulr.services.telegram_actions import (
     get_channel_title,
     grant_access,
     is_in_chat,
+    is_in_chat_before_approving,
     log_to_channel,
     log_to_ops_channel,
     notify_admit_failed,
@@ -92,9 +94,11 @@ from singulr.services.waiting import (
     HELD,
     LATE_REQUEST,
     LINK_NOT_SENT,
+    LINK_SENT,
     NOT_REMOVED,
     UNDECIDED,
     Waiting,
+    UNCHECKED,
     end_wait_for_link,
     mark_announced,
     record_waiting,
@@ -122,7 +126,7 @@ from singulr.services.blockchain import ChainClient
 from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.identity import is_known_in_chat
-from singulr.services.matching import active_account_ban, is_own_ban
+from singulr.services.matching import Decision, active_account_ban, is_own_ban
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE, local_unban
 from singulr.services.watcher import fallback_hashes, find_watcher_matches, mark_watcher_alerted
 
@@ -229,7 +233,7 @@ def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
 def _rate_limit_text(retry_at: datetime | None) -> str:
     """Plain-words reply for a user who has used up their verification links."""
     if retry_at is None:
-        when = "Please try again later"
+        when = "Please try again later by sending /verify to me in a private chat"
     else:
         minutes = max(1, ceil((retry_at - datetime.now(UTC)).total_seconds() / 60))
         hours, minutes = divmod(minutes, 60)
@@ -238,7 +242,8 @@ def _rate_limit_text(retry_at: datetime | None) -> str:
             parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
         if minutes:
             parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-        when = f"You can ask again in about {' and '.join(parts)}"
+        # Not "ask again": a join request still open cannot be made a second time.
+        when = f"Send /verify to me in a private chat in about {' and '.join(parts)}"
     return (
         "You have requested too many verification links today. "
         f"{when}, or contact the channel admin."
@@ -260,7 +265,7 @@ async def _admit_and_tell(
     chat has no request, and is told they are in once that is confirmed.
     """
     try:
-        present = await is_in_chat(app, channel_id, user_id)
+        present = await is_in_chat_before_approving(app, channel_id, user_id)
     except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
         logger.info("Could not check before approving %s: %s", user_id, exc)
         present = False
@@ -468,7 +473,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def _own_verification_chats(user_id: int) -> set[int]:
-    """Chats where this user asked to join recently, is still held or is to be checked again."""
+    """Chats where this user asked to join recently or has a request still open, is still
+    held or is to be checked again."""
     cutoff = datetime.now(UTC) - timedelta(days=VERIFY_RECENT_DAYS)
     async with SessionLocal() as session:
         recent = await session.scalars(
@@ -485,6 +491,13 @@ async def _own_verification_chats(user_id: int) -> set[int]:
             )
         )
         chats.update(channel_id or get_settings().channel_id for channel_id in waiting)
+        unchecked = await session.scalars(
+            select(WaitingPerson.channel_id).where(
+                WaitingPerson.telegram_user_id == user_id,
+                WaitingPerson.kind.in_(UNCHECKED),
+            )
+        )
+        chats.update(unchecked.all())
     # A record with no chat belongs to none when no primary chat is configured.
     return {chat for chat in chats if chat}
 
@@ -888,6 +901,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 chat_id=user.id,
                 text=_rate_limit_text(limit.retry_at),
             )
+            await _record_joiner(channel_id, user, LINK_SENT)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
             await _record_joiner(channel_id, user, LINK_NOT_SENT)
@@ -908,8 +922,9 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     try:
         await _send_link_dm(context.application, user.id, url, title)
-        # The link got through, so an earlier "no link" wait is over.
-        await remove_waiting(channel_id, user.id)
+        # An earlier "no link" wait is over. The request is kept so that it is closed
+        # if the link is never used.
+        await _record_joiner(channel_id, user, LINK_SENT)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not DM user %s: %s", user.id, exc)
         who = _person(user)
@@ -1194,6 +1209,48 @@ async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: 
     return True
 
 
+async def _admitted_since_held(
+    app: Application, channel_id: int, user_id: int
+) -> bool | None:
+    """True when a hold's card is out of date: a newer check let the person in.
+
+    None when that check admitted them but Telegram cannot say whether they are there.
+
+    A member whose newest check was held is not one of these, and neither is someone whose
+    recorded ban still has to be carried out.
+    """
+    if await _has_active_ban(user_id, channel_id):
+        return False
+    async with SessionLocal() as session:
+        held = await session.scalar(
+            select(Profile.id)
+            .where(
+                Profile.telegram_user_id == user_id,
+                Profile.status == STATUS_HELD,
+                of_this_chat(Profile.channel_id, channel_id),
+            )
+            .limit(1)
+        )
+        newest = await session.scalar(
+            select(IPSession.action)
+            .where(
+                IPSession.telegram_user_id == user_id,
+                of_this_chat(IPSession.channel_id, channel_id),
+                # Not "opened": a page that was only looked at decides nothing.
+                IPSession.action.in_([decision.value for decision in Decision]),
+            )
+            .order_by(IPSession.id.desc())
+            .limit(1)
+        )
+    if held or newest not in (Decision.APPROVE.value, Decision.FLAG.value):
+        return False
+    try:
+        return await is_in_chat_before_approving(app, channel_id, user_id)
+    except TelegramError as exc:
+        logger.info("Could not check %s in %s before a ban: %s", user_id, channel_id, exc)
+        return None
+
+
 def _banned_here_text(user_id: int) -> str:
     return (
         f"User {user_id} is banned here. Unban them first in the chat's "
@@ -1323,6 +1380,23 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if await _refuse_unknown(query, channel_id, user_id):
             return
         if await _refuse_second_ban(query, context.application, channel_id, user_id):
+            return
+        admitted = await _admitted_since_held(context.application, channel_id, user_id)
+        if admitted is None:
+            await _confirm_to_admin(
+                query,
+                f"I could not check whether user {user_id} is in the chat, so I did not ban "
+                "them. Tap Deny & Ban again in a moment, or ban them in the chat's member "
+                "list.",
+            )
+            return
+        if admitted:
+            await _confirm_to_admin(
+                query,
+                f"User {user_id} was admitted after this card was sent, so I did not ban "
+                "them. To ban a member on purpose, ban them in the chat's member list; I "
+                "will record it.",
+            )
             return
         async with SessionLocal() as session:
             await persist_ban(
