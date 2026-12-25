@@ -723,7 +723,7 @@ def test_env_example_lists_every_setting_with_a_comment() -> None:
     [
         "FINGERPRINT_SECRET_KEY", "CHAIN_EXPLORER", "KEYSTROKE_SIMILARITY_THRESHOLD",
         "BAN_EVASION_AUTO_DENY_THRESHOLD", "LOCAL_SIMILARITY_FLAG_THRESHOLD",
-        "DEFAULT_AI_PENDING_SCORE_THRESHOLD",
+        "DEFAULT_AI_PENDING_SCORE_THRESHOLD", "BAN_DECAY_MONTHS",
     ],
 )
 def test_env_example_marks_settings_that_do_nothing(name: str) -> None:
