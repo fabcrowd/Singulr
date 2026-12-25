@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from httpx import ASGITransport
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from telegram.constants import ChatMemberStatus
 from telegram.error import RetryAfter
 
@@ -135,15 +135,28 @@ async def test_a_rate_limited_request_is_closed_too(file_db: None) -> None:
     assert await retention.close_old_requests(app) == 1
 
 
-async def test_a_sent_link_in_a_removed_chat_is_left_alone(file_db: None) -> None:
+async def _waits() -> int:
+    async with SessionLocal() as session:
+        return len((await session.scalars(select(WaitingPerson))).all())
+
+
+async def test_a_sent_link_of_an_unprotected_chat_is_deleted_without_telegram(
+    file_db: None,
+) -> None:
     await _protect()
     app = _bot_app()
     await _ask_to_join(app, CHAT)
     await _unprotect()
-    await _age(15)
+    app.bot.reset_mock()
 
+    await _age(13)
     assert await retention.close_old_requests(app) == 0
-    app.bot.decline_chat_join_request.assert_not_awaited()
+    assert await _waits() == 1
+    await _age(15)
+    assert await retention.close_old_requests(app) == 1
+
+    assert await _waits() == 0
+    assert app.bot.mock_calls == []
 
 
 # --- dead-link texts (texts:0) ---------------------------------------------------

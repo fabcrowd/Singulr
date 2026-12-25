@@ -251,6 +251,27 @@ async def _count_again(
         await session.commit()
 
 
+async def _only_had_a_link(session, channel_id: int, user_id: int) -> bool:
+    """True when nothing here was ever an admin's to decide: a link and no finished check."""
+    held = await session.scalar(
+        select(Profile.id)
+        .where(
+            Profile.telegram_user_id == user_id,
+            Profile.status == STATUS_HELD,
+            of_this_chat(Profile.channel_id, channel_id),
+        )
+        .limit(1)
+    )
+    kinds = await session.scalars(
+        select(WaitingPerson.kind).where(
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+            WaitingPerson.kind != APPEAL,
+        )
+    )
+    return held is None and set(kinds.all()) == {LINK_SENT}
+
+
 async def _close_one(
     app: Application,
     session_factory: async_sessionmaker,
@@ -265,10 +286,15 @@ async def _close_one(
     """
     async with session_factory() as session:
         latest = await _latest_activity(session, channel_id, user_id)
+        link_only = await _only_had_a_link(session, channel_id, user_id)
     if latest is not None and latest >= cutoff:
         return False
-    from singulr.bot.handlers import _bot_is_gone
+    from singulr.bot.handlers import _bot_is_gone, _protected_chats
 
+    if link_only and channel_id not in await _protected_chats():
+        # The bot no longer acts there, and the row holds the person's name.
+        await _end_wait(session_factory, channel_id, user_id)
+        return True
     try:
         member = await is_in_chat(app, channel_id, user_id)
     except TelegramError as exc:
@@ -341,13 +367,6 @@ async def close_old_requests(
 ) -> int:
     """Close the requests of everyone who has waited too long; returns how many."""
     cutoff = datetime.now(UTC) - timedelta(days=HELD_EXPIRY_DAYS)
-    from singulr.bot.handlers import _protected_chats
-
-    # A request that only has its link is left alone once the chat is not protected: it
-    # was never an admin's to decide, and the bot no longer acts there.
-    linked_only = or_(
-        WaitingPerson.kind != LINK_SENT, WaitingPerson.channel_id.in_(await _protected_chats())
-    )
     sources = (
         (
             Profile,
@@ -355,11 +374,7 @@ async def close_old_requests(
             [Profile.status == STATUS_HELD],
         ),
         # An appeal waits for its decision; there is no join request to close.
-        (
-            WaitingPerson,
-            WaitingPerson.created_at < cutoff,
-            [WaitingPerson.kind != APPEAL, linked_only],
-        ),
+        (WaitingPerson, WaitingPerson.created_at < cutoff, [WaitingPerson.kind != APPEAL]),
     )
     closed: set[tuple[int, int]] = set()
     for model, age, conditions in sources:
