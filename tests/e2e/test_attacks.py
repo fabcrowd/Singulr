@@ -5,6 +5,8 @@ Direct HTTP where the attack needs no browser.
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 import actions as a
@@ -197,8 +199,82 @@ def test_x8_scripted_typing(kind, app, fake):
                        "flight": down - up if index else 0})
         up = down + hold
     payload = a.submit_payload(link, device, checked, keystrokes=events)
+    a.wait_out_minimum(a.time.monotonic())  # the timings in the payload are the only sign
     response = a.post(app.url, "/api/verify/submit", payload, address=device.address)
     a.assert_outcome(community, user, "HOLD", f"X8/R9c {kind} (HTTP {response.text})")
+
+
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_r9c_submit_within_3_seconds(preset, app, fake):
+    """Plausible client timings, but the server saw the form come back too soon."""
+    community = a.install(fake, preset=preset)
+    user = a.new_user(fake)
+    link = a.ask_to_join(community, user)
+    started = a.time.monotonic()
+    answer = a.api_verify(link, a.Device(), pace=False)
+    elapsed = a.time.monotonic() - started
+    assert elapsed < a.MIN_VERIFY_SECONDS, f"the machine was too slow for this row: {elapsed:.1f}s"
+    expected = "DENY" if preset == "strict" else "HOLD"
+    a.assert_outcome(community, user, expected, f"R9c by the server clock ({answer})")
+
+
+def _replayed(events: list[dict], how: str) -> list[dict]:
+    """A recorded sample sent again: as it is, faster, or changed a little at random."""
+    if how in ("exact", "other-device-type"):
+        return events
+    if how == "faster":
+        return [{**e, **{k: e[k] / 1.25 for k in ("down", "up", "flight")}} for e in events]
+    rng = random.Random(5)
+    changed, down = [], 0.0
+    for index, event in enumerate(events):
+        if index:
+            down += (event["down"] - events[index - 1]["down"]) * rng.uniform(0.95, 1.05)
+        flight = event["flight"] * rng.uniform(0.95, 1.05)
+        up = down + event["up"] - event["down"]
+        changed.append({**event, "down": down, "up": up, "flight": flight})
+    return changed
+
+
+@pytest.mark.parametrize("how", ["exact", "faster", "jittered", "other-device-type"])
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_e13_replayed_typing_sample(preset, how, app, fake):
+    """R9d: the first account is judged on its own, every later one is held."""
+    community = a.install(fake, preset=preset)
+    sample = a.key_events(a.precheck(
+        a.ask_to_join(community, a.new_user(fake)), a.Device()
+    ).json()["sentence"], seed=4242)
+    first, answer = a.join_by_api(community, keystrokes=sample)
+    a.assert_outcome(community, first, "ADMIT", f"the first account ({answer})")
+    changes = {"keystrokes": _replayed(sample, how)}
+    if how == "other-device-type":
+        changes |= {"device_type": "mobile", "capture_method": "input_timing"}
+    for name in ("Sam", "Kim"):
+        user, answer = a.join_by_api(community, first_name=name, **changes)
+        a.assert_outcome(community, user, "HOLD", f"R9d {how} at {preset}, {name} ({answer})")
+
+
+@pytest.mark.parametrize("timing", ["negative-flight", "up-before-down", "down-goes-back"])
+def test_impossible_timings_are_refused(timing, app, fake):
+    """The page reads one rising clock, so it cannot send these."""
+    community = a.install(fake)
+    user = a.new_user(fake)
+    link = a.ask_to_join(community, user)
+    device = a.Device()
+    checked = a.precheck(link, device).json()
+    events = a.key_events(checked["sentence"])
+    if timing == "negative-flight":
+        events[5]["flight"] = -1.0
+    elif timing == "up-before-down":
+        events[5]["up"] = events[5]["down"] - 1
+    else:
+        events[5]["down"] = events[4]["down"] - 1
+    payload = a.submit_payload(link, device, checked, keystrokes=events)
+    a.wait_out_minimum(a.time.monotonic())
+    response = a.post(app.url, "/api/verify/submit", payload, address=device.address)
+    assert response.status_code == 422, f"{timing}: {response.status_code} {response.text[:300]}"
+    a.settle(fake)
+    assert fake.member(community.protected, user)["status"] != "member"
+    assert user in fake.pending_requests(community.protected)
 
 
 def test_x9_pasted_sentence(app, fake, web):

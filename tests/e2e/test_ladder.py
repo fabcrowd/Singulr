@@ -6,6 +6,8 @@ rungs that a page cannot produce (claimed values, missing data) use the API.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 import actions as a
@@ -16,10 +18,15 @@ pytestmark = pytest.mark.e2e
 RETURN = harness.Persona(first_name="Riley", username="riley_new", typing_seed=23)
 
 
-def _come_back(community, context, profile=a.DESKTOP) -> tuple[int, a.Visit]:
+def _come_back(
+    community, context, profile=a.DESKTOP, persona=RETURN, *, block_script=False,
+) -> tuple[int, a.Visit]:
     """A new account opens its link in the given browser context."""
-    user = a.user_for(community.fake, RETURN)
-    return user, a.verify_in(context, a.ask_to_join(community, user), profile, RETURN)
+    user = a.user_for(community.fake, persona)
+    visit = a.verify_in(
+        context, a.ask_to_join(community, user), profile, persona, block_script=block_script
+    )
+    return user, visit
 
 
 def _why(rung: str, banned: a.Banned, visit: a.Visit) -> str:
@@ -85,7 +92,10 @@ def test_e3_storage_cleared_other_network(preset, member, app, fake, web):
     banned = a.banned_in_browser(community, web)
     if member == "a-member-shares":
         # Somebody with the same machine gets in, approved by the admin where held.
-        other, _ = _come_back(community, _fresh(web, community, banned))
+        # A typing seed of their own: the same one would be a copied sample (R9d).
+        other, _ = _come_back(
+            community, _fresh(web, community, banned), persona=replace(RETURN, typing_seed=29)
+        )
         if preset != "open":
             a.press_and_wait(
                 fake, community.admin, f"permit_{community.protected}_{other}", "Approved",
@@ -96,12 +106,91 @@ def test_e3_storage_cleared_other_network(preset, member, app, fake, web):
     a.assert_outcome(community, user, expected, _why(f"E3 {preset} {member}", banned, visit))
 
 
-def test_e4_another_browser_same_network(community, web):
+@pytest.mark.parametrize("engines", ["chromium-to-firefox", "firefox-to-chromium"])
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_e4_another_browser_same_network(preset, engines, app, fake, web):
+    """E4/R5b. WebKit and the phone profiles report other screen values, so no pair uses them."""
+    community = a.install(fake, preset=preset)
+    community.app_url = app.url
+    first, second = (a.PROFILES[f"desktop-{name}"] for name in engines.split("-to-"))
+    banned = a.banned_in_browser(community, web, first)
+    context = _fresh(web, community, banned, second, same_network=True)
+    user, visit = _come_back(community, context, second)
+    # R5b needs one machine to look the same in both engines: check before relying on it.
+    sent = [seen.prechecks[0]["device_profile"] for seen in (banned.visit, visit)]
+    assert sent[0] == sent[1], f"the engines report different devices: {sent}"
+    assert None not in sent[0].values(), sent[0]
+    expected = "ADMIT+NOTE" if preset == "open" else "HOLD"
+    a.assert_outcome(community, user, expected, _why(f"E4/R5b {preset} {sent[0]}", banned, visit))
+
+
+@pytest.mark.parametrize("storage", ["kept", "cleared"])
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_e12_fingerprint_script_blocked(preset, storage, app, fake, web):
+    community = a.install(fake, preset=preset)
+    community.app_url = app.url
     banned = a.banned_in_browser(community, web)
-    firefox = a.PROFILES["desktop-firefox"]
-    context = _fresh(web, community, banned, firefox, same_network=True)
-    user, visit = _come_back(community, context, firefox)
-    a.assert_outcome(community, user, "ADMIT+NOTE", _why("E4/R5, ban under 7 days", banned, visit))
+    context = (
+        banned.context if storage == "kept"
+        else _fresh(web, community, banned, same_network=True)
+    )
+    user, visit = _come_back(community, context, block_script=True)
+    seen = (visit.sent or visit.prechecks[-1])["visitor_id"]
+    assert seen.startswith("fb_"), f"the fingerprint script was not blocked: {seen}"
+    if storage == "kept":
+        expected = "DENY"
+    else:
+        expected = "ADMIT+NOTE" if preset == "open" else "HOLD"
+    a.assert_outcome(community, user, expected, _why(f"E12 {preset} {storage}", banned, visit))
+
+
+@pytest.mark.parametrize("network", ["same-64", "other-64"])
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_ipv6_network_of_a_ban(preset, network, app, fake):
+    """R3 compares the /64 network of an IPv6 address; another /64 leaves R4a."""
+    community = a.install(fake, preset=preset)
+    before = a.Device(address="2001:db8:5:1::10")
+    a.banned_by_api(community, before)
+    prefix = f"2001:db8:5:{1 if network == 'same-64' else 2}"
+    after = a.Device(visitor_id=before.visitor_id, address=f"{prefix}:aaaa:bbbb:cccc:99")
+    user, answer = a.join_by_api(community, after)
+    if network == "same-64":
+        expected = "DENY"
+    else:
+        expected = "ADMIT+NOTE" if preset == "open" else "HOLD"
+    a.assert_outcome(community, user, expected, f"IPv6 {network} at {preset} ({answer})")
+
+
+@pytest.mark.parametrize("second", ["desktop-firefox", "android-chromium"])
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_remembered_browser_of_a_banned_account(preset, second, app, fake, web):
+    """R1 refuses the banned account in a second browser, which R2 then knows."""
+    community = a.install(fake, preset=preset)
+    persona = harness.Persona(first_name=a.NOTED_NAME, username="support_person", typing_seed=101)
+    profile = a.PROFILES[second]
+    user = a.user_for(fake, persona)
+    link = a.ask_to_join(community, user)
+    first = web.context(link, a.DESKTOP, persona)
+    assert a.verify_in(first, link, a.DESKTOP, persona).shown == "success"
+    a.assert_outcome(community, user, "ADMIT+NOTE", "setup: the account that will be banned")
+    # They leave and ask again, so they hold an unused link when the admin bans them.
+    fake.set_member(community.protected, user, by_user_id=user, status="left")
+    held_link = a.ask_to_join(community, user)
+    a.ban_from_note(community, user)
+
+    other_browser = web.context(held_link, profile, persona)
+    refused = a.verify_in(other_browser, held_link, profile, persona)
+    assert refused.shown == "blocked", f"R1: the page showed {refused.shown!r}: {refused.text!r}"
+    assert not refused.sent, "R1: a banned account reached the form"
+    assert fake.member(community.protected, user)["status"] == "kicked"
+
+    stored = other_browser.storage_state()
+    again = web.context(held_link, profile, RETURN, storage_state=stored)  # a new address
+    new, visit = _come_back(community, again, profile)
+    assert (visit.sent or visit.prechecks[0])["device_token"] == (
+        refused.prechecks[0]["device_token"]
+    ), "the second browser lost its storage"
+    a.assert_outcome(community, new, "DENY", f"R2, remembered {second} at {preset}")
 
 
 def test_e5_another_device_and_network(community, web):
