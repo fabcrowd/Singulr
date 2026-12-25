@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram.error import TelegramError
 
@@ -16,6 +16,7 @@ from singulr.bot.runtime import get_application
 from singulr.config import get_settings
 from singulr.db import get_session
 from singulr.models import AppealRecord, Ban
+from singulr.services.bans import lift_derived_refusals
 from singulr.services.blockchain import ChainClient
 from singulr.services.reinstatement import (
     BAN_STATUS_ACTIVE,
@@ -81,6 +82,7 @@ async def unban_user(
         raise HTTPException(status_code=400, detail="ban_id_or_telegram_user_id_required")
     # Read first: afterwards these rows cannot be told from older lifted ones.
     lifted_chats = await _chats_of_active_bans(session, body)
+    active_ids = await _active_ban_ids(session, body)
     ban = await local_unban(
         session,
         _chain,
@@ -90,13 +92,33 @@ async def unban_user(
     if ban is None:
         raise HTTPException(status_code=404, detail="active_ban_not_found")
     failed = await _lift_telegram_bans(session, ban.telegram_user_id, lifted_chats)
+    app = get_application()
+    refused = await lift_derived_refusals(
+        session, _chain, app.bot if app else None, active_ids
+    )
     return {
         "ok": True,
         "ban_id": ban.id,
         "status": ban.status,
         "message": reinstatement_success_message(),
-        "telegram_unban_failed": failed,
+        "telegram_unban_failed": sorted({*failed, *refused}),
     }
+
+
+async def _active_ban_ids(session: AsyncSession, body: UnbanBody) -> list[int]:
+    """The active records of the account this unban is about, to tell which it lifted."""
+    account = (
+        select(Ban.telegram_user_id).where(Ban.id == body.ban_id).scalar_subquery()
+        if body.ban_id is not None
+        else body.telegram_user_id
+    )
+    rows = await session.scalars(
+        select(Ban.id).where(
+            or_(Ban.id == body.ban_id, Ban.telegram_user_id == account),
+            Ban.status == BAN_STATUS_ACTIVE,
+        )
+    )
+    return list(rows)
 
 
 async def _chats_of_active_bans(session: AsyncSession, body: UnbanBody) -> set[int]:

@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
 import httpx
 import pytest
 from httpx import ASGITransport
 from sqlalchemy import select
+from telegram.error import TelegramError
 
-from singulr.config import VERIFICATION_SENTENCE
+from singulr.api import admin
+from singulr.bot.appeals import on_appeal_callback
+from singulr.bot.handlers import on_chat_member
+from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import SessionLocal
 from singulr.main import app as web
 from singulr.models import Ban, Profile
 from singulr.services.bans import record_ban
+from singulr.services.reinstatement import create_appeal
 from singulr.services.reverification import require_reverification
 from singulr.services.tokens import create_token
 from singulr.services.verify_session import compute_challenge_proof
@@ -126,3 +134,138 @@ async def test_banned_persons_second_account_on_that_machine_is_denied(file_db, 
 
     assert answer["precheck"]["allowed"] is False
     assert await _bans(OTHER) == [(OTHER, "active")]
+
+
+# role-innocent-shared:1
+
+
+async def _relative_tried_during_the_ban(client) -> None:
+    await _submit(client, ALICE, "home-pc", "c" * 32, 1)
+    await _admin_bans(ALICE)
+    refused = await _submit(client, BROTHER, "home-pc", "c" * 32, 2)
+    assert refused["precheck"]["allowed"] is False
+
+
+async def _active_ban_id(user: int) -> int:
+    async with SessionLocal() as session:
+        return await session.scalar(
+            select(Ban.id).where(Ban.telegram_user_id == user, Ban.status == "active")
+        )
+
+
+async def _unban_by_api(app, monkeypatch) -> list[int]:
+    monkeypatch.setattr(admin, "get_application", lambda: app)
+    ban_id = await _active_ban_id(ALICE)
+    async with SessionLocal() as session:
+        body = await admin.unban_user(admin.UnbanBody(ban_id=ban_id), None, session)
+    return body["telegram_unban_failed"]
+
+
+async def _unban_in_telegram(app, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "channel_id", CHAT)
+    user = SimpleNamespace(id=ALICE, username=None, first_name="x", last_name=None)
+    change = SimpleNamespace(
+        chat=SimpleNamespace(id=CHAT),
+        from_user=SimpleNamespace(id=1),
+        old_chat_member=SimpleNamespace(status="kicked", user=user, until_date=None),
+        new_chat_member=SimpleNamespace(status="left", user=user, until_date=None),
+    )
+    await on_chat_member(
+        SimpleNamespace(chat_member=change), SimpleNamespace(application=app, bot=app.bot)
+    )
+
+
+async def _unban_on_appeal_card(app, monkeypatch) -> None:
+    ban_id = await _active_ban_id(ALICE)
+    async with SessionLocal() as session:
+        appeal = await create_appeal(session, telegram_user_id=ALICE, reason="x", ban_id=ban_id)
+    query = MagicMock()
+    query.data = f"apl_ok_{CHAT}_{appeal.id}"
+    query.answer = AsyncMock()
+    query.from_user = SimpleNamespace(
+        id=1, username=None, first_name="Ada", last_name=None, full_name="Ada"
+    )
+    query.message.text = "card"
+    query.message.reply_text = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    query.get_bot.return_value.get_chat_member = AsyncMock(
+        return_value=SimpleNamespace(status="administrator")
+    )
+    await on_appeal_callback(
+        SimpleNamespace(callback_query=query), SimpleNamespace(application=app, bot=app.bot)
+    )
+
+
+@pytest.mark.parametrize("unban", [_unban_by_api, _unban_in_telegram, _unban_on_appeal_card])
+async def test_lifting_a_ban_lifts_the_refusal_it_caused(file_db, bot, monkeypatch, unban) -> None:  # noqa: F811
+    bot.bot.unban_chat_member = AsyncMock()
+    async with _client() as client:
+        await _relative_tried_during_the_ban(client)
+        await unban(bot, monkeypatch)
+        assert await _bans() == [(ALICE, "overturned"), (BROTHER, "overturned")]
+        answer = await _submit(client, ALICE, "home-pc", "c" * 32, 1)
+
+    assert answer.get("precheck", {}).get("allowed", True)
+    assert await _bans(ALICE) == [(ALICE, "overturned")]
+    assert BROTHER in [c.kwargs["user_id"] for c in bot.bot.unban_chat_member.await_args_list]
+
+
+@pytest.mark.parametrize("same_record", [True, False], ids=["same record", "further record"])
+async def test_a_refusal_an_admin_confirmed_stays(file_db, bot, monkeypatch, same_record) -> None:  # noqa: F811
+    bot.bot.unban_chat_member = AsyncMock()
+    async with _client() as client:
+        await _relative_tried_during_the_ban(client)
+    async with SessionLocal() as session:
+        refusal = await session.scalar(select(Ban).where(Ban.telegram_user_id == BROTHER))
+        await record_ban(
+            session,
+            telegram_user_id=BROTHER,
+            channel_id=CHAT,
+            fingerprint_hash=refusal.fingerprint_hash if same_record else None,
+        )
+
+    await _unban_by_api(bot, monkeypatch)
+
+    assert set(await _bans(BROTHER)) == {(BROTHER, "active")}
+    assert await _bans(ALICE) == [(ALICE, "overturned")]
+
+
+async def test_a_refusal_with_another_banned_account_behind_it_stays(file_db, bot, monkeypatch) -> None:  # noqa: F811
+    bot.bot.unban_chat_member = AsyncMock()
+    async with _client() as client:
+        await _submit(client, OTHER, "home-pc", "c" * 32, 3)
+        await _admin_bans(OTHER)
+        await _submit(client, ALICE, "other-pc", "d" * 32, 1)
+        await _admin_bans(ALICE)
+        async with SessionLocal() as session:
+            await record_ban(
+                session,
+                telegram_user_id=ALICE,
+                channel_id=CHAT,
+                fingerprint_hash="0x" + "1" * 64,
+                device_token_hash=(
+                    await session.scalar(
+                        select(Ban.device_token_hash).where(Ban.telegram_user_id == OTHER)
+                    )
+                ),
+            )
+        await _submit(client, BROTHER, "home-pc", "c" * 32, 2)
+
+    await _unban_by_api(bot, monkeypatch)
+
+    assert await _bans(BROTHER) == [(BROTHER, "active")]
+
+
+async def test_a_refusal_stays_when_telegram_refuses_the_unban(file_db, bot, monkeypatch) -> None:  # noqa: F811
+    async def refuse(chat_id, user_id, **kwargs):
+        if user_id == BROTHER:
+            raise TelegramError("not enough rights")
+
+    bot.bot.unban_chat_member = AsyncMock(side_effect=refuse)
+    async with _client() as client:
+        await _relative_tried_during_the_ban(client)
+
+    failed = await _unban_by_api(bot, monkeypatch)
+
+    assert failed == [CHAT]
+    assert await _bans() == [(ALICE, "overturned"), (BROTHER, "active")]

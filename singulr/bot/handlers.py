@@ -59,7 +59,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
-from singulr.services.bans import TELEGRAM_BAN_REASON
+from singulr.services.bans import TELEGRAM_BAN_REASON, lift_derived_refusals
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
@@ -1742,6 +1742,7 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             chain = ChainClient()
             for ban_id in ban_ids:
                 await local_unban(session, chain, ban_id=ban_id, by_chat_admin=True)
+            await lift_derived_refusals(session, chain, context.bot, list(ban_ids))
     # Let in through Telegram itself: a member, unless this community still bans them.
     if joined and not await _has_active_ban(user_id, channel_id):
         await _approve_held_profiles(channel_id, user_id)

@@ -10,7 +10,12 @@ from sqlalchemy import Row, Select, and_, func, not_, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanSeverity
+from singulr.domain.ban_taxonomy import (
+    DEVICE_ADDRESS_BAN_REASON,
+    DEVICE_TOKEN_BAN_REASON,
+    EXISTING_BAN_REASON,
+    BanSeverity,
+)
 from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import (
     AppealClearance,
@@ -806,7 +811,7 @@ async def check_known_bad(
         if ban_by_token:
             return MatchResult(
                 Decision.BLOCK,
-                "Known banned browser device token",
+                DEVICE_TOKEN_BAN_REASON,
                 ["exact_device_token_match"],
                 matched_ban_id=ban_by_token.id,
             )
@@ -849,7 +854,7 @@ async def check_known_bad(
         ):
             return MatchResult(
                 Decision.BLOCK,
-                "Known banned device fingerprint and IP address",
+                DEVICE_ADDRESS_BAN_REASON,
                 ["exact_fingerprint_match", "ip_hash_match"],
                 matched_ban_id=ban_by_fp.id,
             )

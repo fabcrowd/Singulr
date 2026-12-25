@@ -25,6 +25,7 @@ from singulr.bot.handlers import (
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
 from singulr.models import AppealRecord, Ban, ChatRole
+from singulr.services.bans import lift_derived_refusals
 from singulr.services.blockchain import ChainClient
 from singulr.services.matching import active_account_ban, record_clearance
 from singulr.services.reinstatement import (
@@ -329,6 +330,9 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
         await session.commit()
         await _lift_refusals(app, session, chain, user_id, channel_id)
+        await lift_derived_refusals(
+            session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]]
+        )
     await _tell(
         app,
         user_id,
