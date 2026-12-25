@@ -6,11 +6,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.bot import handlers
-from singulr.models import VerificationToken
+from singulr.models import Ban, VerificationToken, WaitingPerson
+from singulr.services import waiting
 from tests import test_review_findings
 from tests.test_ban_scoping import CHANNEL_A, _add
 from tests.test_review_findings import ADMIN_A, _app, _channel, _query
@@ -94,3 +96,37 @@ async def test_a_picked_chat_link_carries_the_profile_facts(db: AsyncSession) ->
 
     reply = update.callback_query.message.reply_text.await_args.args[0]
     assert _facts(await _new_token(db, reply)) == EXPECTED_FACTS
+
+
+@pytest.mark.parametrize("kind", [waiting.UNDECIDED, waiting.NOT_REMOVED])
+async def test_asking_for_a_link_keeps_an_open_request_listed(
+    db: AsyncSession, kind: str
+) -> None:
+    rows = [
+        _channel(CHANNEL_A, ADMIN_A),
+        _old_token(timedelta(hours=1)),
+        WaitingPerson(channel_id=CHANNEL_A, telegram_user_id=JOINER, kind=kind, name="Jo"),
+    ]
+    if kind == waiting.NOT_REMOVED:
+        rows.append(Ban(telegram_user_id=JOINER, channel_id=CHANNEL_A, fingerprint_hash="0x1"))
+    await _add(db, *rows)
+
+    reply = await _send_verify(_bot_app())
+
+    assert "token=" in reply
+    [person] = await waiting.waiting_people(db, [CHANNEL_A])
+    assert person.kind == kind
+
+
+@pytest.mark.parametrize("kind", [waiting.LINK_NOT_SENT, waiting.LATE_REQUEST])
+async def test_asking_for_a_link_ends_the_wait_for_one(db: AsyncSession, kind: str) -> None:
+    await _add(
+        db,
+        _channel(CHANNEL_A, ADMIN_A),
+        _old_token(timedelta(hours=1)),
+        WaitingPerson(channel_id=CHANNEL_A, telegram_user_id=JOINER, kind=kind, name="Jo"),
+    )
+
+    await _send_verify(_bot_app())
+
+    assert await waiting.waiting_people(db, [CHANNEL_A]) == []

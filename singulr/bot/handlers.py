@@ -88,6 +88,7 @@ from singulr.services.waiting import (
     NOT_REMOVED,
     UNDECIDED,
     Waiting,
+    end_wait_for_link,
     mark_announced,
     record_waiting,
     remove_waiting,
@@ -372,7 +373,7 @@ async def _send_verify_link(app: Application, message, user, channel_id: int) ->
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
     # The link got through, so an earlier "no link" wait is over.
-    await remove_waiting(channel_id, user.id)
+    await end_wait_for_link(channel_id, user.id)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
