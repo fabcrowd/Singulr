@@ -16,7 +16,9 @@ from sqlalchemy.orm import aliased
 
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import Ban
+from singulr.services.bans import should_contribute_to_network
 from singulr.services.blockchain import ChainClient
+from singulr.services.channel_policy import get_effective_channel_policy
 
 logger = logging.getLogger(__name__)
 
@@ -103,15 +105,21 @@ async def reconcile_chain_writes(
         other.status == "active",
         other.chain_tx.is_not(None),
     )
+    channel = func.coalesce(Ban.channel_id, 0)
+    unwritten = (Ban.status == "active", Ban.shared.is_(True), Ban.chain_tx.is_(None), ~mirrored)
+    # Only what a ban would write when made. Chosen before the limit, so that the bans
+    # that are never written do not fill every batch.
+    contributing = [
+        channel_id
+        for channel_id in await session.scalars(select(channel).where(*unwritten).distinct())
+        if should_contribute_to_network(
+            channel_id, await get_effective_channel_policy(session, channel_id)
+        )
+    ]
     pending = (
         await session.scalars(
             select(Ban)
-            .where(
-                Ban.status == "active",
-                Ban.shared.is_(True),
-                Ban.chain_tx.is_(None),
-                ~mirrored,
-            )
+            .where(*unwritten, channel.in_(contributing))
             .order_by(Ban.id)
             .limit(limit)
         )
