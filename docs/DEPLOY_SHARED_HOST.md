@@ -115,11 +115,10 @@ Then, in order:
 
 ## Update
 
-Build and load the new image, set `SINGULR_IMAGE` to its tag, then `sdc up -d --no-build`. Join requests sent while the
-app restarts are not answered: the bot drops updates that queued while it was down (`drop_pending_updates=True` in
-`singulr/main.py`). Those requests stay pending in Telegram. After an update, look at the chat's pending requests and
-handle them by hand. Whether a person can trigger a new verify link by cancelling and sending the request again has not
-been checked.
+Build and load the new image, set `SINGULR_IMAGE` to its tag, then `sdc up -d --no-build`. Join requests sent
+while the app restarts are kept by Telegram and handled when it is back, so do not approve them by hand right
+after an update: an approval by hand skips the device and ban checks. A request up to 5 minutes old gets its
+verification link. Older ones are listed to the admins by the bot, which says what to do with them.
 
 ## Roll back
 
