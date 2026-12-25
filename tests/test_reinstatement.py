@@ -57,7 +57,7 @@ async def test_local_unban_marks_overturned_and_calls_chain(db_session: AsyncSes
     assert result is not None
     assert result.status == BAN_STATUS_OVERTURNED
     assert result.overturned_at is not None
-    chain.overturn_ban.assert_awaited_once_with(ban.fingerprint_hash, 0)
+    chain.overturn_ban.assert_awaited_once_with(ban.fingerprint_hash, 0, ban.channel_id)
     profile = await db_session.scalar(select(Profile).where(Profile.telegram_user_id == 91001))
     assert profile is not None
     assert profile.status == "left"

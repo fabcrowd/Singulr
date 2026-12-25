@@ -256,10 +256,60 @@ class ChainClient:
             logger.warning("Chain banHistoryLength lookup failed: %s", exc)
             return 0
 
-    async def overturn_ban(self, fingerprint_hash: str, ban_index: int) -> str | None:
-        """Mark an on-chain ban overturned; returns tx hash or None when disabled."""
+    async def _active_record_index(self, fp: bytes, channel_id: int, hint: int) -> int | None:
+        """Where this community's active record sits, trying ``hint`` first.
+
+        The stored index is read before the record is mined, so two records sent
+        close together share it. None when there is no such record to be read.
+        """
+        try:
+            return await self._find_active_record(fp, channel_id, hint)
+        except Exception as exc:  # noqa: BLE001 — best-effort write path
+            logger.warning("Chain ban record lookup failed: %s", exc)
+        return None
+
+    async def _find_active_record(self, fp: bytes, channel_id: int, hint: int) -> int | None:
+        """As ``_active_record_index``, but raises when the registry cannot be read."""
+        encoded = channel_id_to_chain(channel_id)
+        # Not _ban_history_length: it answers 0 for a failed read.
+        length = int(await asyncio.to_thread(self._contract.functions.banHistoryLength(fp).call))
+        for index in (hint, *range(length)):
+            if index >= length:
+                continue
+            record = await asyncio.to_thread(self._contract.functions.getBanRecord(fp, index).call)
+            _, _, _, status, channel, _ = record
+            if int(channel) == encoded and STATUS_FROM_CHAIN.get(int(status)) == "active":
+                return index
+        return None
+
+    async def has_active_record(
+        self, fingerprint_hash: str, channel_id: int, hint: int
+    ) -> bool | None:
+        """Whether this community's record stands; None when the registry cannot be read."""
+        assert self._contract is not None
+        fp = self._fp_bytes32(fingerprint_hash)
+        try:
+            return await self._find_active_record(fp, channel_id, hint) is not None
+        except Exception as exc:  # noqa: BLE001 — the caller asks again next sweep
+            logger.warning("Chain ban record lookup failed: %s", exc)
+            return None
+
+    async def overturn_ban(
+        self, fingerprint_hash: str, ban_index: int, channel_id: int | None = None
+    ) -> str | None:
+        """Mark an on-chain ban overturned; returns tx hash or None when not sent.
+
+        With ``channel_id`` the record is looked up by community and ``ban_index``
+        is only a hint; without it (rows with no channel) the index is used as is.
+        """
         if not self.writes_available:
             return None
         assert self._contract is not None
-        fn = self._contract.functions.overturnBan(self._fp_bytes32(fingerprint_hash), ban_index)
+        fp = self._fp_bytes32(fingerprint_hash)
+        if channel_id is not None:
+            found = await self._active_record_index(fp, channel_id, ban_index)
+            if found is None:
+                return None
+            ban_index = found
+        fn = self._contract.functions.overturnBan(fp, ban_index)
         return await self._broadcast(fn, "overturnBan")

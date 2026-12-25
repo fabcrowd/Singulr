@@ -90,6 +90,7 @@ Further rules:
 - An approval that reports a failure is checked against the chat: the membership is read again, with a retry when the network fails. If Telegram shows the person in the chat, they are admitted (only the reply was lost).
 - View Profile always answers. The ban history on a card lists this community's 10 newest bans for that fingerprint and counts the older ones ("and X more"), and a reply that is still longer than Telegram accepts is cut.
 - A ban made in Telegram's own interface is learned by the bot when it can see it.
+- Lifting a ban that is in the chain registry also overturns it there: the record of the community that made the ban, found in the registry by that community, never another community's record. If that cannot be sent (registry unreachable, or the ban's record not yet written there), it stays owed and the periodic sweep sends it until it goes out; those that cannot be sent do not keep the others waiting. A new ban of the same account and device before then does not add a second record: the sweep keeps the one there if the registry still shows it active, records the ban again if it does not (the overturn had arrived after all), and decides nothing while the registry cannot be read. This also holds for a ban made while the sweep is sending that overturn.
 - When an account is banned, other admitted accounts that share its device token, or its fingerprint and IP, are listed for the admins in one message with Ban buttons.
 
 ## Legitimate joiners (target at balanced: every row ADMIT, zero admin actions, except L5)
