@@ -23,6 +23,7 @@ from singulr.bot.handlers import (
     no_record_text,
 )
 from singulr.config import get_settings
+from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
 from singulr.models import AppealRecord, Ban, ChatRole
 from singulr.services.blockchain import ChainClient
 from singulr.services.matching import active_account_ban
@@ -220,6 +221,35 @@ async def _decide_all(
     await forget_appeal(session, channel_id, user_id)
 
 
+async def _lift_refusals(
+    app, session: AsyncSession, chain: ChainClient, user_id: int, lifted_in: int
+) -> None:
+    """Lift what other chats recorded only because they refused the account for a trusted ban."""
+    trusted = get_settings().trusted_channel_id_list
+    if lifted_in not in trusted:
+        return
+    bans = await _active_bans(session, user_id)
+    await session.commit()
+    # Chats, and 0 for the operator, with a ban of their own.
+    own = {ban.channel_id or 0 for ban in bans if ban.reason != EXISTING_BAN_REASON}
+    if own & {0, *trusted}:
+        return
+    for channel_id in {ban.channel_id for ban in bans if ban.channel_id} - own:
+        try:
+            await app.bot.unban_chat_member(
+                chat_id=channel_id, user_id=user_id, only_if_banned=True
+            )
+        except TelegramError as exc:
+            # The record stays: it is what sends the next /appeal to these admins.
+            logger.warning("Could not unban %s in %s: %s", user_id, channel_id, exc)
+            continue
+        for ban in bans:
+            if ban.channel_id == channel_id:
+                await local_unban(session, chain, ban_id=ban.id)
+        await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
+        await session.commit()
+
+
 async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """The Unban and Keep ban buttons: apl_ok_<chat>_<appeal> and apl_no_<chat>_<appeal>."""
     query = update.callback_query
@@ -284,6 +314,7 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await local_unban(session, chain, ban_id=row_ban.id)
         await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
         await session.commit()
+        await _lift_refusals(app, session, chain, user_id, channel_id)
     await _tell(
         app,
         user_id,

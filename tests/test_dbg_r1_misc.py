@@ -142,3 +142,94 @@ async def test_the_first_schema_versions_gain_every_column(tmp_path, monkeypatch
     finally:
         db_module.SessionLocal.configure(bind=current)
         await old.dispose()
+
+
+# --- an appeal approved by a trusted chat -----------------------------------------
+
+
+@pytest.fixture
+def trusted_b(db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> AsyncSession:
+    """Chat B's bans count in every chat."""
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL_B))
+    get_settings.cache_clear()
+    return db
+
+
+async def _refused_in_a(db: AsyncSession) -> None:
+    """A ban in the trusted chat B, then the record that chat A's refusal writes."""
+    await _add(db, _channel(CHANNEL_A, ADMIN_A), _channel(CHANNEL_B, ADMIN_B, "Cove"))
+    await record_ban(db, telegram_user_id=BANNED, channel_id=CHANNEL_B)
+    await record_ban(
+        db,
+        telegram_user_id=BANNED,
+        channel_id=CHANNEL_A,
+        reason=EXISTING_BAN_REASON,
+        fingerprint_hash=FP,
+        further=True,
+    )
+
+
+async def _unban_in_b(db: AsyncSession, app) -> None:
+    await _appeal(app)
+    [appeal_id] = (await db.execute(text("SELECT id FROM appeals"))).scalars().all()
+    await _decide(f"apl_ok_{CHANNEL_B}_{appeal_id}", ADMIN_B, app)
+
+
+def _appealing_app():
+    app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
+    app.bot.unban_chat_member = AsyncMock()
+    return app
+
+
+def _unbanned_in(app) -> list[int]:
+    return [call.kwargs["chat_id"] for call in app.bot.unban_chat_member.await_args_list]
+
+
+async def _chats_still_banning(db: AsyncSession) -> set[int]:
+    query = select(Ban.channel_id).where(Ban.status == "active")
+    return set(await db.scalars(query))
+
+
+async def test_a_trusted_chats_appeal_also_lifts_the_refusals_it_caused(
+    trusted_b: AsyncSession,
+) -> None:
+    db = trusted_b
+    await _refused_in_a(db)
+    app = _appealing_app()
+
+    await _unban_in_b(db, app)
+
+    assert await active_account_ban(db, BANNED, CHANNEL_A) is None
+    assert await _chats_still_banning(db) == set()
+    assert sorted(_unbanned_in(app)) == sorted([CHANNEL_A, CHANNEL_B])
+
+
+async def test_a_chats_own_ban_outlives_a_trusted_chats_appeal(trusted_b: AsyncSession) -> None:
+    db = trusted_b
+    await _refused_in_a(db)
+    await record_ban(db, telegram_user_id=BANNED, channel_id=CHANNEL_A, reason="spam")
+    app = _appealing_app()
+
+    await _unban_in_b(db, app)
+
+    assert await _chats_still_banning(db) == {CHANNEL_A}
+    assert _unbanned_in(app) == [CHANNEL_B]
+
+
+async def test_a_refusal_stays_when_telegram_will_not_unban_there(
+    trusted_b: AsyncSession,
+) -> None:
+    db = trusted_b
+    await _refused_in_a(db)
+    app = _appealing_app()
+
+    async def unban(**kwargs):
+        if kwargs["chat_id"] == CHANNEL_A:
+            raise BadRequest("Not enough rights")
+
+    app.bot.unban_chat_member.side_effect = unban
+
+    await _unban_in_b(db, app)
+
+    # The record is what lets the next /appeal reach chat A's admins.
+    assert await _chats_still_banning(db) == {CHANNEL_A}
