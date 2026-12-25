@@ -155,6 +155,9 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE chat_roles ADD COLUMN IF NOT EXISTS attached_channel_id BIGINT",
             "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS fingerprint_hash VARCHAR(66)",
             "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS device_profile_hash VARCHAR(66)",
+            "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS device_profile_hash VARCHAR(66)",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS device_profile_hash VARCHAR(66)",
         ]
         for statement in statements:
             await conn.execute(text(statement))
@@ -185,6 +188,8 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN held_at DATETIME"))
     if profile_cols and "announced_at" not in profile_cols:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN announced_at DATETIME"))
+    if profile_cols and "device_profile_hash" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN device_profile_hash VARCHAR(66)"))
     if profile_cols:
         await _rebuild_sqlite_profiles(conn)
 
@@ -205,6 +210,8 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN username_snapshot VARCHAR(64)"))
     if ban_cols and "display_name_snapshot" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN display_name_snapshot VARCHAR(256)"))
+    if ban_cols and "device_profile_hash" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN device_profile_hash VARCHAR(66)"))
 
     # A fingerprint is unique per community and account: drop the older unique indexes.
     ban_indexes = (await conn.execute(text("PRAGMA index_list(bans)"))).fetchall()
@@ -288,6 +295,10 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE ip_sessions ADD COLUMN fingerprint_hash VARCHAR(66)"))
     if ip_session_cols and "shared" not in ip_session_cols:
         await conn.execute(text("ALTER TABLE ip_sessions ADD COLUMN shared BOOLEAN DEFAULT 1"))
+    if ip_session_cols and "device_profile_hash" not in ip_session_cols:
+        await conn.execute(
+            text("ALTER TABLE ip_sessions ADD COLUMN device_profile_hash VARCHAR(66)")
+        )
 
     chat_role_cols = await _sqlite_columns("chat_roles")
     if chat_role_cols and "attached_channel_id" not in chat_role_cols:
@@ -333,8 +344,14 @@ _RHYTHM_POOL_INDEX = (
 )
 
 
+_DEVICE_PROFILE_INDEXES = tuple(
+    f"CREATE INDEX IF NOT EXISTS ix_{table}_device_profile_hash ON {table}(device_profile_hash)"
+    for table in ("profiles", "ip_sessions", "bans")
+)
+
+
 async def _create_cleanup_indexes(conn) -> None:
     from sqlalchemy import text
 
-    for statement in (*_CLEANUP_INDEXES, _RHYTHM_POOL_INDEX):
+    for statement in (*_CLEANUP_INDEXES, _RHYTHM_POOL_INDEX, *_DEVICE_PROFILE_INDEXES):
         await conn.execute(text(statement))

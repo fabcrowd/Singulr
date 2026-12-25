@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
-from singulr.models import Ban, Profile, StylometryProfile
+from singulr.models import Ban, BanDeviceToken, Profile, StylometryProfile
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
@@ -23,6 +23,27 @@ _chain = ChainClient()
 # The reason stored for a ban made in Telegram's own interface. It marks a ban that no
 # admin has categorised yet.
 TELEGRAM_BAN_REASON = "Banned in Telegram by an admin"
+
+
+# Further browser tokens kept per ban, so one account cannot grow the table without end.
+MAX_REMEMBERED_TOKENS = 20
+
+
+async def remember_token(session: AsyncSession, ban: Ban, device_token_hash: str) -> None:
+    """Keep a browser token of the banned account that differs from the one on the ban.
+
+    The caller commits.
+    """
+    if ban.device_token_hash == device_token_hash:
+        return
+    stored = (
+        await session.scalars(
+            select(BanDeviceToken.device_token_hash).where(BanDeviceToken.ban_id == ban.id)
+        )
+    ).all()
+    if device_token_hash in stored or len(stored) >= MAX_REMEMBERED_TOKENS:
+        return
+    session.add(BanDeviceToken(ban_id=ban.id, device_token_hash=device_token_hash))
 
 
 def should_contribute_to_network(channel_id: int, policy: EffectivePolicy) -> bool:
@@ -50,6 +71,7 @@ async def _upsert_ban_for_fingerprint(
     severity: BanSeverity,
     channel_id: int,
     device_token_hash: str | None = None,
+    device_profile_hash: str | None = None,
     username_snapshot: str | None = None,
     display_name_snapshot: str | None = None,
     share: bool = True,
@@ -75,6 +97,7 @@ async def _upsert_ban_for_fingerprint(
             existing.severity = severity.value
             existing.stylometry_hash = stylo_hash
             existing.ip_hash = ip_hash
+            existing.device_profile_hash = device_profile_hash
             existing.channel_id = channel_id
             existing.shared = shared
             # The stored transaction is the overturn's: this ban is not on chain yet.
@@ -103,6 +126,9 @@ async def _upsert_ban_for_fingerprint(
                 changed = True
             if changed:
                 await session.commit()
+            if device_token_hash:
+                await remember_token(session, existing, device_token_hash)
+                await session.commit()
         return existing
 
     ban = Ban(
@@ -111,6 +137,7 @@ async def _upsert_ban_for_fingerprint(
         device_token_hash=device_token_hash,
         stylometry_hash=stylo_hash,
         ip_hash=ip_hash,
+        device_profile_hash=device_profile_hash,
         reason=reason,
         category=category.value,
         severity=severity.value,
@@ -199,6 +226,7 @@ async def record_ban(
     fingerprint_hash: str | None = None,
     ip_hash: str | None = None,
     device_token_hash: str | None = None,
+    device_profile_hash: str | None = None,
     username_snapshot: str | None = None,
     display_name_snapshot: str | None = None,
     share: bool = True,
@@ -243,6 +271,7 @@ async def record_ban(
         *,
         ip: str | None,
         token: str | None,
+        machine: str | None,
         username: str | None,
         display_name: str | None,
     ) -> None:
@@ -255,6 +284,7 @@ async def record_ban(
             "severity": severity,
             "channel_id": channel_id,
             "device_token_hash": token,
+            "device_profile_hash": machine,
             "username_snapshot": username,
             "display_name_snapshot": display_name,
             "share": share,
@@ -267,6 +297,7 @@ async def record_ban(
             device_hash,
             ip=ip_hash,
             token=device_token_hash,
+            machine=device_profile_hash,
             username=username_snapshot,
             display_name=display_name_snapshot,
         )
@@ -280,6 +311,7 @@ async def record_ban(
             profile.fingerprint_hash,
             ip=(same and ip_hash) or profile.ip_hash,
             token=(same and device_token_hash) or profile.device_token_hash or device_token_hash,
+            machine=(same and device_profile_hash) or profile.device_profile_hash,
             username=profile.username_snapshot or username_snapshot,
             display_name=profile.display_name_snapshot or display_name_snapshot,
         )
@@ -297,6 +329,7 @@ async def record_ban(
             fingerprint_hash or hash_fingerprint(str(telegram_user_id)),
             ip=ip_hash,
             token=device_token_hash,
+            machine=device_profile_hash,
             username=username_snapshot,
             display_name=display_name_snapshot,
         )

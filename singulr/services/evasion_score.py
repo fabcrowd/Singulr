@@ -5,6 +5,7 @@ from __future__ import annotations
 def compute_evasion_signals(
     *,
     ip_ban_match: bool = False,
+    device_profile_ban_match: bool = False,
     shared_fingerprint_ban_match: bool = False,
     rhythm_ranks_linked_ban: bool = False,
     ip_velocity: bool = False,
@@ -20,6 +21,8 @@ def compute_evasion_signals(
     candidates: list[tuple[str, int]] = []
     if ip_ban_match:
         candidates.append(("ip_ban_match", 35))
+    if device_profile_ban_match and ip_ban_match:
+        candidates.append(("device_profile_ban_match", 35))
     if shared_fingerprint_ban_match:
         candidates.append(("shared_fingerprint_ban_match", 40))
     if rhythm_ranks_linked_ban:

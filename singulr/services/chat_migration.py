@@ -16,6 +16,7 @@ from singulr import db
 from singulr.models import (
     AppealRecord,
     Ban,
+    BanDeviceToken,
     ChannelSecuritySettings,
     ChatRole,
     IPSession,
@@ -24,6 +25,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
+from singulr.services.bans import remember_token
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 
 # The service messages and a refused call can report the same move at once.
@@ -170,6 +172,24 @@ async def _drop_duplicate_profiles(session: AsyncSession, old_id: int, new_id: i
         await session.execute(delete(Profile).where(Profile.id == (older_id if stricter else newer_id)))
 
 
+async def _move_remembered_tokens(session: AsyncSession, goes: int, stays: int) -> None:
+    """Hand a dropped ban's browsers to the one that stays; no row outlives its ban.
+
+    A later ban can get the dropped id. The browsers of a lifted ban are not handed to an
+    active one, which would make them block again.
+    """
+    going, staying = await session.get(Ban, goes), await session.get(Ban, stays)
+    if going.status == BAN_STATUS_ACTIVE or staying.status != BAN_STATUS_ACTIVE:
+        tokens = await session.scalars(
+            select(BanDeviceToken.device_token_hash)
+            .where(BanDeviceToken.ban_id == goes)
+            .order_by(BanDeviceToken.id)
+        )
+        for token in tokens.all():
+            await remember_token(session, staying, token)
+    await session.execute(delete(BanDeviceToken).where(BanDeviceToken.ban_id == goes))
+
+
 async def _drop_duplicates(session: AsyncSession, old_id: int, new_id: int) -> None:
     """Remove rows of the new id that would sit beside a row of the old one."""
     # An appeal against a ban that gives way is about the ban that stays.
@@ -193,6 +213,7 @@ async def _drop_duplicates(session: AsyncSession, old_id: int, new_id: int) -> N
         await session.execute(
             update(AppealRecord).where(AppealRecord.ban_id == goes).values(ban_id=stays)
         )
+        await _move_remembered_tokens(session, goes, stays)
         await session.execute(delete(Ban).where(Ban.id == goes))
 
     await _drop_duplicate_profiles(session, old_id, new_id)

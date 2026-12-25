@@ -269,6 +269,7 @@ async def privacy_page() -> FileResponse | HTMLResponse:
 <p>Singulr collects the following data during the join verification process:</p>
 <ul>
   <li><strong>Device fingerprint</strong> — a hash derived from browser characteristics. The raw value is never stored; only the hash is kept.</li>
+  <li><strong>Device values</strong> — screen size, pixel ratio, color depth, time zone, platform and touch points. Only one combined hash is stored. Used, together with the IP address hash, to recognise a banned person who returns in another browser.</li>
   <li><strong>Keystroke timing</strong> — key-down/key-up intervals while you type the verification sentence. Used to detect returning banned users by typing pattern.</li>
   <li><strong>IP address hash</strong> — a one-way hash of your IP address. The raw IP is never stored.</li>
   <li><strong>Telegram user ID and display name</strong> — provided by Telegram when you request to join.</li>

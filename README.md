@@ -4,7 +4,8 @@ A Telegram bot that checks people before they join a chat, so that someone you b
 on a new account. It works for any number of independent communities on one deployment.
 
 When a person asks to join through the bot's invite link, the bot sends them a one-time link to a short web page.
-The page reads the browser's device fingerprint and how the person types one fixed sentence. The server compares
+The page reads the browser's device fingerprint, a few device values (screen, time zone, platform) and how the
+person types one fixed sentence. The server compares
 that with the community's bans and decides. Most people are let in within a few seconds and the admins hear
 nothing.
 

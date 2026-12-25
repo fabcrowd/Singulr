@@ -208,6 +208,33 @@ function getOrCreateDeviceToken() {
 
 
 
+/** One device value, or null when the browser does not give a usable one. */
+function readDeviceValue(read, max = 100000) {
+  try {
+    const value = read();
+    if (typeof value === "number") {
+      return value >= 0 && value <= max ? value : null;
+    }
+    return typeof value === "string" && value && value.length <= 64 ? value : null;
+  } catch (err) {
+    console.warn("device value unavailable", err);
+    return null;
+  }
+}
+
+/** Values every browser on one device reports alike. */
+function collectDeviceProfile() {
+  return {
+    screen_w: readDeviceValue(() => screen.width),
+    screen_h: readDeviceValue(() => screen.height),
+    pixel_ratio: readDeviceValue(() => window.devicePixelRatio, 16),
+    color_depth: readDeviceValue(() => screen.colorDepth),
+    time_zone: readDeviceValue(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+    platform: readDeviceValue(() => navigator.platform),
+    touch_points: readDeviceValue(() => navigator.maxTouchPoints),
+  };
+}
+
 /** Fallback visitor id when FingerprintJS is not configured. */
 
 function fallbackVisitorId() {
@@ -417,6 +444,7 @@ async function loadFingerprint() {
       token,
       visitor_id: fallbackVisitorId(),
       device_token: deviceToken,
+      device_profile: collectDeviceProfile(),
     }),
 
   });
@@ -507,6 +535,7 @@ async function loadFingerprint() {
       request_id: requestId,
       fingerprint_confidence: fingerprintConfidence,
       device_token: deviceToken,
+      device_profile: collectDeviceProfile(),
     }),
 
   });
@@ -741,6 +770,7 @@ async function submit(session) {
         request_id: session.requestId,
         fingerprint_confidence: session.fingerprintConfidence,
         device_token: session.deviceToken,
+        device_profile: collectDeviceProfile(),
         device_type: deviceType(),
         capture_method: capture.method,
         typed_text: input.value.trim(),

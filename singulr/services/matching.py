@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanSeverity
-from singulr.models import Ban, IPSession, Profile, VerificationToken
+from singulr.models import Ban, BanDeviceToken, IPSession, Profile, VerificationToken
 from singulr.services.automation_score import (
     compute_automation_signals,
     resolve_automation_outcome,
@@ -133,6 +133,13 @@ def _ban_visibility(channel_id: int | None) -> list:
     if channel_id is None:
         return []
     return [or_(Ban.shared.is_(True), *_own_ban(channel_id))]
+
+
+def _is_own(ban: Ban, channel_id: int | None) -> bool:
+    """``_own_ban`` for a row already read."""
+    if channel_id is None or ban.channel_id is None:
+        return True
+    return ban.channel_id in (channel_id, 0, *get_settings().trusted_channel_id_list)
 
 
 def _own_ban(channel_id: int | None) -> list:
@@ -393,6 +400,7 @@ async def check_known_bad(
     fingerprint_weak: bool = False,
     legacy_ip_hash: str | None = None,
     too_fast_by_server_clock: bool = False,
+    device_profile_hash: str | None = None,
 ) -> MatchResult:
     """Apply the rule table in tests/e2e/EXPECTATIONS.md; the strongest outcome wins.
 
@@ -435,10 +443,24 @@ async def check_known_bad(
         )
 
     # R2
+    # Another community's bans that remember this browser; read with R2, used by R10.
+    foreign_remembered: list[Ban] = []
     if device_token_hash:
         ban_by_token = await session.scalar(
             select(Ban).where(Ban.device_token_hash == device_token_hash, *active, *own)
         )
+        if not ban_by_token:
+            # Further browsers the banned account came back in.
+            remembered = (
+                await session.scalars(
+                    select(Ban)
+                    .join(BanDeviceToken, BanDeviceToken.ban_id == Ban.id)
+                    .where(BanDeviceToken.device_token_hash == device_token_hash, *active)
+                    .order_by(Ban.id)
+                )
+            ).all()
+            ban_by_token = next((b for b in remembered if _is_own(b, channel_id)), None)
+            foreign_remembered = [b for b in remembered if not _is_own(b, channel_id)]
         if ban_by_token:
             return MatchResult(
                 Decision.BLOCK,
@@ -549,6 +571,8 @@ async def check_known_bad(
         foreign_ban = await session.scalar(
             select(Ban).where(or_(*identifiers), not_(own[0]), *active).limit(1)
         )
+        if not foreign_ban and foreign_remembered:
+            foreign_ban = foreign_remembered[0]
         if foreign_ban:
             factors.append(f"other_community_ban:{foreign_ban.category}")
             outcomes.append((foreign_decision, "Banned by another community", foreign_ban.id))
@@ -648,6 +672,27 @@ async def check_known_bad(
         if ip_velocity:
             factors.append("ip_velocity")
 
+    # R5b: the same machine as on a ban that holds this address. Every ban on the
+    # address is looked at, not only the newest.
+    machine_ban: Ban | None = None
+    if recent_ip_ban and device_profile_hash:
+        same_machine = await session.scalars(
+            select(Ban)
+            .where(
+                Ban.ip_hash.in_(addresses),
+                Ban.device_profile_hash == device_profile_hash,
+                *active,
+                *own,
+            )
+            .order_by(Ban.banned_at.desc())
+            .limit(1)
+        )
+        machine_ban = next(
+            (b for b in same_machine if _banned_within(b, IP_BAN_SCORE_MAX_AGE_DAYS)), None
+        )
+        if machine_ban:
+            factors.append("device_profile_match")
+
     if _env_anomaly_detected(env_flags):
         factors.append(f"env_anomaly:+{ENV_ANOMALY_RISK}")
 
@@ -694,6 +739,7 @@ async def check_known_bad(
 
     evasion_signals = compute_evasion_signals(
         ip_ban_match=recent_ip_ban is not None,
+        device_profile_ban_match=machine_ban is not None,
         shared_fingerprint_ban_match=shared_with_member and preset != "open",
         rhythm_ranks_linked_ban=rhythm_ban is not None,
         ip_velocity=ip_velocity,
@@ -711,7 +757,7 @@ async def check_known_bad(
             for name, points in evasion_signals
         )
         factors.append(f"evasion_score:{evasion_score}")
-        matched_ban = rhythm_ban or recent_ip_ban or ban_by_fp
+        matched_ban = rhythm_ban or machine_ban or recent_ip_ban or ban_by_fp
         matched_ban_id = matched_ban.id if matched_ban else None
         if evasion_score >= settings.evasion_pending_threshold and preset != "open":
             outcomes.append(

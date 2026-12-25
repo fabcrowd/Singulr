@@ -90,6 +90,8 @@ class Profile(Base):
     keystroke_profile: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
     device_type: Mapped[str] = mapped_column(String(16))
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
+    # Values every browser on one machine reports alike; NULL when any was hidden.
+    device_profile_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     fingerprint_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
@@ -149,6 +151,7 @@ class Ban(Base):
     device_token_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     stylometry_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
+    device_profile_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     reason: Mapped[str] = mapped_column(Text, default="")
@@ -163,6 +166,20 @@ class Ban(Base):
     chain_ban_index: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
     overturned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BanDeviceToken(Base):
+    """A further browser token the banned account presented after its ban."""
+
+    __tablename__ = "ban_device_tokens"
+    __table_args__ = (
+        UniqueConstraint("ban_id", "device_token_hash", name="uq_ban_device_tokens_ban_token"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ban_id: Mapped[int] = mapped_column(Integer, index=True)
+    device_token_hash: Mapped[str] = mapped_column(String(66), index=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AppealRecord(Base):
@@ -219,6 +236,7 @@ class IPSession(Base):
     action: Mapped[str] = mapped_column(String(32))
     # Device fingerprint of the attempt; NULL on rows predating attempt intel.
     fingerprint_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
+    device_profile_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     # Whether this attempt feeds cross-channel intel (channel sharing snapshot).
     shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

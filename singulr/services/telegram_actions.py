@@ -200,6 +200,7 @@ _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_device_token_match": "Browser device token matches a banned user",
     "multi_account_fingerprint": "Another Telegram account already verified on this device",
     "ip_hash_match": "IP address matches an active ban",
+    "device_profile_match": "Same kind of device as on a ban with this address",
     "shared_fingerprint_with_member": "Same device model as an admitted member",
     "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     **{
@@ -237,6 +238,7 @@ _AUTOMATION_SIGNAL_LABELS: dict[str, str] = {
 
 _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "ip_ban_match": "IP address matches an active ban",
+    "device_profile_ban_match": "Same kind of device as on that ban",
     "moderate_keystroke_similarity": (
         "Same-device typing rhythm resembles a banned user"
     ),

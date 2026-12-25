@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.security import require_admin_key
@@ -26,6 +26,7 @@ from singulr.services.client_ip import resolve_client_ip
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import (
+    hash_device_profile,
     hash_device_token,
     hash_fingerprint,
     hash_ip,
@@ -104,6 +105,32 @@ def _require_utf8(value: str | None) -> str | None:
     return value
 
 
+MAX_DEVICE_NUMBER = 100_000
+MAX_PIXEL_RATIO = 16
+MAX_DEVICE_TEXT_LENGTH = 64
+
+
+class DeviceProfile(BaseModel):
+    """Values every browser on one machine reports alike; any of them may be hidden."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    screen_w: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+    screen_h: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+    pixel_ratio: float | None = Field(default=None, ge=0, le=MAX_PIXEL_RATIO)
+    color_depth: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+    time_zone: str | None = Field(default=None, max_length=MAX_DEVICE_TEXT_LENGTH)
+    platform: str | None = Field(default=None, max_length=MAX_DEVICE_TEXT_LENGTH)
+    touch_points: float | None = Field(default=None, ge=0, le=MAX_DEVICE_NUMBER)
+
+    _utf8 = field_validator("time_zone", "platform")(_require_utf8)
+
+
+def _device_profile_hash(profile: DeviceProfile | None) -> str | None:
+    """Hash the machine values, or None when absent or incomplete."""
+    return hash_device_profile(profile.model_dump()) if profile else None
+
+
 class PrecheckBody(BaseModel):
     """Pre-render chain and registry check."""
 
@@ -112,6 +139,7 @@ class PrecheckBody(BaseModel):
     request_id: str | None = Field(default=None, max_length=MAX_ID_LENGTH)
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
+    device_profile: DeviceProfile | None = None
 
     _utf8 = field_validator("token", "visitor_id", "request_id")(_require_utf8)
 
@@ -135,6 +163,7 @@ class SubmitBody(BaseModel):
     request_id: str | None = Field(default=None, max_length=MAX_ID_LENGTH)
     fingerprint_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device_token: str | None = Field(default=None, max_length=128)
+    device_profile: DeviceProfile | None = None
     device_type: str = Field(pattern="^(mobile|desktop)$")
     capture_method: str = Field(
         default="key_events", pattern="^(key_events|input_timing)$"
@@ -441,6 +470,7 @@ async def _deny(
     fingerprint_hash: str,
     ip_hash: str,
     device_token_hash: str | None,
+    device_profile_hash: str | None,
     store_fingerprint: bool = True,
 ) -> None:
     """Persist the ban for a BLOCK result and tell the bot."""
@@ -456,6 +486,7 @@ async def _deny(
         fingerprint_hash=fingerprint_hash if store_fingerprint else None,
         ip_hash=ip_hash,
         device_token_hash=device_token_hash,
+        device_profile_hash=device_profile_hash,
         username_snapshot=token_row.join_username,
         display_name_snapshot=token_row.join_display_name,
     )
@@ -481,6 +512,7 @@ async def _store_profile(
     keystroke_profile: dict[str, Any],
     ip_hash: str,
     fingerprint_confidence: float | None,
+    device_profile_hash: str | None = None,
 ) -> None:
     """Create or refresh the user's profile for one device type in the token's chat.
 
@@ -517,6 +549,7 @@ async def _store_profile(
     profile.fingerprint_hash = fingerprint_hash
     profile.keystroke_profile = keystroke_profile
     profile.ip_hash = ip_hash
+    profile.device_profile_hash = device_profile_hash
     profile.channel_id = token_row.channel_id
     profile.fingerprint_confidence = fingerprint_confidence
     profile.username_snapshot = token_row.join_username
@@ -569,6 +602,7 @@ async def precheck(
     client_ip = _client_ip(request)
     ip_hash = hash_ip(client_ip)
     device_token_hash = _device_token_hash(body.device_token)
+    device_profile_hash = _device_profile_hash(body.device_profile)
 
     policy = await get_effective_channel_policy(session, token_row.channel_id)
     session.add(
@@ -578,6 +612,7 @@ async def precheck(
             channel_id=token_row.channel_id,
             action="opened",
             fingerprint_hash=fingerprint_hash,
+            device_profile_hash=device_profile_hash,
             shared=policy.share_bans_to_network,
         )
     )
@@ -596,6 +631,7 @@ async def precheck(
             policy=policy,
             token_row=token_row,
             device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
             fingerprint_weak=_is_fallback_visitor_id(visitor_id),
         )
 
@@ -617,6 +653,7 @@ async def precheck(
                     channel_id=token_row.channel_id,
                     action=result.decision.value,
                     fingerprint_hash=fingerprint_hash,
+                    device_profile_hash=device_profile_hash,
                     shared=policy.share_bans_to_network,
                 )
             )
@@ -636,6 +673,7 @@ async def precheck(
                 fingerprint_hash=fingerprint_hash,
                 ip_hash=ip_hash,
                 device_token_hash=device_token_hash,
+                device_profile_hash=device_profile_hash,
                 store_fingerprint=not _is_fallback_visitor_id(checked_id),
             )
         return {"allowed": False, "reason": "unavailable"}
@@ -703,6 +741,7 @@ async def submit(
     client_ip = _client_ip(request)
     ip_hash = hash_ip(client_ip)
     device_token_hash = _device_token_hash(body.device_token)
+    device_profile_hash = _device_profile_hash(body.device_profile)
     keystroke_profile = build_keystroke_profile(
         body.keystrokes,
         body.device_type,
@@ -733,6 +772,7 @@ async def submit(
             policy=policy,
             token_row=token_row,
             device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
             fingerprint_weak=_is_fallback_visitor_id(visitor_id),
         )
 
@@ -755,6 +795,7 @@ async def submit(
             channel_id=token_row.channel_id,
             action=result.decision.value,
             fingerprint_hash=fingerprint_hash,
+            device_profile_hash=device_profile_hash,
             shared=policy.share_bans_to_network,
         )
     )
@@ -778,6 +819,7 @@ async def submit(
             fingerprint_hash=fingerprint_hash,
             ip_hash=ip_hash,
             device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
         )
         return {"decision": "block"}
 
@@ -796,6 +838,7 @@ async def submit(
         device_type=body.device_type,
         fingerprint_hash=fingerprint_hash,
         device_token_hash=device_token_hash,
+        device_profile_hash=device_profile_hash,
         keystroke_profile=keystroke_profile,
         ip_hash=ip_hash,
         fingerprint_confidence=body.fingerprint_confidence,
