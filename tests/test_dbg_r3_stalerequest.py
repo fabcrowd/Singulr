@@ -11,7 +11,7 @@ import pytest
 from httpx import ASGITransport
 from sqlalchemy import delete, select, update
 from telegram.constants import ChatMemberStatus
-from telegram.error import BadRequest, RetryAfter
+from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from singulr.bot import handlers
 from singulr.config import VERIFICATION_SENTENCE
@@ -375,3 +375,35 @@ async def test_a_short_flood_wait_before_approving_is_waited_out(
 
     assert result == "approve"
     app.bot.approve_chat_join_request.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "failure, words",
+    [(RetryAfter(1), "admitted after"), (RetryAfter(60), "could not check"), (TimedOut(), "could not check")],
+)
+async def test_deny_on_an_old_card_does_not_ban_when_the_read_fails(
+    file_db: None, monkeypatch: pytest.MonkeyPatch, failure: Exception, words: str
+) -> None:
+    await _protect()
+    bot = _bot_app()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    async with _client() as client:
+        assert await _check(client, webdriver=True) == "pending"
+        assert await _check(client) == "approve"
+    await drain_alerts()
+    answer = bot.bot.get_chat_member.side_effect
+    left = [1]
+
+    def member(chat_id, user_id):
+        if user_id == USER and left[0]:
+            left[0] -= 1
+            raise failure
+        return answer(chat_id, user_id)
+
+    bot.bot.get_chat_member.side_effect = member
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+
+    said = await _tap_deny(bot)
+
+    bot.bot.ban_chat_member.assert_not_awaited()
+    assert words in said[-1]

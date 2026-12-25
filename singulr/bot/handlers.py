@@ -1209,8 +1209,12 @@ async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: 
     return True
 
 
-async def _admitted_since_held(app: Application, channel_id: int, user_id: int) -> bool:
+async def _admitted_since_held(
+    app: Application, channel_id: int, user_id: int
+) -> bool | None:
     """True when a hold's card is out of date: a newer check let the person in.
+
+    None when that check admitted them but Telegram cannot say whether they are there.
 
     A member whose newest check was held is not one of these, and neither is someone whose
     recorded ban still has to be carried out.
@@ -1241,9 +1245,10 @@ async def _admitted_since_held(app: Application, channel_id: int, user_id: int) 
     if held or newest not in (Decision.APPROVE.value, Decision.FLAG.value):
         return False
     try:
-        return await is_in_chat(app, channel_id, user_id)
-    except TelegramError:
-        return False
+        return await is_in_chat_before_approving(app, channel_id, user_id)
+    except TelegramError as exc:
+        logger.info("Could not check %s in %s before a ban: %s", user_id, channel_id, exc)
+        return None
 
 
 def _banned_here_text(user_id: int) -> str:
@@ -1376,7 +1381,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
         if await _refuse_second_ban(query, context.application, channel_id, user_id):
             return
-        if await _admitted_since_held(context.application, channel_id, user_id):
+        admitted = await _admitted_since_held(context.application, channel_id, user_id)
+        if admitted is None:
+            await _confirm_to_admin(
+                query,
+                f"I could not check whether user {user_id} is in the chat, so I did not ban "
+                "them. Tap Deny & Ban again in a moment, or ban them in the chat's member "
+                "list.",
+            )
+            return
+        if admitted:
             await _confirm_to_admin(
                 query,
                 f"User {user_id} was admitted after this card was sent, so I did not ban "
