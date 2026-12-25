@@ -10,7 +10,8 @@
    values (screen size, pixel ratio, color depth, time zone, platform, touch
    points; one combined hash only), typing rhythm (numeric profile), writing
    style (statistical summaries, never raw messages), IP hash, Telegram account
-   details, and per-attempt outcomes.
+   details, and per-attempt outcomes. The timing between key presses of every
+   decided attempt is also kept for 7 days, to catch a sample sent again.
 2. **One profile across communities** — the verification profile is
    deployment-wide; accounts/devices proven to belong to the same person are
    linked internally, and banning one linked account may restrict all.

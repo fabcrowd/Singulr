@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from singulr.services.copy_match import pattern_from_profile
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.keystroke_validation import (
     FULL_SAMPLE_MIN_GAPS,
@@ -17,6 +18,7 @@ from singulr.services.keystroke_validation import (
     keystroke_risk_factors,
     keystroke_risk_factors_from_profile,
 )
+from singulr.services.pattern_store import backfill_patterns, pattern_row
 from singulr.services.telegram_actions import _humanize_risk_factor
 from tests.test_engine_rules import (
     ADMIT,
@@ -193,6 +195,12 @@ async def _sent(
             keystroke_profile=_profile(habit, 2),
             created_at=_days_ago(days),
         ),
+        pattern_row(
+            pattern_from_profile(_profile(habit, 2)),
+            telegram_user_id=user_id,
+            channel_id=channel_id,
+            created_at=_days_ago(days),
+        ),
     )
 
 
@@ -258,7 +266,7 @@ async def test_two_people_of_different_declared_kinds_are_not_a_copy(
 
 
 @pytest.mark.parametrize(("held", "copied"), [(1, True), (8, False)])
-async def test_a_later_held_write_dates_the_sample(
+async def test_a_later_held_write_dates_a_sample_stored_before_patterns(
     db_session: AsyncSession, held: int, copied: bool
 ) -> None:
     await _add(
@@ -271,6 +279,7 @@ async def test_a_later_held_write_dates_the_sample(
             held_at=_days_ago(held),
         ),
     )
+    await backfill_patterns(db_session)
     result = await _check(db_session, keystroke_profile=_profile(BANNED_HABIT, 2))
     assert (COPY in result.risk_factors) is copied
 

@@ -5,11 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from singulr.services.keystroke import (
-    MIN_RHYTHM_POSITIONS,
-    _same_input_kind,
-    comparable_rhythm_similarity,
-)
+from singulr.services.keystroke import MIN_RHYTHM_POSITIONS, _same_input_kind
 
 MIN_POOL_MEMBERS = 5
 MAX_POOL_MEMBERS = 40
@@ -17,7 +13,6 @@ MAX_POOL_MEMBERS = 40
 MAX_POSITIONS = 64
 # A pool that agrees this closely at a position says nothing about scale there.
 MIN_SPREAD = 1e-9
-COPY_SIMILARITY = 0.98
 
 # Produced by scripts/rhythm_eval.py ("derived thresholds"), from the tuning subjects only, at a
 # design false rate of 2%. Keyed by pool size; a size in between uses the next smaller key.
@@ -143,39 +138,3 @@ def rhythm_links_ban(probe: dict, banned: list[dict], members: list[dict]) -> bo
         return False
     threshold = threshold_for_pool(thresholds, len(member_distances))
     return (mean - ban_distance) / deviation > threshold
-
-
-def _cleaned(profile: dict, key: str) -> dict:
-    """Only the gaps, with unusable ones zeroed in place, which the app's similarity skips.
-
-    The device type and capture method are left out: the client declares them, so a replay
-    could name another kind each time and never be compared.
-    """
-    rhythm = profile.get(key)
-    if not isinstance(rhythm, (list, tuple)):
-        rhythm = []
-    return {
-        "rhythm": [v if isinstance(v, (int, float)) and 0 < v < math.inf else 0.0 for v in rhythm],
-    }
-
-
-def copied_sample(probe: dict, others: list[dict]) -> dict | None:
-    """The first profile the probe is a near-copy of, or None.
-
-    Evidence that one recorded sample was sent again, not evidence of who the person is.
-
-    Compares the gaps between key-down times, which the server works out itself, and the
-    client's own gaps; either one reaching the threshold is enough. Each is compared only
-    when both profiles carry it, so leaving one out of a replay does not hide the other.
-    """
-    if not isinstance(probe, dict):
-        return None
-    for other in others or []:
-        if not isinstance(other, dict):
-            continue
-        # A vector that is missing or too short gives no score.
-        for key in ("down_gaps", "rhythm"):
-            score = comparable_rhythm_similarity(_cleaned(probe, key), _cleaned(other, key))
-            if score is not None and score >= COPY_SIMILARITY:
-                return other
-    return None

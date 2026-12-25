@@ -25,6 +25,7 @@ from singulr.services.channel_policy import (
     EffectivePolicy,
     get_effective_channel_policy,
 )
+from singulr.services.copy_match import Pattern, find_copy, pattern_from_profile
 from singulr.services.join_velocity import join_burst_risk_factor, peek_join_velocity
 from singulr.services.keystroke import MIN_RHYTHM_POSITIONS, comparable_rhythm_similarity
 from singulr.services.keystroke_validation import keystroke_risk_factors_from_profile
@@ -32,9 +33,10 @@ from singulr.services.network_reputation import (
     compute_network_score,
     network_decision_from_score,
 )
+from singulr.services.pattern_store import recent_patterns
 from singulr.services.reinstatement import is_ban_blocking
 from singulr.services.reverification import MEMBER_STATUSES
-from singulr.services.rhythm_match import MIN_POOL_MEMBERS, copied_sample, rhythm_links_ban
+from singulr.services.rhythm_match import MIN_POOL_MEMBERS, rhythm_links_ban
 from singulr.services.social_profile import (
     ROLE_WORD_SCORE,
     SocialProfileContext,
@@ -56,9 +58,6 @@ RHYTHM_MIN_MEMBERS = 20
 RHYTHM_MAX_MEMBERS = 40
 # Newest rows read to fill the pool: some cannot be compared, or repeat a person.
 RHYTHM_CANDIDATE_ROWS = 4 * RHYTHM_MAX_MEMBERS
-# R9d: how far back, and how many stored samples, a new one is compared with.
-COPIED_SAMPLE_WINDOW_DAYS = 7
-COPIED_SAMPLE_ROWS = 100
 
 
 async def _prior_rejections(
@@ -184,6 +183,38 @@ async def _member_shares_ban_fingerprint(
     if banned_ids:
         filters.append(Profile.telegram_user_id.not_in(banned_ids))
     return await session.scalar(select(Profile.id).where(*filters).limit(1)) is not None
+
+
+async def _token_bans(
+    session: AsyncSession,
+    device_token_hash: str,
+    *,
+    channel_id: int | None,
+    active: list,
+) -> tuple[Ban | None, list[Ban]]:
+    """R2: the ban of this community this browser is on, and other communities' that remember it.
+
+    One statement for both places a token is kept: the ban itself, and the further browsers
+    the banned account came back in. The second list is empty when a ban holds the token.
+    """
+    remembering = select(BanDeviceToken.ban_id).where(
+        BanDeviceToken.device_token_hash == device_token_hash
+    )
+    holding = select(Ban.id).where(Ban.device_token_hash == device_token_hash)
+    rows = (
+        await session.execute(
+            # A union, not OR: each side follows its own index.
+            select(Ban, Ban.id.in_(remembering))
+            .where(Ban.id.in_(holding.union_all(remembering)), *active)
+            .order_by(Ban.id)
+        )
+    ).all()
+    for ban, _ in rows:
+        if ban.device_token_hash == device_token_hash and _is_own(ban, channel_id):
+            return ban, []
+    remembered = [ban for ban, is_remembered in rows if is_remembered]
+    own = next((ban for ban in remembered if _is_own(ban, channel_id)), None)
+    return own, [ban for ban in remembered if not _is_own(ban, channel_id)]
 
 
 async def active_account_ban(
@@ -486,31 +517,15 @@ async def _rhythm_ranks_ban_first(
 async def _sample_was_copied(
     session: AsyncSession,
     *,
-    keystroke_profile: dict,
+    pattern: Pattern,
     telegram_user_id: int,
     channel_id: int | None,
 ) -> bool:
     """R9d: this sample is a near-copy of one another account sent here lately."""
-    # A held write rewrites the sample and sets held_at; no column dates other rewrites.
-    # So a row is dated by held_at, or by created_at while that is empty.
-    since = datetime.now(UTC) - timedelta(days=COPIED_SAMPLE_WINDOW_DAYS)
-    other = Profile.telegram_user_id != telegram_user_id
-    others = await session.scalars(
-        _newest_profiles(
-            [Profile.keystroke_profile],
-            parts=[
-                ([other, Profile.held_at >= since], [], Profile.held_at),
-                (
-                    [other, Profile.held_at.is_(None), Profile.created_at >= since],
-                    [Profile.held_at],
-                    Profile.created_at,
-                ),
-            ],
-            channel_id=channel_id,
-            limit=COPIED_SAMPLE_ROWS,
-        )
+    others = await recent_patterns(
+        session, telegram_user_id=telegram_user_id, channel_id=channel_id
     )
-    return copied_sample(keystroke_profile, list(others)) is not None
+    return find_copy(pattern, others) is not None
 
 
 async def check_ip_velocity(
@@ -537,6 +552,7 @@ async def check_known_bad(
     fingerprint_confidence: float | None = None,
     ip_hash: str | None,
     keystroke_profile: dict | None = None,
+    typing_pattern: Pattern | None = None,
     stylometry_vector: dict | None = None,
     env_flags: dict | None = None,
     channel_id: int | None = None,
@@ -593,21 +609,9 @@ async def check_known_bad(
     # Another community's bans that remember this browser; read with R2, used by R10.
     foreign_remembered: list[Ban] = []
     if device_token_hash:
-        ban_by_token = await session.scalar(
-            select(Ban).where(Ban.device_token_hash == device_token_hash, *active, *own)
+        ban_by_token, foreign_remembered = await _token_bans(
+            session, device_token_hash, channel_id=channel_id, active=active
         )
-        if not ban_by_token:
-            # Further browsers the banned account came back in.
-            remembered = (
-                await session.scalars(
-                    select(Ban)
-                    .join(BanDeviceToken, BanDeviceToken.ban_id == Ban.id)
-                    .where(BanDeviceToken.device_token_hash == device_token_hash, *active)
-                    .order_by(Ban.id)
-                )
-            ).all()
-            ban_by_token = next((b for b in remembered if _is_own(b, channel_id)), None)
-            foreign_remembered = [b for b in remembered if not _is_own(b, channel_id)]
         if ban_by_token:
             return MatchResult(
                 Decision.BLOCK,
@@ -887,7 +891,8 @@ async def check_known_bad(
     # R9d: a replayed sample holds at every preset and never denies.
     if keystroke_profile and await _sample_was_copied(
         session,
-        keystroke_profile=keystroke_profile,
+        # The submitted events give every gap; a stored profile only the thinned ones.
+        pattern=typing_pattern or pattern_from_profile(keystroke_profile),
         telegram_user_id=telegram_user_id,
         channel_id=channel_id,
     ):

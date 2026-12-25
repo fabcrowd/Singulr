@@ -5,17 +5,23 @@ from __future__ import annotations
 import math
 import random
 
+from singulr.services.copy_match import is_copy, pattern_from_profile
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.rhythm_match import (
     GAPS_ONLY_THRESHOLDS,
     HOLDS_AND_GAPS_THRESHOLDS,
     MIN_POOL_MEMBERS,
-    copied_sample,
     rhythm_links_ban,
     threshold_for_pool,
 )
 
 _LENGTH = 60
+
+
+def copied_sample(probe: dict, others: list[dict]) -> dict | None:
+    """The first profile whose timing pattern the probe's is a copy of, or None."""
+    pattern = pattern_from_profile(probe)
+    return next((o for o in others if is_copy(pattern, pattern_from_profile(o))), None)
 
 
 def _habit(seed: int) -> list[tuple[float, float]]:

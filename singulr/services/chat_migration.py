@@ -22,6 +22,7 @@ from singulr.models import (
     IPSession,
     MessageLog,
     Profile,
+    TypingPattern,
     VerificationToken,
     WaitingPerson,
 )
@@ -106,6 +107,7 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             Ban.channel_id,
             MessageLog.channel_id,
             IPSession.channel_id,
+            TypingPattern.channel_id,
             ChatRole.attached_channel_id,
             ChannelSecuritySettings.channel_id,
             ChannelSecuritySettings.admin_ops_chat_id,

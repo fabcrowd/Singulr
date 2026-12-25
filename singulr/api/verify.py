@@ -33,8 +33,10 @@ from singulr.services.hashing import (
     legacy_ip_hash,
 )
 from singulr.services.admission import record_admission
+from singulr.services.copy_match import pattern_from_events
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
+from singulr.services.pattern_store import pattern_row
 from singulr.services.reverification import (
     MEMBER_STATUSES,
     STATUS_APPROVED,
@@ -754,6 +756,7 @@ async def submit(
         capture_method=body.capture_method,
     )
     keystroke_profile["down_gap_cv"] = down_gap_cv(body.keystrokes)
+    typing_pattern = pattern_from_events(body.keystrokes)
     too_fast = _too_fast_by_server_clock(token_row)
     env_flags = body.env_flags.model_dump()
     # Automation scoring discounts phone-normal signals (zero plugins,
@@ -771,6 +774,7 @@ async def submit(
             legacy_ip_hash=legacy_ip_hash(client_ip),
             too_fast_by_server_clock=too_fast,
             keystroke_profile=keystroke_profile,
+            typing_pattern=typing_pattern,
             env_flags=env_flags,
             channel_id=token_row.channel_id,
             policy=policy,
@@ -801,6 +805,14 @@ async def submit(
             fingerprint_hash=fingerprint_hash,
             device_profile_hash=device_profile_hash,
             shared=policy.share_bans_to_network,
+        )
+    )
+    # Kept for every decision, so a sample first sent by a denied account is still known.
+    session.add(
+        pattern_row(
+            typing_pattern,
+            telegram_user_id=token_row.telegram_user_id,
+            channel_id=token_row.channel_id,
         )
     )
     await session.commit()

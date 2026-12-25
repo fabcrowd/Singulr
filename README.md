@@ -31,6 +31,8 @@ What the check can and cannot do:
 - A device that looks like a banned one is held or noted, never refused on that alone: identical phones are
   different people.
 - Typing rhythm is supporting evidence only. It never holds or refuses anyone by itself.
+- A typing sample sent again by another account is held. For that, the timing between key presses of every
+  decided attempt is kept for 7 days.
 - A banned person on a new device and a new network is not recognised. Nothing the page can see links them.
 
 ## Install it in your chat

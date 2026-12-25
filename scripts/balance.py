@@ -204,6 +204,16 @@ def key_events(person: Person, session: int, text: str) -> list[dict]:
     return events
 
 
+def with_inserted(events: list[dict], count: int) -> list[dict]:
+    """The same typing with `count` more keys, spread over it, each halfway between two."""
+    out = list(events)
+    for number in range(count, 0, -1):
+        at = number * len(events) // (count + 1)
+        down = round((events[at - 1]["down"] + events[at]["down"]) / 2, 1)
+        out.insert(at, {"key": "x", "down": down, "up": down + 40.0, "flight": 0.0})
+    return out
+
+
 def input_events(person: Person, session: int, text: str, *, per_word: bool) -> list[dict]:
     """`input` events as the page records them: one per character, or one per word."""
     events: list[dict] = []
@@ -288,6 +298,10 @@ class Persona:
     device_type: str | None = None
     per_word: bool = False
     empty: bool = False
+    # Stray keys pressed between two keys of a physical keyboard sample.
+    inserted: int = 0
+    # A browser token that only the submit carries, so the refusal comes after the typing.
+    submit_token: str | None = None
 
 
 @dataclass
@@ -490,7 +504,8 @@ class Sim:
         if who.empty:
             return [], "input_timing", device_type
         if device_type == "desktop":
-            return key_events(who.person, who.session, self.sentence), "key_events", device_type
+            events = key_events(who.person, who.session, self.sentence)
+            return with_inserted(events, who.inserted), "key_events", device_type
         events = input_events(who.person, who.session, self.sentence, per_word=who.per_word)
         return events, "input_timing", device_type
 
@@ -508,7 +523,7 @@ class Sim:
             "visitor_id": visitor,
             "request_id": None,
             "fingerprint_confidence": self.confidence(who),
-            "device_token": who.device.token,
+            "device_token": who.submit_token or who.device.token,
             "device_type": device_type,
             "capture_method": method,
             "typed_text": typed,
@@ -676,6 +691,7 @@ class Sim:
             ("bans", "banned_at"),
             ("profiles", "created_at"),
             ("ip_sessions", "timestamp"),
+            ("typing_patterns", "created_at"),
             ("tokens", "created_at"),
             ("tokens", "expires_at"),
         ):
@@ -1146,8 +1162,8 @@ def header(people: list[Person], plan: Plan) -> list[str]:
         "Windows 0.6, Mac 0.5, Android 0.4, iOS 0.3 (from memory of its source, not checked). "
         "Ad-blocked visitors send the fallback id and no confidence.",
         "Ban ages: 10 identities backdated 1 day and 10 backdated 10 days in the same database "
-        "(bans.banned_at, profiles.created_at, ip_sessions.timestamp, tokens.created_at, "
-        "tokens.expires_at). 1 day is just outside the 24 h ip_velocity window.",
+        "(bans.banned_at, profiles.created_at, ip_sessions.timestamp, typing_patterns.created_at, "
+        "tokens.created_at, tokens.expires_at). 1 day is just outside the 24 h ip_velocity window.",
         "Bans: admitted identities through the admin Ban button callback, held ones through "
         "Deny & Ban. Chain not configured, so no network registry. No channel messages, so no "
         "stylometry. Admin alerts are messages naming the joiner in the log and ops chats, "
