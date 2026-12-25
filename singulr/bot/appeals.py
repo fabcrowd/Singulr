@@ -27,7 +27,11 @@ from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
 from singulr.models import AppealRecord, Ban, ChatRole
 from singulr.services.bans import lift_derived_refusals
 from singulr.services.blockchain import ChainClient
-from singulr.services.matching import active_account_ban, record_clearance
+from singulr.services.matching import (
+    active_account_ban,
+    ban_beyond_this_chat,
+    record_clearance,
+)
 from singulr.services.reinstatement import (
     APPEAL_STATUS_APPROVED,
     APPEAL_STATUS_DENIED,
@@ -286,6 +290,16 @@ async def _lift_refusals(
         await session.commit()
 
 
+async def _who_still_bans(session: AsyncSession, ban: Ban) -> tuple[str, str]:
+    """How to name a ban this chat cannot lift, and who can lift it."""
+    if not ban.channel_id:
+        return "a ban by the person who runs this bot", "the person who runs this bot"
+    protected = await get_registered_channel_ids(session)
+    if ban.channel_id in (*protected, get_settings().channel_id):
+        return "a ban by another community", "the admins of the community that made it"
+    return "a ban by a community that no longer uses this bot", "the person who runs this bot"
+
+
 async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """The Unban and Keep ban buttons: apl_ok_<chat>_<appeal> and apl_no_<chat>_<appeal>."""
     query = update.callback_query
@@ -367,10 +381,35 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         failed = await lift_derived_refusals(
             session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]]
         )
+        other = await ban_beyond_this_chat(
+            session, telegram_user_id=user_id, channel_id=channel_id, lifted=lifted or [ban]
+        )
+        still = await _who_still_bans(session, other) if other else None
+        await session.commit()
     await alert_failed_unbans(app, failed)
+    admin = _person(query.from_user)
+    if still is None:
+        await _tell(
+            app,
+            user_id,
+            f"The admins lifted your ban in {title}. Ask to join again to get a new link.",
+        )
+        await _close_card(query, f"Unbanned by {admin}.")
+        return
+    what, who = still
     await _tell(
         app,
         user_id,
-        f"The admins lifted your ban in {title}. Ask to join again to get a new link.",
+        f"The admins of {title} removed their record of your ban, but {what} still applies, "
+        f"so asking to join again would be refused. It can be lifted by {who}.",
     )
-    await _close_card(query, f"Unbanned by {_person(query.from_user)}.")
+    if query.message:
+        await query.message.reply_text(
+            f"This chat's record of user {user_id} was removed, but {what} still applies, so "
+            f"they are still refused here. It can be lifted by {who}."
+        )
+    await _close_card(
+        query,
+        f"This chat's record was removed by {admin}. {what[0].upper()}{what[1:]} still "
+        f"applies; it can be lifted by {who}.",
+    )

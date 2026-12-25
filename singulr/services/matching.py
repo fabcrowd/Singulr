@@ -275,14 +275,8 @@ async def is_own_ban(session: AsyncSession, ban_id: int, channel_id: int) -> boo
     return found is not None
 
 
-async def record_clearance(
-    session: AsyncSession, *, telegram_user_id: int, channel_id: int, lifted: list[Ban]
-) -> None:
-    """After an approved appeal: remember which other accounts' bans it was about.
-
-    Those are the ones this chat made that R2 or R3 match on a device of a record just lifted:
-    its admins have no say over the operator's ban or a trusted chat's. The caller commits.
-    """
+async def _on_devices_of(session: AsyncSession, lifted: list[Ban]) -> list:
+    """Conditions for the bans that R2 or R3 would match on a device of these records."""
     tokens = {ban.device_token_hash for ban in lifted if ban.device_token_hash}
     tokens.update(
         await session.scalars(
@@ -297,9 +291,21 @@ async def record_clearance(
         for ban in lifted
         if ban.ip_hash
     ]
+    return [Ban.device_token_hash.in_(tokens), Ban.id.in_(remembering), *devices]
+
+
+async def record_clearance(
+    session: AsyncSession, *, telegram_user_id: int, channel_id: int, lifted: list[Ban]
+) -> None:
+    """After an approved appeal: remember which other accounts' bans it was about.
+
+    Those are the ones this chat made that R2 or R3 match on a device of a record just lifted:
+    its admins have no say over the operator's ban or a trusted chat's. The caller commits.
+    """
+    matches = await _on_devices_of(session, lifted)
     covered = await session.scalars(
         select(Ban.id).where(
-            or_(Ban.device_token_hash.in_(tokens), Ban.id.in_(remembering), *devices),
+            or_(*matches),
             or_(Ban.telegram_user_id.is_(None), Ban.telegram_user_id != telegram_user_id),
             Ban.status == "active",
             Ban.channel_id == channel_id,
@@ -309,6 +315,28 @@ async def record_clearance(
         AppealClearance(telegram_user_id=telegram_user_id, channel_id=channel_id, ban_id=ban_id)
         for ban_id in covered
     )
+
+
+async def ban_beyond_this_chat(
+    session: AsyncSession, *, telegram_user_id: int, channel_id: int, lifted: list[Ban]
+) -> Ban | None:
+    """The operator's or a trusted chat's ban that still refuses the account after an Unban.
+
+    This chat cannot lift or clear it. The operator's comes first: it outlasts the others.
+    """
+    trusted = [c for c in get_settings().trusted_channel_id_list if c != channel_id]
+    matches = await _on_devices_of(session, lifted)
+    found = await session.scalars(
+        select(Ban)
+        .where(
+            or_(Ban.telegram_user_id == telegram_user_id, *matches),
+            or_(Ban.channel_id.is_(None), Ban.channel_id.in_([0, *trusted])),
+            Ban.status == "active",
+        )
+        .order_by(Ban.id)
+    )
+    bans = list(found)
+    return next((ban for ban in bans if not ban.channel_id), bans[0] if bans else None)
 
 
 async def _cleared_matches(

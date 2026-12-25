@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -11,12 +12,27 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from singulr import db
+from singulr.bot import appeals
 from singulr.config import get_settings
-from singulr.models import TypingPattern, VerificationToken
+from singulr.models import Ban, TypingPattern, VerificationToken
 from singulr.services import admission, retention
 from singulr.services.channel_policy import (
     get_effective_channel_policy,
     upsert_channel_security_settings,
+)
+from singulr.services.matching import Decision
+from singulr.services.reinstatement import create_appeal
+from tests.test_dbg_r3_appealclear import (
+    ADMIN,
+    CHAT,
+    OWN_TOKEN,
+    TRUSTED,
+    USER,
+    VILLAIN,
+    VILLAIN_TOKEN,
+    _ban,
+    _join,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -164,3 +180,64 @@ async def test_the_stated_life_of_a_timing_pattern_is_the_real_one(
     for name, text in texts.items():
         assert "about 8 days at most" in text, name
         assert "for 7 days at most" not in text, name
+
+
+async def _tap_unban() -> tuple[MagicMock, MagicMock]:
+    """The person appeals and an admin of the refusing chat taps Unban."""
+    async with db.SessionLocal() as session:
+        ban_id = await session.scalar(
+            select(Ban.id).where(Ban.telegram_user_id == USER, Ban.channel_id == CHAT)
+        )
+        appeal = await create_appeal(session, telegram_user_id=USER, reason="x", ban_id=ban_id)
+    app = MagicMock()
+    app.bot = AsyncMock()
+    app.bot.get_chat.return_value = SimpleNamespace(title="Harbor", username=None)
+    query = MagicMock()
+    query.data = f"apl_ok_{CHAT}_{appeal.id}"
+    query.answer = AsyncMock()
+    query.from_user = SimpleNamespace(
+        id=ADMIN, username=None, first_name="Ada", last_name=None, full_name="Ada"
+    )
+    query.message.text = "card"
+    query.message.reply_text = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    query.get_bot.return_value.get_chat_member = AsyncMock(
+        return_value=SimpleNamespace(status="administrator")
+    )
+    await appeals.on_appeal_callback(
+        SimpleNamespace(callback_query=query), SimpleNamespace(application=app, bot=app.bot)
+    )
+    return app, query
+
+
+@pytest.mark.parametrize(
+    ("banned_in", "protected", "who"),
+    [
+        (0, [], "the person who runs this bot"),
+        (TRUSTED, [TRUSTED], "the admins of the community that made it"),
+        # A trusted chat that left the bot has no admin who can still lift it.
+        (TRUSTED, [], "the person who runs this bot"),
+    ],
+)
+async def test_unban_says_when_another_ban_still_refuses_the_person(
+    app_db, monkeypatch: pytest.MonkeyPatch, banned_in: int, protected: list[int], who: str
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(TRUSTED))
+    get_settings.cache_clear()
+    monkeypatch.setattr(get_settings(), "channel_id", CHAT)
+    monkeypatch.setattr(appeals, "get_registered_channel_ids", AsyncMock(return_value=protected))
+    await _ban(VILLAIN, VILLAIN_TOKEN, chat=banned_in)
+    assert (await _join(OWN_TOKEN)).decision == Decision.BLOCK
+    await _ban(USER, OWN_TOKEN)  # the record this chat keeps of the refusal
+
+    app, query = await _tap_unban()
+
+    assert (await _join(OWN_TOKEN)).decision == Decision.BLOCK
+    card = query.edit_message_text.await_args.args[0]
+    [reply] = [call.args[0] for call in query.message.reply_text.await_args_list]
+    told = app.bot.send_message.await_args.kwargs["text"]
+    for text in (card, reply, told):
+        assert "still applies" in text
+        assert who in text
+        assert "record" in text and "removed" in text
+        assert "Ask to join again" not in text
