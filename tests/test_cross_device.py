@@ -64,6 +64,7 @@ async def _setup_dual_device_user(
     session.add(
         Profile(
             telegram_user_id=telegram_user_id,
+            channel_id=42,
             fingerprint_hash=MOBILE_FP,
             keystroke_profile={"device_type": "mobile", "rhythm": [1.0, 1.1, 0.9]},
             device_type="mobile",
@@ -74,6 +75,7 @@ async def _setup_dual_device_user(
     session.add(
         Profile(
             telegram_user_id=telegram_user_id,
+            channel_id=42,
             fingerprint_hash=DESKTOP_FP,
             keystroke_profile={"device_type": "desktop", "rhythm": [1.0, 1.05, 0.95]},
             device_type="desktop",
@@ -126,7 +128,7 @@ async def test_ban_creates_records_for_all_device_fingerprints(db_session: Async
 
 @pytest.mark.asyncio
 async def test_banned_on_desktop_caught_on_mobile_new_account(db_session: AsyncSession) -> None:
-    """A user banned on desktop is blocked when rejoining on mobile from a new account.
+    """A user banned on desktop is held when rejoining on mobile from a new account.
 
     The original account had BOTH mobile and desktop profiles.
     The new account's mobile fingerprint matches the banned mobile fingerprint.
@@ -155,13 +157,13 @@ async def test_banned_on_desktop_caught_on_mobile_new_account(db_session: AsyncS
         policy=_policy(),
     )
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert "exact_fingerprint_match" in result.risk_factors
 
 
 @pytest.mark.asyncio
 async def test_banned_on_mobile_caught_on_desktop_new_account(db_session: AsyncSession) -> None:
-    """A user banned on mobile is blocked when rejoining on desktop from a new account."""
+    """A user banned on mobile is held when rejoining on desktop from a new account."""
     original_user_id = 7005
     new_account_user_id = 70051
 
@@ -184,7 +186,7 @@ async def test_banned_on_mobile_caught_on_desktop_new_account(db_session: AsyncS
         policy=_policy(),
     )
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert "exact_fingerprint_match" in result.risk_factors
 
 
@@ -196,6 +198,7 @@ async def test_single_device_user_ban_only_registers_one_fingerprint(
     db_session.add(
         Profile(
             telegram_user_id=7006,
+            channel_id=42,
             fingerprint_hash=DESKTOP_FP,
             keystroke_profile={"device_type": "desktop", "rhythm": []},
             device_type="desktop",

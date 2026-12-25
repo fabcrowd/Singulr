@@ -1,5 +1,6 @@
 """Application configuration from environment variables."""
 
+import os
 from functools import lru_cache
 
 from pydantic import field_validator
@@ -12,15 +13,23 @@ VERIFICATION_SENTENCE = (
 )
 
 
+# SINGULR_ENV_FILE names the env file; set but empty means none.
+ENV_FILE = os.environ.get("SINGULR_ENV_FILE", ".env") or None
+
+
 class Settings(BaseSettings):
     """Runtime settings loaded from `.env`."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore"
+    )
 
     bot_token: str = ""
     channel_id: int = 0
     log_channel_id: int = 0
     public_base_url: str = "http://localhost:8000"
+    # Empty means api.telegram.org. Form: http://host:port/bot (the token is appended).
+    telegram_api_base_url: str = ""
 
     fingerprint_public_key: str = ""
     fingerprint_secret_key: str = ""
@@ -67,6 +76,7 @@ class Settings(BaseSettings):
     admin_telegram_id: int = 0
     admin_ops_chat_id: int = 0
     log_json: bool = False
+    log_level: str = "INFO"
     verify_rate_limit_per_minute: int = 30
     verify_precheck_per_token_per_minute: int = 10
     join_burst_window_seconds: int = 300

@@ -19,10 +19,11 @@
 
     <div id="blocked" class="state hidden">
       <h1>Account restricted</h1>
+      <p>If you think this is a mistake, send /appeal to the bot that sent you this link, in a private chat.</p>
     </div>
 
     <div id="expired" class="state hidden">
-      <h1>Link expired</h1>
+      <h1 id="expired-title">Link expired</h1>
       <p id="expired-text">This verification link is no longer valid.</p>
       <p id="expired-instructions" class="subtitle"></p>
       <a id="channel-link" class="channel-link hidden" href="#" target="_blank" rel="noopener noreferrer">Open channel</a>
@@ -30,7 +31,7 @@
 
     <div id="pending" class="state hidden">
       <h1>Verification under review</h1>
-      <p>Once completed, you will receive a notification in Telegram DMs.</p>
+      <p>An admin will review your request. Telegram will notify you when you are let in.</p>
     </div>
 
     <div id="form" class="state hidden">
@@ -60,7 +61,7 @@
 
     <div id="success" class="state hidden">
       <h1>You're all set</h1>
-      <p>Check Telegram for next steps.</p>
+      <p>You are verified. You can return to Telegram, where the chat is now open to you.</p>
     </div>
 
     <div id="error" class="state hidden">
@@ -69,6 +70,6 @@
     </div>
   </main>
 
-  <script src="/static/verify.js?v=20260719d" type="module"></script>
+  <script src="/static/verify.js?v=20261224c" type="module"></script>
 </body>
 </html>

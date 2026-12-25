@@ -7,12 +7,16 @@ import secrets
 from fastapi import Header, HTTPException
 
 from singulr.config import get_settings
+from singulr.startup_checks import is_placeholder_admin_key
 
 
 def require_admin_key(x_admin_key: str | None = Header(default=None)) -> None:
     """Reject requests without a valid admin API key."""
     expected = get_settings().admin_api_key
-    if not expected:
-        raise HTTPException(status_code=503, detail="admin_api_disabled")
+    if not expected.strip() or is_placeholder_admin_key(expected):
+        raise HTTPException(
+            status_code=503,
+            detail="admin_api_disabled: set ADMIN_API_KEY to a long random value and restart",
+        )
     if not x_admin_key or not secrets.compare_digest(x_admin_key, expected):
         raise HTTPException(status_code=401, detail="unauthorized")

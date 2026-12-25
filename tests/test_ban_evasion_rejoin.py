@@ -17,6 +17,7 @@ from singulr.services.telegram_actions import (
     _humanize_risk_factor,
     format_ban_evasion_body,
 )
+from tests.verify_helpers import drain_alerts
 
 
 def _mock_app() -> MagicMock:
@@ -106,10 +107,6 @@ async def test_admin_ban_sev_blocks_same_fingerprint_rejoin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Manual ban flow stores Profile fingerprint used by matching."""
-    from singulr.bot.ban_flow import (
-        PENDING_BAN_CATEGORY_KEY,
-        PENDING_BAN_USER_KEY,
-    )
     from singulr.domain.ban_taxonomy import BanCategory
 
     monkeypatch.setenv("CHANNEL_ID", "100")
@@ -129,13 +126,10 @@ async def test_admin_ban_sev_blocks_same_fingerprint_rejoin(
     await db_session.commit()
 
     update = MagicMock()
-    update.callback_query = _ops_admin_query("ban_sev_high")
+    scam = list(BanCategory).index(BanCategory.SCAM_FRAUD)
+    update.callback_query = _ops_admin_query(f"ban_sev_high_{scam}_100_8901")
     context = MagicMock()
     context.application = _mock_app()
-    context.user_data = {
-        PENDING_BAN_USER_KEY: 8901,
-        PENDING_BAN_CATEGORY_KEY: BanCategory.SCAM_FRAUD.value,
-    }
 
     ban_member = AsyncMock()
     notify = AsyncMock()
@@ -163,7 +157,7 @@ async def test_admin_ban_sev_blocks_same_fingerprint_rejoin(
         ip_hash=None,
         channel_id=100,
     )
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert "exact_fingerprint_match" in result.risk_factors
 
 
@@ -189,6 +183,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
     )
     await db_session.commit()
 
+    await drain_alerts()
     ban_member = AsyncMock()
     notify_denied = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.ban_member", ban_member)
@@ -205,6 +200,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         await on_callback(update, context)
 
     ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 8810))
+    await drain_alerts()
     assert ban is not None
     assert ban.fingerprint_hash == fp
 
@@ -219,7 +215,9 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         ip_hash=None,
         channel_id=42,
     )
-    assert result.decision == Decision.BLOCK
+    await drain_alerts()
+    assert result.decision == Decision.PENDING
+    assert "exact_fingerprint_match" in result.risk_factors
 
     """Auto-BLOCK ops cards must include humanized risk factors."""
     monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")
@@ -240,6 +238,7 @@ async def test_deny_without_profile_uses_ipsession_fingerprint(
         fingerprint_hash=None,
     )
 
+    await drain_alerts()
     app.bot.send_message.assert_awaited()
     text = app.bot.send_message.await_args.kwargs["text"]
     assert "Signals:" in text

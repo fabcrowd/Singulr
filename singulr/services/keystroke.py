@@ -9,8 +9,11 @@ from singulr.services.hashing import hash_payload
 from singulr.services.keystroke_validation import (
     extract_flight_times,
     flight_coefficient_of_variation,
+    gap_flights,
     typing_duration_ms,
 )
+
+MIN_RHYTHM_POSITIONS = 20
 
 
 def rhythm_vector(keystrokes: list[dict[str, Any]], max_len: int = 64) -> list[float]:
@@ -64,7 +67,7 @@ def build_keystroke_profile(
         "error_count": error_count,
         "hold_avg": sum(hold_times) / len(hold_times) if hold_times else None,
         "flight_avg": sum(flights) / len(flights) if flights else None,
-        "flight_cv": flight_coefficient_of_variation(flights),
+        "flight_cv": flight_coefficient_of_variation(gap_flights(flights)),
         "duration_ms": typing_duration_ms(keystrokes),
         "keystroke_count": len(keystrokes),
     }
@@ -78,13 +81,47 @@ def build_keystroke_profile(
     return profile
 
 
+def _same_input_kind(profile_a: dict[str, Any], profile_b: dict[str, Any]) -> bool:
+    """True when two profiles share a device type and capture method."""
+    return profile_a.get("device_type") == profile_b.get("device_type") and profile_a.get(
+        "capture_method", "key_events"
+    ) == profile_b.get("capture_method", "key_events")
+
+
+def comparable_rhythm_similarity(
+    profile_a: dict[str, Any], profile_b: dict[str, Any]
+) -> float | None:
+    """Pearson correlation of log rhythm gaps, or None when not comparable."""
+    if not _same_input_kind(profile_a, profile_b):
+        return None
+    pairs = [
+        (math.log(x), math.log(y))
+        for x, y in zip(
+            profile_a.get("rhythm") or [], profile_b.get("rhythm") or [], strict=False
+        )
+        if x > 0 and y > 0
+    ]
+    if len(pairs) < MIN_RHYTHM_POSITIONS:
+        return None
+    mean_a = sum(x for x, _ in pairs) / len(pairs)
+    mean_b = sum(y for _, y in pairs) / len(pairs)
+    spread_a = math.sqrt(sum((x - mean_a) ** 2 for x, _ in pairs))
+    spread_b = math.sqrt(sum((y - mean_b) ** 2 for _, y in pairs))
+    if spread_a == 0 or spread_b == 0:
+        return None
+    covariance = sum((x - mean_a) * (y - mean_b) for x, y in pairs)
+    return covariance / (spread_a * spread_b)
+
+
+def rhythm_similarity(profile_a: dict[str, Any], profile_b: dict[str, Any]) -> float:
+    """Rhythm correlation used by the engine; 0.0 when the profiles are not comparable."""
+    score = comparable_rhythm_similarity(profile_a, profile_b)
+    return 0.0 if score is None else score
+
+
 def keystroke_similarity(profile_a: dict[str, Any], profile_b: dict[str, Any]) -> float:
     """Compare two keystroke profiles; device types must match for fair comparison."""
-    if profile_a.get("device_type") != profile_b.get("device_type"):
-        return 0.0
-    if profile_a.get("capture_method", "key_events") != profile_b.get(
-        "capture_method", "key_events"
-    ):
+    if not _same_input_kind(profile_a, profile_b):
         return 0.0
     vec_a = profile_a.get("rhythm") or []
     vec_b = profile_b.get("rhythm") or []

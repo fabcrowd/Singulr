@@ -11,5 +11,11 @@ PENDING_DM = (
     "Verification under review — once completed, you will receive a notification in Telegram DMs."
 )
 APPROVE_DM = "You're in! Tap below to open the channel."
-RESTRICTED_DM = "This verification could not be completed."
+# Sent before a join request is approved, so they promise nothing.
+PASSED_DM = "You passed the check."
+ADMIN_APPROVED_DM = "An admin approved your request."
+ADMIT_FAILED_DM = "I could not let you in yet. The admins have been told and will sort it out."
+APPEAL_HINT = "If you think this is a mistake, send /appeal to me in a private chat."
+RESTRICTED_DM = f"This verification could not be completed. {APPEAL_HINT}"
+CHAT_UNAVAILABLE_DM = "Your request to join could not be completed."
 JOIN_DM_TEMPLATE = "Finish joining **{channel_name}**:\n\n[Complete verification]({verify_url})"

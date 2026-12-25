@@ -28,6 +28,10 @@ async def test_start_command_sends_verify_url(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("CHANNEL_ID", "100")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://singulr.example")
     get_settings.cache_clear()
+    # The user has asked to join chat 100 recently.
+    monkeypatch.setattr(
+        "singulr.bot.handlers._own_verification_chats", AsyncMock(return_value={100})
+    )
 
     user = User(id=5001, is_bot=False, first_name="Test")
     chat = Chat(id=5001, type=ChatType.PRIVATE)
@@ -59,6 +63,8 @@ async def test_apply_verification_decision_approve_grants_access(
     """Approve decision grants channel access and notifies the user."""
     grant_access = AsyncMock()
     notify = AsyncMock()
+    letting_in = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
     log_channel = AsyncMock()
     log_ops = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant_access)
@@ -76,19 +82,23 @@ async def test_apply_verification_decision_approve_grants_access(
     )
 
     grant_access.assert_awaited_once_with(app, 100, 5002)
-    notify.assert_awaited_once_with(app, 5002, approved=True, channel_id=100)
+    letting_in.assert_awaited_once_with(app, 100, 5002, by_admin=False, with_link=True)
+    notify.assert_not_awaited()
     log_channel.assert_awaited_once()
-    log_ops.assert_awaited_once()
+    log_ops.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
-async def test_apply_verification_decision_flag_holds_without_ban(
+async def test_apply_verification_decision_flag_admits_without_ban(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Flag decision logs elevated risk and holds the user without banning."""
+    """Flag decision admits the user and sends the admins a note without banning."""
     ban_member = AsyncMock()
     grant_access = AsyncMock()
     notify = AsyncMock()
+    letting_in = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
     log_channel = AsyncMock()
     log_ops = AsyncMock()
     monkeypatch.setattr("singulr.bot.handlers.ban_member", ban_member)
@@ -109,24 +119,24 @@ async def test_apply_verification_decision_flag_holds_without_ban(
     )
 
     ban_member.assert_not_awaited()
-    grant_access.assert_not_awaited()
-    notify.assert_awaited_once()
-    assert notify.await_args.kwargs.get("held") is True
+    grant_access.assert_awaited_once_with(app, 100, 5003)
+    letting_in.assert_awaited_once_with(app, 100, 5003, by_admin=False, with_link=True)
+    notify.assert_not_awaited()
     log_channel.assert_awaited_once()
     log_ops.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 @patch("singulr.bot.handlers.send_verification_dm", new_callable=AsyncMock)
-@patch("singulr.bot.handlers.restrict_member", new_callable=AsyncMock)
 @patch("singulr.bot.handlers.get_channel_title", new_callable=AsyncMock, return_value="Singulr")
-async def test_on_join_request_restricts_and_dms_verify_link(
+@patch("singulr.bot.handlers.active_account_ban", new_callable=AsyncMock, return_value=None)
+async def test_on_join_request_dms_verify_link(
+    mock_ban: AsyncMock,
     mock_title: AsyncMock,
-    mock_restrict: AsyncMock,
     mock_dm: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Join request restricts the member and sends a verification DM."""
+    """Join request sends a verification DM and restricts nobody."""
     monkeypatch.setenv("CHANNEL_ID", "-100200")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://singulr.example")
     get_settings.cache_clear()
@@ -134,7 +144,7 @@ async def test_on_join_request_restricts_and_dms_verify_link(
     user = User(id=5004, is_bot=False, first_name="Joiner")
     request = MagicMock()
     request.from_user = user
-    request.chat = Chat(id=-100200, type=ChatType.CHANNEL)
+    request.chat = Chat(id=-100200, type=ChatType.SUPERGROUP)
     update = MagicMock()
     update.chat_join_request = request
     context = MagicMock()
@@ -154,7 +164,7 @@ async def test_on_join_request_restricts_and_dms_verify_link(
         ) as create:
             await on_join_request(update, context)
 
-    mock_restrict.assert_awaited_once_with(context.application, -100200, 5004)
+    context.application.bot.restrict_chat_member.assert_not_called()
     mock_dm.assert_awaited_once()
     assert "join-tok" in mock_dm.await_args.args[2]
     assert create.await_args.kwargs["join_has_profile_photo"] is False
@@ -165,6 +175,10 @@ async def test_start_command_handles_token_rate_limit(monkeypatch: pytest.Monkey
     """/start replies gracefully when the user exceeds the token quota."""
     monkeypatch.setenv("CHANNEL_ID", "100")
     get_settings.cache_clear()
+    # The user has asked to join chat 100 recently.
+    monkeypatch.setattr(
+        "singulr.bot.handlers._own_verification_chats", AsyncMock(return_value={100})
+    )
 
     user = User(id=5005, is_bot=False, first_name="Test")
     chat = Chat(id=5005, type=ChatType.PRIVATE)

@@ -10,9 +10,9 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from singulr.config import VERIFICATION_SENTENCE
+from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.models import Ban, Profile, VerificationToken
-from singulr.services.hashing import hash_fingerprint
+from singulr.services.hashing import hash_fingerprint, hash_ip
 from singulr.services.blockchain import ChainUnavailableError
 from singulr.services.matching import Decision, MatchResult
 from singulr.services.tokens import create_token
@@ -52,8 +52,7 @@ def _submit_body(
         "privacy_accepted": privacy_accepted,
         "challenge_proof": challenge_proof,
     }
-    if env_flags is not None:
-        body["env_flags"] = env_flags
+    body["env_flags"] = env_flags if env_flags is not None else {}
     return body
 
 
@@ -89,12 +88,13 @@ async def test_precheck_blocks_banned_fingerprint_new_account(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Precheck blocks evasion: new user id but known banned device fingerprint."""
+    """Precheck blocks evasion: new user id, banned device fingerprint and IP."""
     visitor_id = "evasion-device-fingerprint"
     banned_fp = hash_fingerprint(visitor_id)
     db_session.add(
         Ban(
             telegram_user_id=9001,
+            ip_hash=hash_ip("127.0.0.1"),
             fingerprint_hash=banned_fp,
             reason="prior_ban",
         )
@@ -169,8 +169,8 @@ async def test_precheck_honors_trusted_proxy_for_client_ip(
 ) -> None:
     """X-Forwarded-For is used only when the direct peer is a trusted proxy."""
     mock_allow.return_value = True
-    token = await create_token(db_session, telegram_user_id=114, channel_id=42)
-    body = {"token": token, "visitor_id": "visitor-proxy"}
+    # A guessed link: only requests without a valid one are limited by address.
+    body = {"token": "guessed", "visitor_id": "visitor-proxy"}
     headers = {"X-Forwarded-For": "203.0.113.55"}
 
     with patch("singulr.api.verify.get_settings") as mock_settings:
@@ -326,7 +326,7 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Uniform keystroke rhythm is flagged as synthetic."""
+    """Uniform keystroke rhythm is held as synthetic (R9c)."""
     token = await create_token(db_session, telegram_user_id=229, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -341,9 +341,10 @@ async def test_submit_flags_synthetic_keystroke_rhythm(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "flag"
+    assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["decision"] == "pending"
     assert "synthetic_keystroke" in notify_payload.get("risk_factors", [])
 
 
@@ -354,7 +355,7 @@ async def test_submit_flags_too_fast_typing(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Very fast typing sessions are flagged."""
+    """Very fast typing sessions are held."""
     token = await create_token(db_session, telegram_user_id=230, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -369,9 +370,10 @@ async def test_submit_flags_too_fast_typing(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "flag"
+    assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["decision"] == "pending"
     assert "too_fast_verify" in notify_payload.get("risk_factors", [])
 
 
@@ -382,7 +384,7 @@ async def test_submit_rejects_reused_token(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Second submit with the same token returns link_expired (410)."""
+    """Second submit with the same token returns link_used (410)."""
     token = await create_token(db_session, telegram_user_id=223, channel_id=42)
     proof = await challenge_proof_for(api_client, token)
 
@@ -398,7 +400,7 @@ async def test_submit_rejects_reused_token(
     )
     assert second.status_code == 410
     detail = second.json()["detail"]
-    assert detail["code"] == "link_expired"
+    assert detail["code"] == "link_used"
     assert "channel_url" in detail
 
 
@@ -474,7 +476,7 @@ async def test_precheck_returns_channel_context_for_used_token(
 
     assert response.status_code == 410
     detail = response.json()["detail"]
-    assert detail["code"] == "link_expired"
+    assert detail["code"] == "link_used"
     assert detail["channel_title"] == "Singulr-test-main"
     assert detail["channel_url"] == "https://t.me/c/4328894858"
 
@@ -622,8 +624,11 @@ async def test_reverify_updates_legacy_profile_channel(
     _mock_notify: AsyncMock,
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Re-verification backfills channel_id on profiles created before channel scoping."""
+    monkeypatch.setenv("CHANNEL_ID", "-1002000000222")
+    get_settings.cache_clear()
     db_session.add(
         Profile(
             telegram_user_id=335,
@@ -649,6 +654,7 @@ async def test_reverify_updates_legacy_profile_channel(
     assert profile is not None
     await db_session.refresh(profile)
     assert profile.channel_id == -1002000000222
+    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -684,7 +690,7 @@ async def test_submit_flags_env_anomaly_when_webdriver(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Submit flags env_anomaly when navigator.webdriver is reported."""
+    """Submit holds and records env_anomaly when navigator.webdriver is reported."""
     token = await create_token(db_session, telegram_user_id=555, channel_id=99)
     proof = await challenge_proof_for(api_client, token)
 
@@ -699,9 +705,10 @@ async def test_submit_flags_env_anomaly_when_webdriver(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["decision"] == "flag"
+    assert body["decision"] == "pending"
     mock_notify.assert_awaited_once()
     notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["decision"] == "pending"
     assert any("env_anomaly" in factor for factor in notify_payload["risk_factors"])
 
 

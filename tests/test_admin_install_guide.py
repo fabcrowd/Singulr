@@ -11,16 +11,22 @@ from singulr.bot.handlers import start_command
 from singulr.bot.tenant_reset import help_command
 
 
-def test_admin_install_guide_lists_three_chats_and_approval() -> None:
-    """Install guide teaches the multi-tenant path any group admin can follow."""
+def test_admin_install_guide_needs_one_chat() -> None:
+    """One chat and one tap install the bot; the other chats are optional."""
     text = admin_install_guide_text(bot_username="singulr_bot")
-    assert "Protected channel" in text
-    assert "Admin alerts" in text
-    assert "Log" in text
-    assert "Request admin approval" in text
-    assert "/setup" in text
-    assert "/security" in text
-    assert "@singulr_bot" in text
+    assert text.startswith("Install me in your chat\n")
+    assert "1. Add @singulr_bot as an administrator of the chat you want to protect." in text
+    assert "2. I will message you here. Tap Protect this chat." in text
+    assert "3. Share the invite link I give you." in text
+    assert "That is all you need. Anything that needs your decision comes to you here." in text
+    optional = text.split("Optional, any time:")[1]
+    for word in ("Alerts group", "Log chat", "/security", "Balanced"):
+        assert word in optional
+    assert "Commands: /setup, /security, /held, /help" in text
+    assert "Mention @singulr_bot there" in text
+    for gone in ("three chats", "Members:", "/start", "audit"):
+        assert gone not in text
+    assert len(text) < 4096
 
 
 @pytest.mark.asyncio
@@ -40,9 +46,9 @@ async def test_help_includes_install_guide() -> None:
 
     message.reply_text.assert_awaited_once()
     text = message.reply_text.await_args.args[0]
-    assert "How to install" in text or "Install Singulr" in text
-    assert "Protected channel" in text
-    assert "Request admin approval" in text
+    assert "Install me in your chat" in text
+    assert "Tap Protect this chat" in text
+    assert "policy" not in text
 
 
 @pytest.mark.asyncio
@@ -78,6 +84,5 @@ async def test_start_with_no_channels_sends_install_guide(
 
     message.reply_text.assert_awaited_once()
     text = message.reply_text.await_args.args[0]
-    assert "Protected channel" in text
-    assert "Request admin approval" in text
+    assert text == admin_install_guide_text(bot_username="singulr_bot")
     assert "not fully configured" not in text.lower()

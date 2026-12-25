@@ -9,6 +9,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
 from telegram.ext import ContextTypes
 
+from singulr.bot.callbacks import answer_callback
 from singulr.bot.chat_setup import ROLE_CHANNEL, _user_administers_chat, user_can_remove_channel_install
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
@@ -105,11 +106,13 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await message.reply_text(
         f"{guide}\n\n"
         "Other commands:\n"
-        "• /setup — link chats / install status\n"
-        "• /security — verification policy\n"
+        "• /setup — see how your chats are set up\n"
+        "• /security — change how careful I am\n"
+        "• /held — see who is waiting for your decision\n"
         "• /reset — remove your installs (asks for confirmation)\n"
         "• /cancel — exit the /security wizard\n"
         "• /help — show this message again\n"
+        "• /appeal — banned by mistake? Ask the admins to look again\n"
         "• /start — member verification link (after a channel is installed)"
     )
 
@@ -204,7 +207,7 @@ async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     query = update.callback_query
     if not query or not query.data or not query.from_user:
         return
-    await query.answer()
+    await answer_callback(query)
     if not query.message or query.message.chat.type != ChatType.PRIVATE:
         return
 

@@ -61,7 +61,13 @@ function showExpiredLink(detail) {
     (detail && typeof detail === "object" && detail.message) ||
     "This verification link is no longer valid.";
 
-  if (channelTitle) {
+  const used = detail?.code === "link_used";
+  $("expired-title").textContent = used ? "Link already used" : "Link expired";
+
+  if (used) {
+    // The message already says what to do next.
+    $("expired-instructions").textContent = "";
+  } else if (channelTitle) {
     $("expired-instructions").textContent =
       `Return to ${channelTitle} in Telegram and request to join again. The bot will send a new verification link to your DMs.`;
   } else {
@@ -83,13 +89,32 @@ function showExpiredLink(detail) {
 
 
 
+const RATE_LIMIT_MESSAGE =
+  "Too many attempts from your network. Wait a minute, then reload this page.";
+const SERVER_ERROR_MESSAGE =
+  "Something went wrong on our side. Reload this page in a moment; your link is still valid.";
+// A failed submit may or may not have spent the link; retrying shows which.
+const SUBMIT_SERVER_ERROR_MESSAGE =
+  "Something went wrong on our side. Tap Continue to try again.";
+
+function showError(message) {
+  $("error-text").textContent = message;
+  show("error");
+}
+
 async function handlePrecheckFailure(res) {
   const detail = await readErrorDetail(res);
   if (isLinkExpiredDetail(detail, res.status)) {
     showExpiredLink(detail);
     return true;
   }
-  show("blocked");
+  if (res.status === 429) {
+    showError(RATE_LIMIT_MESSAGE);
+  } else if (res.status >= 500) {
+    showError(SERVER_ERROR_MESSAGE);
+  } else {
+    showError("This page could not check your link. Reload it, or request to join again in Telegram.");
+  }
   return true;
 }
 
@@ -740,6 +765,8 @@ async function submit(session) {
       } else if (detail && typeof detail === "object" && detail.message) {
         msg = String(detail.message);
       }
+      if (res.status === 429) msg = RATE_LIMIT_MESSAGE;
+      if (res.status >= 500) msg = SUBMIT_SERVER_ERROR_MESSAGE;
       $("match-hint").textContent = msg;
       $("match-hint").className = "hint match-bad";
       $("submit").disabled = false;
@@ -754,13 +781,16 @@ async function submit(session) {
       }, 1200);
     } else if (result.decision === "pending" || result.decision === "flag") {
       show("pending");
+    } else if (result.decision === "unavailable") {
+      show("error");
+      $("error-text").textContent = "This verification could not be completed.";
     } else {
       show("blocked");
     }
   } catch (err) {
     console.error("verify submit failed", err);
     $("match-hint").textContent =
-      "Could not submit verification. Refresh the page and try again.";
+      `Could not submit verification. ${SUBMIT_SERVER_ERROR_MESSAGE}`;
     $("match-hint").className = "hint match-bad";
     $("submit").disabled = false;
   }
@@ -782,7 +812,14 @@ async function main() {
 
 
 
-  const session = await loadFingerprint();
+  let session = null;
+  try {
+    session = await loadFingerprint();
+  } catch (err) {
+    console.error("verify precheck failed", err);
+    showError(SERVER_ERROR_MESSAGE);
+    return;
+  }
 
   if (!session) return;
 

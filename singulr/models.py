@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -63,17 +63,19 @@ class IdentityMergeLog(Base):
 
 
 class Profile(Base):
-    """Verified member profile — one row per (telegram_user_id, device_type)."""
+    """One person on one device type in one chat."""
 
     __tablename__ = "profiles"
     __table_args__ = (
-        UniqueConstraint("telegram_user_id", "device_type", name="uq_profiles_user_device"),
+        UniqueConstraint(
+            "telegram_user_id", "device_type", "channel_id", name="uq_profiles_user_device_chat"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    # Channel the profile was verified for; NULL on rows predating channel scoping
-    # (alert routing then falls back to the primary tenant).
+    # The chat this record is about; NULL on rows predating channel scoping
+    # (they belong to the primary tenant).
     channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Internal person cluster; NULL until first resolution/backfill.
     identity_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -86,13 +88,49 @@ class Profile(Base):
     username_snapshot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     display_name_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="approved")
+    # When the person was last held here; NULL rows count from created_at.
+    held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When an admin really received word that this person waits; empty until then.
+    announced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WaitingPerson(Base):
+    """A person who waits for an admin and has no profile: no link, or asked too late."""
+
+    __tablename__ = "waiting_people"
+    __table_args__ = (
+        UniqueConstraint("telegram_user_id", "channel_id", name="uq_waiting_people_user_chat"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(16))
+    # As shown when the person was recorded.
+    name: Mapped[str] = mapped_column(String(256), default="")
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    announced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Ban(Base):
     """Local ban registry mirrored to chain when configured."""
 
     __tablename__ = "bans"
+    # Each community holds its own record for a fingerprint and account: identical
+    # phones share a fingerprint, and each banned account keeps its own evidence.
+    __table_args__ = (
+        Index(
+            "uq_bans_fingerprint_channel_user",
+            "fingerprint_hash",
+            "channel_id",
+            "telegram_user_id",
+            unique=True,
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
@@ -101,7 +139,7 @@ class Ban(Base):
     # Whether this ban participates in cross-channel intel (snapshot of the
     # channel's sharing setting at ban time). Legacy rows default to shared.
     shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
-    fingerprint_hash: Mapped[str] = mapped_column(String(66), unique=True, index=True)
+    fingerprint_hash: Mapped[str] = mapped_column(String(66), index=True)
     device_token_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     stylometry_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     ip_hash: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)

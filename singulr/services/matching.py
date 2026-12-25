@@ -6,10 +6,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
+from singulr.domain.ban_taxonomy import BanSeverity
 from singulr.models import Ban, IPSession, Profile, VerificationToken
 from singulr.services.automation_score import (
     compute_automation_signals,
@@ -24,24 +25,32 @@ from singulr.services.channel_policy import (
     get_effective_channel_policy,
 )
 from singulr.services.join_velocity import join_burst_risk_factor, peek_join_velocity
-from singulr.services.keystroke import keystroke_similarity
+from singulr.services.keystroke import MIN_RHYTHM_POSITIONS, comparable_rhythm_similarity
 from singulr.services.keystroke_validation import keystroke_risk_factors_from_profile
 from singulr.services.network_reputation import (
     compute_network_score,
     network_decision_from_score,
 )
 from singulr.services.reinstatement import is_ban_blocking
+from singulr.services.reverification import MEMBER_STATUSES
 from singulr.services.social_profile import (
+    ROLE_WORD_SCORE,
     SocialProfileContext,
     SocialProfileProviderError,
     analyze_social_profile,
 )
-from singulr.services.stylometry import stylometry_similarity
 
 ENV_ANOMALY_RISK = 20
 # Chain outage is fail-open by owner decision (2026-07-05): the user proceeds
 # through local checks, but the factor must surface in admin output.
 CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
+
+# How long an IP match with a ban of this community counts.
+IP_BAN_SCORE_MAX_AGE_DAYS = 30
+RECENT_IP_BAN_MAX_AGE_DAYS = 7
+# Members needed, and compared at most, before typing rhythm can rank a ban first.
+RHYTHM_MIN_MEMBERS = 20
+RHYTHM_MAX_MEMBERS = 40
 
 
 async def _prior_rejections(
@@ -57,22 +66,18 @@ async def _prior_rejections(
     """
     settings = get_settings()
     cutoff = datetime.now(UTC) - timedelta(days=settings.attempt_intel_window_days)
-    channels = (
-        (
-            await session.execute(
-                select(IPSession.channel_id).where(
-                    IPSession.fingerprint_hash == fingerprint_hash,
-                    IPSession.action.in_(["block", "pending"]),
-                    IPSession.channel_id != channel_id,
-                    IPSession.shared.is_(True),
-                    IPSession.timestamp >= cutoff,
-                )
+    row = (
+        await session.execute(
+            select(func.count(), func.count(func.distinct(IPSession.channel_id))).where(
+                IPSession.fingerprint_hash == fingerprint_hash,
+                IPSession.action.in_(["block", "pending"]),
+                IPSession.channel_id != channel_id,
+                IPSession.shared.is_(True),
+                IPSession.timestamp >= cutoff,
             )
         )
-        .scalars()
-        .all()
-    )
-    return len(channels), len(set(channels))
+    ).one()
+    return row[0], row[1]
 
 
 async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> list[str]:
@@ -88,6 +93,28 @@ async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> 
     ][:3]
 
 
+def _worst_ban_per_community(bans: list[Ban], policy: EffectivePolicy) -> list[dict]:
+    """Category and severity of each community's most severe blocking ban.
+
+    A community counts once, however many of its accounts share the fingerprint.
+    """
+    ranks = [severity.value for severity in BanSeverity]
+
+    def weight(meta: dict) -> tuple[int, int]:
+        rank = ranks.index(meta["severity"]) if meta["severity"] in ranks else -1
+        return rank, compute_network_score([meta], policy=policy)
+
+    worst: dict[int | None, dict] = {}
+    for ban in bans:
+        if not is_ban_blocking(ban):
+            continue
+        meta = {"category": ban.category, "severity": ban.severity}
+        kept = worst.get(ban.channel_id)
+        if kept is None or weight(meta) > weight(kept):
+            worst[ban.channel_id] = meta
+    return list(worst.values())
+
+
 def _ban_visibility(channel_id: int | None) -> list:
     """Filters restricting bans to those visible to the joining channel.
 
@@ -99,13 +126,58 @@ def _ban_visibility(channel_id: int | None) -> list:
     return [or_(Ban.shared.is_(True), Ban.channel_id == channel_id)]
 
 
+def _own_ban(channel_id: int | None) -> list:
+    """Filters for bans of this community: its own, a trusted channel's or the operator's.
+
+    A ban without a channel (NULL or 0) was made by the operator. Callers without
+    channel context treat every ban as their own.
+    """
+    if channel_id is None:
+        return []
+    trusted = get_settings().trusted_channel_id_list
+    return [
+        or_(
+            Ban.channel_id == channel_id,
+            Ban.channel_id.is_(None),
+            Ban.channel_id.in_([0, *trusted]),
+        )
+    ]
+
+
+async def active_account_ban(
+    session: AsyncSession, telegram_user_id: int, channel_id: int | None
+) -> Ban | None:
+    """R1: the active ban of this community on this account, if there is one."""
+    return await session.scalar(
+        select(Ban).where(
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.status == "active",
+            *_ban_visibility(channel_id),
+            *_own_ban(channel_id),
+        )
+    )
+
+
+async def is_own_ban(session: AsyncSession, ban_id: int, channel_id: int) -> bool:
+    """True when the ban record belongs to this community."""
+    found = await session.scalar(select(Ban.id).where(Ban.id == ban_id, *_own_ban(channel_id)))
+    return found is not None
+
+
 class Decision(str, Enum):
-    """Verification outcome."""
+    """Verification outcome.
+
+    APPROVE admits, FLAG admits with a note to the admins, PENDING holds the
+    join request and BLOCK denies it.
+    """
 
     APPROVE = "approve"
     FLAG = "flag"
     PENDING = "pending"
     BLOCK = "block"
+
+
+_SEVERITY = {Decision.APPROVE: 0, Decision.FLAG: 1, Decision.PENDING: 2, Decision.BLOCK: 3}
 
 
 @dataclass
@@ -127,13 +199,19 @@ def _env_anomaly_detected(env_flags: dict | None) -> bool:
     return bool(env_flags.get("webdriver") or env_flags.get("headless_ua"))
 
 
-def _is_ban_evasion_match(ban: Ban | None, telegram_user_id: int) -> bool:
-    """True when similarity links a new user to a banned identity."""
-    if ban is None:
-        return False
-    if ban.telegram_user_id is None:
-        return True
-    return ban.telegram_user_id != telegram_user_id
+def _preset(policy: EffectivePolicy) -> str:
+    """Column of the rule table; an unknown preset behaves as balanced."""
+    if policy.security_preset in ("open", "strict"):
+        return policy.security_preset
+    return "balanced"
+
+
+def _banned_within(ban: Ban, days: int) -> bool:
+    """True when the ban was created at most ``days`` ago."""
+    banned_at = ban.banned_at
+    if banned_at.tzinfo is None:
+        banned_at = banned_at.replace(tzinfo=UTC)
+    return banned_at >= datetime.now(UTC) - timedelta(days=days)
 
 
 async def _resolve_effective_policy(
@@ -167,38 +245,80 @@ async def _resolve_effective_policy(
     )
 
 
-def _ban_evasion_result(
+async def _rhythm_ranks_ban_first(
+    session: AsyncSession,
     *,
-    score: float,
-    score_label: str,
-    matched_ban: Ban | None,
-    policy: EffectivePolicy,
-    factors: list[str],
-    keystroke_score: float | None = None,
-    stylometry_score: float | None = None,
-) -> MatchResult | None:
-    """Map similarity score to BLOCK or PENDING for ban-evasion cases."""
-    if score >= policy.ban_evasion_auto_deny_threshold:
-        factors.append(f"{score_label}:{score:.2f}")
-        return MatchResult(
-            Decision.BLOCK,
-            f"Ban evasion — high {score_label.replace('_', ' ')}",
-            factors,
-            matched_ban_id=matched_ban.id if matched_ban else None,
-            keystroke_score=keystroke_score,
-            stylometry_score=stylometry_score,
+    ban: Ban,
+    keystroke_profile: dict,
+    telegram_user_id: int,
+) -> bool:
+    """True when the joiner types more like the banned identity than like any member.
+
+    Only call this for a ban already linked to the joiner by IP or fingerprint.
+    """
+    if ban.telegram_user_id is None:
+        filters = [
+            and_(Profile.fingerprint_hash == ban.fingerprint_hash, Profile.status == "banned")
+        ]
+    else:
+        identity_ids = (
+            await session.scalars(
+                select(Profile.identity_id).where(
+                    Profile.telegram_user_id == ban.telegram_user_id,
+                    Profile.identity_id.is_not(None),
+                )
+            )
+        ).all()
+        filters = [Profile.telegram_user_id == ban.telegram_user_id]
+        if identity_ids:
+            filters.append(Profile.identity_id.in_(identity_ids))
+    banned = (await session.scalars(select(Profile).where(or_(*filters)))).all()
+    ban_scores = [
+        score
+        for profile in banned
+        if (
+            score := comparable_rhythm_similarity(
+                keystroke_profile, profile.keystroke_profile or {}
+            )
         )
-    if score >= policy.local_similarity_flag_threshold:
-        factors.append(f"{score_label}:{score:.2f}")
-        return MatchResult(
-            Decision.PENDING,
-            f"Possible ban evasion — {score_label.replace('_', ' ')}",
-            factors,
-            matched_ban_id=matched_ban.id if matched_ban else None,
-            keystroke_score=keystroke_score,
-            stylometry_score=stylometry_score,
+        is not None
+    ]
+    if not ban_scores:
+        return False
+    best_ban_score = max(ban_scores)
+
+    excluded = {profile.telegram_user_id for profile in banned} | {telegram_user_id}
+    if ban.telegram_user_id is not None:
+        excluded.add(ban.telegram_user_id)
+    stored = Profile.keystroke_profile
+    # A person has a row in each chat: only their newest comparable one is in the pool.
+    one_per_person = (
+        select(func.max(Profile.id))
+        .where(
+            Profile.status.in_(MEMBER_STATUSES),
+            Profile.device_type == keystroke_profile.get("device_type"),
+            Profile.telegram_user_id.not_in(excluded),
+            func.coalesce(stored["capture_method"].as_string(), "key_events")
+            == keystroke_profile.get("capture_method", "key_events"),
+            stored["keystroke_count"].as_integer() >= MIN_RHYTHM_POSITIONS,
         )
-    return None
+        .group_by(Profile.telegram_user_id)
+    )
+    members = await session.scalars(
+        select(Profile)
+        .where(Profile.id.in_(one_per_person))
+        .order_by(Profile.created_at.desc(), Profile.id.desc())
+        .limit(RHYTHM_MAX_MEMBERS)
+    )
+    compared = 0
+    for member in members:
+        score = comparable_rhythm_similarity(keystroke_profile, member.keystroke_profile or {})
+        if score is None:
+            continue
+        if score >= best_ban_score:
+            return False
+        compared += 1
+    return compared >= RHYTHM_MIN_MEMBERS
 
 
 async def check_ip_velocity(session: AsyncSession, ip_hash: str) -> bool:
@@ -229,12 +349,23 @@ async def check_known_bad(
     token_row: VerificationToken | None = None,
     social_context: SocialProfileContext | None = None,
     device_token_hash: str | None = None,
+    fingerprint_weak: bool = False,
 ) -> MatchResult:
-    """Run tiered checks: exact bans, fingerprint, device token, IP, keystroke/stylometry."""
+    """Apply the rule table in tests/e2e/EXPECTATIONS.md; the strongest outcome wins.
+
+    ``fingerprint_weak`` marks the fallback id that many people share: it cannot deny
+    on its own, and a ban of it counts as shared with members.
+    ``fingerprint_confidence`` comes from the client and changes no decision.
+    Writing style alone decides nothing, so ``stylometry_vector`` is not used.
+    """
     effective_policy = await _resolve_effective_policy(
         session, channel_id=channel_id, policy=policy
     )
+    preset = _preset(effective_policy)
+    # The column for evidence from outside this community (R10).
+    foreign_decision = Decision.FLAG if preset == "open" else Decision.PENDING
     factors: list[str] = []
+    outcomes: list[tuple[Decision, str, int | None]] = []
     attempt_count = 0
     ip_ban: Ban | None = None
     ip_velocity = False
@@ -245,14 +376,11 @@ async def check_known_bad(
             factors.append(burst_factor)
 
     visibility = _ban_visibility(channel_id)
+    own = _own_ban(channel_id)
+    active = [Ban.status == "active", *visibility]
 
-    ban_by_user = await session.scalar(
-        select(Ban).where(
-            Ban.telegram_user_id == telegram_user_id,
-            Ban.status == "active",
-            *visibility,
-        )
-    )
+    # R1
+    ban_by_user = await active_account_ban(session, telegram_user_id, channel_id)
     if ban_by_user:
         return MatchResult(
             Decision.BLOCK,
@@ -261,38 +389,10 @@ async def check_known_bad(
             matched_ban_id=ban_by_user.id,
         )
 
-    ban_by_fp = await session.scalar(
-        select(Ban).where(
-            Ban.fingerprint_hash == fingerprint_hash,
-            Ban.status == "active",
-            *visibility,
-        )
-    )
-    if ban_by_fp:
-        if (
-            fingerprint_confidence is not None
-            and fingerprint_confidence < 0.70
-        ):
-            return MatchResult(
-                Decision.PENDING,
-                "Low-confidence device fingerprint matches a ban",
-                ["low_confidence_fingerprint_match"],
-                matched_ban_id=ban_by_fp.id,
-            )
-        return MatchResult(
-            Decision.BLOCK,
-            "Known banned device fingerprint",
-            ["exact_fingerprint_match"],
-            matched_ban_id=ban_by_fp.id,
-        )
-
+    # R2
     if device_token_hash:
         ban_by_token = await session.scalar(
-            select(Ban).where(
-                Ban.device_token_hash == device_token_hash,
-                Ban.status == "active",
-                *visibility,
-            )
+            select(Ban).where(Ban.device_token_hash == device_token_hash, *active, *own)
         )
         if ban_by_token:
             return MatchResult(
@@ -302,43 +402,132 @@ async def check_known_bad(
                 matched_ban_id=ban_by_token.id,
             )
 
-    approved_other = await session.scalar(
-        select(Profile).where(
-            Profile.status == "approved",
-            Profile.telegram_user_id != telegram_user_id,
-            or_(
-                Profile.fingerprint_hash == fingerprint_hash,
-                *(
-                    [Profile.device_token_hash == device_token_hash]
-                    if device_token_hash
-                    else []
-                ),
-            ),
+    # R3
+    # Several own rows can hold it (this chat, a trusted one, the operator); the one
+    # with the joiner's IP address is the one that counts.
+    bans_by_fp = (
+        await session.scalars(
+            select(Ban)
+            .where(Ban.fingerprint_hash == fingerprint_hash, *active, *own)
+            .order_by(Ban.id)
         )
+    ).all()
+    ban_by_fp = next(
+        (ban for ban in bans_by_fp if ip_hash and ban.ip_hash == ip_hash),
+        bans_by_fp[0] if bans_by_fp else None,
     )
-    if approved_other:
-        factors.append("multi_account_fingerprint")
+    same_ip = bool(ban_by_fp and ip_hash and ban_by_fp.ip_hash == ip_hash)
+    if same_ip and not fingerprint_weak:
         return MatchResult(
-            Decision.PENDING,
-            "Device already linked to another approved account",
-            factors,
+            Decision.BLOCK,
+            "Known banned device fingerprint and IP address",
+            ["exact_fingerprint_match", "ip_hash_match"],
+            matched_ban_id=ban_by_fp.id,
         )
 
+    # R4a / R4b
+    shared_with_member = False
+    if ban_by_fp:
+        factors.append("exact_fingerprint_match")
+        if same_ip:
+            outcomes.append(
+                (
+                    Decision.PENDING,
+                    "Fallback fingerprint and IP address match a ban",
+                    ban_by_fp.id,
+                )
+            )
+        member_filters = [
+            Profile.status.in_(MEMBER_STATUSES),
+            Profile.fingerprint_hash == fingerprint_hash,
+            Profile.telegram_user_id != telegram_user_id,
+        ]
+        banned_ids = [b.telegram_user_id for b in bans_by_fp if b.telegram_user_id is not None]
+        if banned_ids:
+            member_filters.append(Profile.telegram_user_id.not_in(banned_ids))
+        member = await session.scalar(select(Profile.id).where(*member_filters).limit(1))
+        shared_with_member = fingerprint_weak or member is not None
+        if not shared_with_member:
+            decision = Decision.FLAG if preset == "open" else Decision.PENDING
+        elif preset == "strict":
+            decision = Decision.PENDING
+        else:
+            decision = Decision.FLAG if preset == "balanced" else Decision.APPROVE
+        outcomes.append((decision, "Device fingerprint matches a ban", ban_by_fp.id))
+
+    # R6 / R7
+    if device_token_hash:
+        member_by_token = await session.scalar(
+            select(Profile.id)
+            .where(
+                Profile.status.in_(MEMBER_STATUSES),
+                Profile.telegram_user_id != telegram_user_id,
+                Profile.device_token_hash == device_token_hash,
+            )
+            .limit(1)
+        )
+    else:
+        member_by_token = None
+    if member_by_token is not None:
+        factors.append("multi_account_fingerprint")
+        outcomes.append(
+            (
+                Decision.FLAG if preset == "open" else Decision.PENDING,
+                "Device already linked to another approved account",
+                None,
+            )
+        )
+    elif not ban_by_fp:
+        member_by_fp = await session.scalar(
+            select(Profile.id)
+            .where(
+                Profile.status.in_(MEMBER_STATUSES),
+                Profile.telegram_user_id != telegram_user_id,
+                Profile.fingerprint_hash == fingerprint_hash,
+            )
+            .limit(1)
+        )
+        if member_by_fp is not None:
+            factors.append("shared_fingerprint_with_member")
+
+    # R10
+    if own:
+        identifiers = [
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.fingerprint_hash == fingerprint_hash,
+        ]
+        if device_token_hash:
+            identifiers.append(Ban.device_token_hash == device_token_hash)
+        foreign_ban = await session.scalar(
+            select(Ban).where(or_(*identifiers), not_(own[0]), *active).limit(1)
+        )
+        if foreign_ban:
+            factors.append(f"other_community_ban:{foreign_ban.category}")
+            outcomes.append((foreign_decision, "Banned by another community", foreign_ban.id))
+
     chain_down = False
+    chain_hit = False
     try:
-        if await chain.is_banned(fingerprint_hash):
+        # Many people share the fallback id, so it is never looked up on chain.
+        if not fingerprint_weak and await chain.is_banned(fingerprint_hash):
+            chain_hit = True
             factors.append("chain_blacklist")
             factors.extend(await _network_origin_factors(chain, fingerprint_hash))
-            return MatchResult(
-                Decision.PENDING,
-                "Cross-channel network history requires review",
-                factors,
-            )
+            # An own-community fingerprint ban is already decided by R4a/R4b.
+            if not ban_by_fp:
+                outcomes.append(
+                    (foreign_decision, "Cross-channel network history requires review", None)
+                )
     except ChainUnavailableError:
         chain_down = True
         factors.append(CHAIN_UNAVAILABLE_FACTOR)
 
-    if not chain_down and effective_policy.network_registry_mode != "off":
+    if (
+        not chain_down
+        and not chain_hit
+        and not fingerprint_weak
+        and effective_policy.network_registry_mode != "off"
+    ):
         try:
             reputation = await chain.get_reputation(fingerprint_hash)
         except ChainUnavailableError:
@@ -347,13 +536,13 @@ async def check_known_bad(
             factors.append(CHAIN_UNAVAILABLE_FACTOR)
         if reputation is not None and reputation["active_bans"] > 0:
             related_bans = (
-                await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
+                await session.scalars(
+                    select(Ban)
+                    .where(Ban.fingerprint_hash == fingerprint_hash, Ban.shared.is_(True))
+                    .order_by(Ban.channel_id, Ban.id)
+                )
             ).all()
-            active_meta = [
-                {"category": ban.category, "severity": ban.severity}
-                for ban in related_bans
-                if is_ban_blocking(ban)
-            ]
+            active_meta = _worst_ban_per_community(related_bans, effective_policy)
             network_score = reputation["score"]
             if active_meta:
                 network_score = max(
@@ -365,13 +554,10 @@ async def check_known_bad(
             )
             if network_outcome in {"block", "pending"}:
                 factors.extend(await _network_origin_factors(chain, fingerprint_hash))
-                return MatchResult(
-                    Decision.PENDING,
-                    "Network reputation review",
-                    factors,
-                )
+                if not ban_by_fp:
+                    outcomes.append((foreign_decision, "Network reputation review", None))
 
-    if channel_id is not None:
+    if channel_id is not None and not fingerprint_weak:
         attempt_count, attempt_channels = await _prior_rejections(
             session,
             fingerprint_hash=fingerprint_hash,
@@ -379,23 +565,34 @@ async def check_known_bad(
         )
         if attempt_count:
             factors.append(f"prior_blocks:{attempt_count}")
-            settings = get_settings()
             if (
-                attempt_count >= settings.attempt_escalation_threshold
+                attempt_count >= get_settings().attempt_escalation_threshold
                 and attempt_channels >= 2
             ):
-                return MatchResult(
-                    Decision.BLOCK,
-                    "Repeated ban-evasion attempts across protected channels",
-                    factors,
+                outcomes.append(
+                    (
+                        foreign_decision,
+                        "Repeated ban-evasion attempts across protected channels",
+                        None,
+                    )
                 )
 
+    # R5
+    recent_ip_ban: Ban | None = None
     if ip_hash:
         ip_ban = await session.scalar(
-            select(Ban).where(Ban.ip_hash == ip_hash, Ban.status == "active", *visibility)
+            select(Ban)
+            .where(Ban.ip_hash == ip_hash, *active, *own)
+            .order_by(Ban.banned_at.desc())
+            .limit(1)
         )
         if ip_ban:
             factors.append("ip_hash_match")
+            if _banned_within(ip_ban, IP_BAN_SCORE_MAX_AGE_DAYS):
+                recent_ip_ban = ip_ban
+            if preset != "open" and _banned_within(ip_ban, RECENT_IP_BAN_MAX_AGE_DAYS):
+                decision = Decision.PENDING if preset == "strict" else Decision.FLAG
+                outcomes.append((decision, "IP address matches a recent ban", ip_ban.id))
         ip_velocity = await check_ip_velocity(session, ip_hash)
         if ip_velocity:
             factors.append("ip_velocity")
@@ -406,6 +603,7 @@ async def check_known_bad(
     if keystroke_profile:
         factors.extend(keystroke_risk_factors_from_profile(keystroke_profile))
 
+    # R9
     automation_signals = compute_automation_signals(env_flags, factors)
     automation_score = sum(points for _, points in automation_signals)
     if automation_score > 0:
@@ -414,99 +612,38 @@ async def check_known_bad(
         )
         factors.append(f"automation_score:{automation_score}")
     automation_outcome = resolve_automation_outcome(
-        automation_score,
+        automation_signals,
         policy=effective_policy,
     )
     if automation_outcome is not None:
-        if automation_outcome.action == "block":
-            return MatchResult(Decision.BLOCK, automation_outcome.reason, factors)
-        return MatchResult(Decision.PENDING, automation_outcome.reason, factors)
+        decision = Decision.BLOCK if automation_outcome.action == "block" else Decision.PENDING
+        outcomes.append((decision, automation_outcome.reason, None))
 
-    bans = (
-        await session.scalars(select(Ban).where(Ban.status == "active", *visibility))
-    ).all()
-    best_keystroke = 0.0
-    best_stylo = 0.0
-    keystroke_matched_ban: Ban | None = None
-    stylo_matched_ban: Ban | None = None
-
+    # Typing rhythm is supporting evidence only, for bans already linked by IP or
+    # fingerprint. An R4a ban already holds, so there it is recorded and not scored.
+    rhythm_ban: Ban | None = None
+    rhythm_recorded = False
     if keystroke_profile:
-        for ban in bans:
-            profile_filters = [Profile.fingerprint_hash == ban.fingerprint_hash]
-            if ban.telegram_user_id is not None:
-                banned_profiles = (
-                    await session.scalars(
-                        select(Profile).where(
-                            Profile.telegram_user_id == ban.telegram_user_id
-                        )
-                    )
-                ).all()
-                identity_ids = {
-                    profile.identity_id
-                    for profile in banned_profiles
-                    if profile.identity_id is not None
-                }
-                profile_filters.append(
-                    Profile.telegram_user_id == ban.telegram_user_id
-                )
-                if identity_ids:
-                    profile_filters.append(Profile.identity_id.in_(identity_ids))
-            profiles = (
-                await session.scalars(
-                    select(Profile).where(or_(*profile_filters))
-                )
-            ).all()
-            for profile in profiles:
-                score = keystroke_similarity(keystroke_profile, profile.keystroke_profile)
-                if score > best_keystroke:
-                    best_keystroke = score
-                    keystroke_matched_ban = ban
-
-    if stylometry_vector and bans:
-        from singulr.models import StylometryProfile
-
-        for ban in bans:
-            if not ban.stylometry_hash or not ban.telegram_user_id:
+        for ban in (recent_ip_ban, ban_by_fp):
+            if ban is None or not await _rhythm_ranks_ban_first(
+                session,
+                ban=ban,
+                keystroke_profile=keystroke_profile,
+                telegram_user_id=telegram_user_id,
+            ):
                 continue
-            row = await session.get(StylometryProfile, ban.telegram_user_id)
-            if not row or not row.feature_vector:
-                continue
-            score = stylometry_similarity(stylometry_vector, row.feature_vector)
-            if score > best_stylo:
-                best_stylo = score
-                stylo_matched_ban = ban
-
-    if keystroke_profile and _is_ban_evasion_match(keystroke_matched_ban, telegram_user_id):
-        evasion = _ban_evasion_result(
-            score=best_keystroke,
-            score_label="keystroke_similarity",
-            matched_ban=keystroke_matched_ban,
-            policy=effective_policy,
-            factors=factors.copy(),
-            keystroke_score=best_keystroke,
-        )
-        if evasion is not None:
-            return evasion
-
-    if stylometry_vector and _is_ban_evasion_match(stylo_matched_ban, telegram_user_id):
-        evasion = _ban_evasion_result(
-            score=best_stylo,
-            score_label="stylometry_similarity",
-            matched_ban=stylo_matched_ban,
-            policy=effective_policy,
-            factors=factors.copy(),
-            stylometry_score=best_stylo,
-        )
-        if evasion is not None:
-            return evasion
+            rhythm_recorded = True
+            if ban is not ban_by_fp or shared_with_member:
+                rhythm_ban = ban
+    if rhythm_recorded:
+        factors.append("rhythm_ranks_linked_ban")
 
     evasion_signals = compute_evasion_signals(
-        ip_ban_match=ip_ban is not None,
+        ip_ban_match=recent_ip_ban is not None,
+        shared_fingerprint_ban_match=shared_with_member and preset != "open",
+        rhythm_ranks_linked_ban=rhythm_ban is not None,
         ip_velocity=ip_velocity,
         prior_blocks=attempt_count,
-        keystroke_similarity=best_keystroke
-        if _is_ban_evasion_match(keystroke_matched_ban, telegram_user_id)
-        else 0.0,
         no_username=bool(token_row and not token_row.join_username),
         no_profile_photo=bool(
             token_row and token_row.join_has_profile_photo is False
@@ -520,15 +657,14 @@ async def check_known_bad(
             for name, points in evasion_signals
         )
         factors.append(f"evasion_score:{evasion_score}")
-    if evasion_score >= settings.evasion_pending_threshold:
-        matched_ban = keystroke_matched_ban or ip_ban
-        return MatchResult(
-            Decision.PENDING,
-            "Combined ban-evasion evidence requires review",
-            factors,
-            matched_ban_id=matched_ban.id if matched_ban else None,
-            keystroke_score=best_keystroke or None,
-        )
+        matched_ban = rhythm_ban or recent_ip_ban or ban_by_fp
+        matched_ban_id = matched_ban.id if matched_ban else None
+        if evasion_score >= settings.evasion_pending_threshold and preset != "open":
+            outcomes.append(
+                (Decision.PENDING, "Combined ban-evasion evidence requires review", matched_ban_id)
+            )
+        else:
+            outcomes.append((Decision.FLAG, "Elevated risk — review recommended", matched_ban_id))
 
     if token_row:
         ctx = SocialProfileContext(
@@ -553,32 +689,32 @@ async def check_known_bad(
             token_row=token_row,
         )
     except SocialProfileProviderError:
-        return MatchResult(
-            Decision.PENDING,
-            "Social profile check unavailable",
-            factors + ["social_provider_error"],
-        )
-    if social.hard_categories:
-        for category in social.hard_categories:
-            if category in effective_policy.instant_ban_categories:
-                factors.append(f"social_hard:{category}")
-                return MatchResult(
-                    Decision.BLOCK,
-                    f"Social profile — {category}",
-                    factors,
-                )
-    if social.risk_score >= effective_policy.social_pending_score_threshold:
-        for signal in social.soft_signals:
-            factors.append(f"social_soft:{signal}")
-        factors.append(f"social_score:{social.risk_score}")
-        return MatchResult(
-            Decision.PENDING,
-            "Social profile review",
-            factors,
-        )
+        social = None
+        factors.append("social_provider_error")
+        outcomes.append((Decision.PENDING, "Social profile check unavailable", None))
 
-    if [factor for factor in factors if factor != CHAIN_UNAVAILABLE_FACTOR]:
-        return MatchResult(Decision.FLAG, "Elevated risk — review recommended", factors)
+    if social is not None:
+        # R11
+        hard = next(
+            (c for c in social.hard_categories if c in effective_policy.instant_ban_categories),
+            None,
+        )
+        if hard:
+            factors.append(f"social_hard:{hard}")
+            outcomes.append((Decision.BLOCK, f"Social profile — {hard}", None))
+        held = social.risk_score >= effective_policy.social_pending_score_threshold
+        if held or social.risk_score >= ROLE_WORD_SCORE:
+            for signal in social.soft_signals:
+                factors.append(f"social_soft:{signal}")
+            factors.append(f"social_score:{social.risk_score}")
+            outcomes.append(
+                (Decision.PENDING if held else Decision.FLAG, "Social profile review", None)
+            )
+
+    if outcomes:
+        decision, reason, matched_ban_id = max(outcomes, key=lambda item: _SEVERITY[item[0]])
+        if decision != Decision.APPROVE:
+            return MatchResult(decision, reason, factors, matched_ban_id=matched_ban_id)
 
     # A lone chain-outage factor rides along on the approval so admin output
     # can note that the network check was skipped.

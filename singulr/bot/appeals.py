@@ -1,0 +1,283 @@
+"""/appeal: a banned person asks the admins of that chat to look again."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from telegram import InlineKeyboardMarkup, Update
+from telegram.constants import ChatType
+from telegram.error import TelegramError
+from telegram.ext import ContextTypes
+
+from singulr import db
+from singulr.bot.callbacks import answer_callback
+from singulr.bot.chat_setup import get_registered_channel_ids
+from singulr.bot.handlers import (
+    NOT_ADMIN_TEXT,
+    _full_name,
+    _person,
+    _require_ops_admin,
+    no_record_text,
+)
+from singulr.config import get_settings
+from singulr.models import AppealRecord, Ban, ChatRole
+from singulr.services.blockchain import ChainClient
+from singulr.services.matching import active_account_ban
+from singulr.services.reinstatement import (
+    APPEAL_STATUS_APPROVED,
+    APPEAL_STATUS_DENIED,
+    APPEAL_STATUS_PENDING,
+    BAN_STATUS_ACTIVE,
+    create_appeal,
+    current_ban_since,
+    local_unban,
+    pending_appeals,
+    predates,
+)
+from singulr.services.telegram_actions import (
+    build_alert_card,
+    get_channel_title,
+    log_to_ops_channel,
+)
+from singulr.services.waiting import APPEAL, Waiting, forget_appeal, record_waiting, utc
+
+logger = logging.getLogger(__name__)
+
+APPEAL_COOLDOWN_DAYS = 7
+NO_BAN_TEXT = "I have no ban on record for you."
+ALREADY_DECIDED_TEXT = "Already done: this request was already decided."
+KEPT_TEXT = "The admins looked again and the ban stays."
+OUT_OF_DATE_TEXT = "This request is out of date."
+_APPEAL_REASON = "Sent with /appeal"
+
+
+def _card_body(who: str, user_id: int, title: str, ban: Ban) -> str:
+    return (
+        f"{who}, user ID {user_id}, asks you to lift their ban in {title}.\n"
+        f"Category: {ban.category.replace('_', ' ')}\n"
+        f"Banned on: {ban.banned_at:%Y-%m-%d}"
+    )
+
+
+async def waiting_appeal_card(
+    person: Waiting, title: str
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """The card of an undecided appeal, for /held."""
+    async with db.SessionLocal() as session:
+        appeal = await session.get(AppealRecord, person.appeal_id)
+        ban = await session.get(Ban, appeal.ban_id)
+    return build_alert_card(
+        "APPEAL",
+        channel_id=person.channel_id,
+        user_id=person.user_id,
+        appeal_id=appeal.id,
+        body=_card_body(person.name or "(no name)", person.user_id, title, ban),
+    )
+
+
+def _date(when: datetime) -> str:
+    return f"{when.day} {when:%B %Y}"
+
+
+async def _asked_until(session: AsyncSession, bans: list[Ban]) -> datetime | None:
+    """When the person may ask again about these bans; None when they may now."""
+    latest = await session.scalar(
+        select(AppealRecord)
+        .where(
+            AppealRecord.ban_id.in_([ban.id for ban in bans]),
+            # A lifted ban that is in force again is a new ban.
+            AppealRecord.status != APPEAL_STATUS_APPROVED,
+        )
+        .order_by(AppealRecord.id.desc())
+        .limit(1)
+    )
+    # A ban holds one row per device: the oldest is when it began.
+    if latest is None or predates(latest, min(utc(ban.banned_at) for ban in bans)):
+        return None
+    # SQLite returns naive UTC timestamps.
+    asked = latest.created_at.replace(tzinfo=latest.created_at.tzinfo or UTC)
+    until = asked + timedelta(days=APPEAL_COOLDOWN_DAYS)
+    return until if until > datetime.now(UTC) else None
+
+
+async def _active_bans(session: AsyncSession, user_id: int, *where) -> list[Ban]:
+    rows = await session.scalars(
+        select(Ban)
+        .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE, *where)
+        .order_by(Ban.id)
+    )
+    return list(rows.all())
+
+
+async def _banning_chats(session: AsyncSession, user_id: int) -> list[int]:
+    """The chats whose bans keep this account out of a protected chat."""
+    protected = await get_registered_channel_ids(session)
+    primary = get_settings().channel_id
+    if primary and primary not in protected:
+        protected.append(primary)
+    owners: list[int] = []
+    for channel_id in protected:
+        ban = await active_account_ban(session, user_id, channel_id)
+        if ban and ban.channel_id and ban.channel_id not in owners:
+            owners.append(ban.channel_id)
+    return owners
+
+
+async def _appeal_to_operator(session: AsyncSession, message, user_id: int, bans: list[Ban]) -> None:
+    """A ban without a chat is the operator's: saved for their appeals list, no card."""
+    until = await _asked_until(session, bans)
+    if until:
+        await message.reply_text(
+            f"The operator already has your request. You can ask again after {_date(until)}."
+        )
+        return
+    await create_appeal(
+        session, telegram_user_id=user_id, reason=_APPEAL_REASON, ban_id=bans[0].id
+    )
+    again = datetime.now(UTC) + timedelta(days=APPEAL_COOLDOWN_DAYS)
+    await message.reply_text(
+        "This ban was set by the person who runs this bot, so chat admins cannot lift it. "
+        f"I saved your request for them. You can ask again after {_date(again)}."
+    )
+
+
+async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """One card per banning chat to its admins, at most once per cooldown."""
+    user, chat, message = update.effective_user, update.effective_chat, update.message
+    if not user or not chat or not message or chat.type != ChatType.PRIVATE:
+        return
+    app = context.application
+    async with db.SessionLocal() as session:
+        operator = await _active_bans(
+            session, user.id, or_(Ban.channel_id.is_(None), Ban.channel_id == 0)
+        )
+        if operator:
+            await _appeal_to_operator(session, message, user.id, operator)
+            return
+        owners = await _banning_chats(session, user.id)
+        if not owners:
+            await message.reply_text(NO_BAN_TEXT)
+            return
+        for channel_id in owners:
+            bans = await _active_bans(session, user.id, Ban.channel_id == channel_id)
+            until = await _asked_until(session, bans)
+            if until:
+                await message.reply_text(
+                    "The admins already have your request. You can ask again after "
+                    f"{_date(until)}."
+                )
+                continue
+            row = await session.get(ChatRole, channel_id)
+            title = (row.title if row else "") or await get_channel_title(app, channel_id)
+            appeal = await create_appeal(
+                session, telegram_user_id=user.id, reason=_APPEAL_REASON, ban_id=bans[0].id
+            )
+            # Stored before the card: the card waits in memory and can be lost.
+            await record_waiting(channel_id, user.id, APPEAL, _full_name(user), user.username)
+            await log_to_ops_channel(
+                app,
+                "APPEAL",
+                channel_id=channel_id,
+                user_id=user.id,
+                appeal_id=appeal.id,
+                body=_card_body(_person(user), user.id, title, bans[0]),
+            )
+            await message.reply_text(
+                f"Your request was sent to the admins of {title}. You will hear from me "
+                "when they decide."
+            )
+
+
+async def _tell(app, user_id: int, text: str) -> None:
+    try:
+        await app.bot.send_message(chat_id=user_id, text=text)
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+
+
+async def _close_card(query, verdict: str) -> None:
+    """Say on the card who decided; editing the text also removes the buttons."""
+    try:
+        await query.edit_message_text(f"{query.message.text}\n\n{verdict}")
+    except TelegramError as exc:
+        logger.info("Could not edit an appeal card: %s", exc)
+
+
+async def _decide_all(
+    session: AsyncSession, user_id: int, channel_id: int, status: str
+) -> None:
+    """One decision settles every card of this person in this chat; the caller commits."""
+    for appeal in await pending_appeals(session, user_id, channel_id):
+        appeal.status = status
+    await forget_appeal(session, channel_id, user_id)
+
+
+async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The Unban and Keep ban buttons: apl_ok_<chat>_<appeal> and apl_no_<chat>_<appeal>."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    await answer_callback(query)
+    try:
+        _, action, chat_part, appeal_part = query.data.split("_")
+        channel_id, appeal_id = int(chat_part), int(appeal_part)
+    except ValueError:
+        return
+    if not await _require_ops_admin(query, channel_id):
+        if query.message:
+            await query.message.reply_text(NOT_ADMIN_TEXT)
+        return
+    app = context.application
+    async with db.SessionLocal() as session:
+        appeal = await session.get(AppealRecord, appeal_id)
+        ban = await session.get(Ban, appeal.ban_id) if appeal and appeal.ban_id else None
+        if ban is None or ban.channel_id != channel_id:
+            if query.message:
+                await query.message.reply_text(await no_record_text(channel_id))
+            return
+        if appeal.status != APPEAL_STATUS_PENDING:
+            if query.message:
+                await query.message.reply_text(ALREADY_DECIDED_TEXT)
+            return
+        user_id = appeal.telegram_user_id
+        if predates(appeal, await current_ban_since(session, user_id, channel_id)):
+            if query.message:
+                await query.message.reply_text(OUT_OF_DATE_TEXT)
+            return
+        row = await session.get(ChatRole, channel_id)
+        title = (row.title if row else "") or await get_channel_title(app, channel_id)
+        if action != "ok":
+            await _decide_all(session, user_id, channel_id, APPEAL_STATUS_DENIED)
+            await session.commit()
+            await _tell(app, user_id, KEPT_TEXT)
+            await _close_card(query, f"Ban kept by {_person(query.from_user)}.")
+            return
+        try:
+            # Bot API, unbanChatMember: by default "if the user is a member of the chat they
+            # will also be removed from the chat. If you don't want this, use the parameter
+            # only_if_banned." That parameter: "Do nothing if the user is not banned".
+            await app.bot.unban_chat_member(
+                chat_id=channel_id, user_id=user_id, only_if_banned=True
+            )
+        except TelegramError as exc:
+            logger.warning("Could not unban %s in %s: %s", user_id, channel_id, exc)
+            if query.message:
+                await query.message.reply_text(
+                    f"Could not unban user {user_id}: {exc}. Check that I am an admin with "
+                    "the Ban Users right, then tap Unban again."
+                )
+            return
+        chain = ChainClient()
+        for row_ban in await _active_bans(session, user_id, Ban.channel_id == channel_id):
+            await local_unban(session, chain, ban_id=row_ban.id)
+        await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
+        await session.commit()
+    await _tell(
+        app,
+        user_id,
+        f"The admins lifted your ban in {title}. Ask to join again to get a new link.",
+    )
+    await _close_card(query, f"Unbanned by {_person(query.from_user)}.")

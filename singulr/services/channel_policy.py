@@ -58,7 +58,8 @@ async def get_effective_channel_policy(
             social_api_fail_mode=settings.default_social_api_fail_mode,
             social_pending_score_threshold=settings.default_social_pending_score_threshold,
             social_external_api_enabled=False,
-            admin_ops_chat_id=settings.log_channel_id or None,
+            # Resolved where the alert is sent: attached alerts chat first.
+            admin_ops_chat_id=None,
             automation_flag_mode=settings.default_automation_flag_mode,
             ai_pending_score_threshold=settings.default_ai_pending_score_threshold,
         )
@@ -215,35 +216,37 @@ async def upsert_channel_security_settings(
 def format_policy_short_summary(row: ChannelSecuritySettings) -> str:
     """One-line policy summary for /setup status."""
     preset = (row.security_preset or "balanced").title()
-    network = (row.network_registry_mode or "read").replace("_", "+")
-    social = "social on" if row.social_profiling_enabled else "social off"
-    automation = row.automation_flag_mode or get_settings().default_automation_flag_mode
-    return f"{preset} · network {network} · {social} · automation {automation}"
+    shared = "bans shared" if row.network_registry_mode == "read_write" else "bans private"
+    social = "name checks on" if row.social_profiling_enabled else "name checks off"
+    return f"{preset} · {shared} · {social}"
+
+
+def has_profile_list() -> bool:
+    """True when the operator configured a source that can name a type to refuse."""
+    settings = get_settings()
+    return bool(
+        settings.social_blocklist_path.strip()
+        or settings.social_api_url.strip()
+        or settings.social_profile_provider == "mock"
+    )
 
 
 def format_policy_summary(row: ChannelSecuritySettings) -> str:
-    """Human-readable summary for wizard confirmation."""
-    ops = row.admin_ops_chat_id if row.admin_ops_chat_id else "(not set)"
-    categories = ", ".join(row.network_auto_reject_categories or DEFAULT_NETWORK_AUTO_REJECT)
-    instant = ", ".join(row.instant_ban_categories or DEFAULT_INSTANT_BAN_CATEGORIES)
-    share = "yes" if row.share_bans_to_network else "no"
-    social = "on" if row.social_profiling_enabled else "off"
-    external = "on" if row.social_external_api_enabled else "off"
-    automation = row.automation_flag_mode or get_settings().default_automation_flag_mode
-    ai_threshold = (
-        row.ai_pending_score_threshold
-        if row.ai_pending_score_threshold is not None
-        else get_settings().default_ai_pending_score_threshold
-    )
-    return (
-        f"Preset: {row.security_preset}\n"
-        f"Auto-deny threshold: {row.ban_evasion_auto_deny_threshold:.2f}\n"
-        f"Flag threshold: {row.local_similarity_flag_threshold:.2f}\n"
-        f"Network registry: {row.network_registry_mode}\n"
-        f"Share bans to network: {share}\n"
-        f"Network auto-reject: {categories}\n"
-        f"Instant-ban categories: {instant}\n"
-        f"Social profiling: {social} (external API: {external}, fail mode: {row.social_api_fail_mode})\n"
-        f"Automation handling: {automation} (score threshold: {ai_threshold})\n"
-        f"Ops chat: {ops}"
-    )
+    """The answers that change what happens, in plain words."""
+    preset = (row.security_preset or "balanced").title()
+    lines = [
+        f"Level: {preset}",
+        f"Share your bans: {'yes' if row.share_bans_to_network else 'no'}",
+        f"Name checks: {'on' if row.social_profiling_enabled else 'off'}",
+    ]
+    if row.social_profiling_enabled and get_settings().social_api_url.strip():
+        external = "on" if row.social_external_api_enabled else "off"
+        lines.append(f"Outside risk service: {external}")
+    if row.social_profiling_enabled and has_profile_list():
+        instant = row.instant_ban_categories or DEFAULT_INSTANT_BAN_CATEGORIES
+        types = ", ".join(c.replace("_", " ") for c in instant)
+        lines.append(f"Refused from the list: {types}")
+    mode = row.automation_flag_mode or get_settings().default_automation_flag_mode
+    refused = row.security_preset == "strict" or mode == "block"
+    lines.append(f"Automated browsers: {'refused' if refused else 'held for you'}")
+    return "\n".join(lines)

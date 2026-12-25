@@ -1,14 +1,19 @@
-# The image copies only pyproject.toml, README.md, singulr/, static/ and orchestrator/ (see Dockerfile).
+# The image copies only pyproject.toml, README.md, singulr/, static/, orchestrator/ and artifacts/ (see Dockerfile).
 # Everything below stays out of the build context: secrets, local state and bulk the build never reads.
 # A pattern without `**/` matches at the context root only, and the Dockerfile copies whole folders.
 **/.env
 **/.env.*
 !.env.example
 **/*.db
+**/*.db-*
+**/*.sqlite*
 .git
+.claude
+tests
 .venv
 venv
 node_modules
+**/node_modules
 cache
 .pytest_cache
 .ruff_cache

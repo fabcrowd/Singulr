@@ -1,225 +1,151 @@
 # Singulr
 
-Telegram community verification that stops banned users from rejoining on new accounts — by fingerprinting their device, analyzing how they type, and building a writing-style profile over time. Ban records can be mirrored to **Adiri testnet** (Telcoin) for a tamper-proof shared blacklist.
+A Telegram bot that checks people before they join a chat, so that someone you banned cannot quietly come back
+on a new account. It works for any number of independent communities on one deployment.
 
+When a person asks to join through the bot's invite link, the bot sends them a one-time link to a short web page.
+The page reads the browser's device fingerprint and how the person types one fixed sentence. The server compares
+that with the community's bans and decides. Most people are let in within a few seconds and the admins hear
+nothing.
 
-## Project status
+## What an admin sees
 
-**Last updated:** 2026-06-27 (handoff refresh) · **Branch:** `master` / `main` (in sync with GitHub)
+Every join ends in one of four ways:
 
-| | |
-|---|---|
-| **Stage** | Pre-production — core MVP flows work; deployment prep in progress |
-| **Verify gate** | `scripts/verify.ps1` — pytest, ruff, Hardhat compile + contract tests (green on last run) |
-| **Production bar** | **Not** `SINGULR_PRODUCTION_READY` — security depth, gap coverage, and deploy checklist items 6–8 still open ([details](docs/PRODUCTION_READINESS.md)) |
+| Outcome | The person | The admins |
+|---|---|---|
+| Admit | is let in | nothing |
+| Admit with a note | is let in | one note with Ban and Details buttons; nothing to do |
+| Hold | waits, and is told the request is under review | one card with Approve, Deny & Ban and Details |
+| Deny | is declined and banned, and told how to appeal | one record |
 
-### Recently shipped
+The rules behind these outcomes are written down in [tests/e2e/EXPECTATIONS.md](tests/e2e/EXPECTATIONS.md).
+How they treat legitimate people and returning banned people is measured in [docs/BALANCE.md](docs/BALANCE.md):
+at the default setting 64 of 72 simulated legitimate joiners get in with no admin action, 2 more with a note,
+and 6 wait for one tap because they use the same phone model as a banned person.
 
-- **ai-attack-hardening** (10/10) — verify session binding, precheck rate limits, proxy trust, automation/keystroke signals, join burst → matching + ops logging
-- **P0-1** — Security wizard re-checks `is_channel_admin()` on every callback step
-- **P1-8** — Chain RPC fail-closed → verification `PENDING` + ops alert when Adiri is configured but unavailable
-- **@it overnight loop** — `scripts/overnight-loop.ps1` + [IT gap audit playbook](docs/autopilot/IT_LOOP_PROMPT.md)
+What the check can and cannot do:
 
-### Open todos (priority order)
+- A banned account, a banned browser, or a banned device on the banned person's network is refused.
+- A device that looks like a banned one is held or noted, never refused on that alone: identical phones are
+  different people.
+- Typing rhythm is supporting evidence only. It never holds or refuses anyone by itself.
+- A banned person on a new device and a new network is not recognised. Nothing the page can see links them.
 
-Full backlog: **[docs/autopilot/IT_GAP_AUDIT.md](docs/autopilot/IT_GAP_AUDIT.md)** · Agent handoff: **[tasks/HANDOFF_SUMMARY.md](tasks/HANDOFF_SUMMARY.md)**
+## Install it in your chat
 
-#### P0 — security + untested critical paths (do first)
+You need the bot running somewhere (next section). Then, in Telegram:
 
-| ID | Status | Task |
-|----|--------|------|
-| P0-1 | Done | Wizard admin re-check on all callback steps |
-| P0-2 | **Verify** | Precheck per-token rate limit — likely done (ai-attack req 2); confirm tests, mark DONE in audit |
-| P0-3 | **Verify** | `TRUSTED_PROXY_IPS` for `X-Forwarded-For` — likely done (ai-attack req 4); confirm tests, mark DONE in audit |
-| P0-4 | Done | HTTP tests for `POST /api/admin/unban` |
-| P0-5 | Done | Table-driven tests for `verify_ban` taxonomy |
-| P0-6 | Done | Test `details_` admin callback end-to-end |
-| P0-7 | Done | Test 503 when `ADMIN_API_KEY` unset |
-| P0-8 | Done | Test watcher message log / stylometry ingestion |
+1. Send `/start` to the bot in a private chat, so it can message you.
+2. Add the bot to your group or channel as an administrator with **Invite Users via Link** (some apps call it
+   Add Users, a channel calls it Add Subscribers) and, in a group, **Ban Users**. The bot tells you in plain words if
+   a switch is missing. If Telegram upgrades an ordinary group to a supergroup when you do this, the bot follows
+   the chat to its new id and sends you the link again.
+3. The bot messages you in private. Tap **Protect this chat**. It answers with your invite link. If a switch is
+   still off, it says which one and sends the link by itself once you turn it on.
+4. Share that link. Everyone who uses it is checked before they get in.
 
-#### P1 — hardening (selected)
+That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private. Optional,
+at any time:
 
-| ID | Status | Task |
-|----|--------|------|
-| P1-5 | **Open** | Hardhat `BanRegistry` tests in CI / verify gate |
-| P1-8 | Done | Blockchain fail-closed on RPC errors |
-| P1-9 | **Open** | Redis/shared rate limiter for multi-worker deploy |
+- Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.
+- Add the bot to a group or channel and tap **Log chat**, to keep a record of every decision.
+- Send `/security` to pick how careful the bot should be: Open, Balanced or Strict. It is four taps and a
+  confirmation. Without it you get Balanced.
+- Send `/setup` to see the status of each chat or to get the invite link again.
 
-*10 more P1 items and 10 P2 coverage items — see [IT gap audit](docs/autopilot/IT_GAP_AUDIT.md).*
+Commands:
 
-### Deploy
+| Command | Who | What |
+|---|---|---|
+| `/setup` | admins, in private | install, status, invite link |
+| `/security` | admins, in private | choose the level |
+| `/held` | admins | go through everyone who is waiting for a decision |
+| `/appeal` | a banned person, in private | ask the admins of that chat to look again |
+| `/help` | anyone | short guide |
 
-Production Docker Compose steps: **[docs/DEPLOY.md](docs/DEPLOY.md)**. Set secrets via `.env` at runtime (never commit).
-## Two core functions
+The bot stays silent in groups for anyone who is not an administrator of that group.
 
-1. **The Gate** — On join, the bot restricts the user, DMs a verification link, and runs fingerprint + keystroke checks against banned records.
-2. **The Watcher** — The bot logs channel messages and builds stylometry profiles per `telegram_user_id`, periodically flagging members who match banned writing patterns.
+## Run it
 
-Phone numbers and usernames are ignored for detection. A new SIM creates a new Telegram account, but the same device and typing style still match.
+Requirements: Python 3.11 or newer, and PostgreSQL for production (SQLite works for local use).
 
-## Stack
+```bash
+cp .env.example .env        # then set at least BOT_TOKEN, PUBLIC_BASE_URL and ADMIN_API_KEY
+python -m venv .venv
+.venv\Scripts\activate       # Windows
+pip install -e ".[dev]"
+uvicorn singulr.main:app --host 0.0.0.0 --port 8000
+```
+
+- `BOT_TOKEN`: from [@BotFather](https://t.me/BotFather). Use a token no other program is polling with.
+- `PUBLIC_BASE_URL`: the https address people's phones can reach. The verification links point there.
+- `ADMIN_API_KEY`: a long random value. The operator API refuses every request while this is empty or a placeholder.
+- `DATABASE_URL`: PostgreSQL in production.
+- `CHANNEL_ID`, `LOG_CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`: optional. Communities are normally added through `/setup`.
+
+Every setting is described in [.env.example](.env.example). Never commit `.env`.
+
+With Docker: [docs/DEPLOY.md](docs/DEPLOY.md) (own host) or [docs/DEPLOY_SHARED_HOST.md](docs/DEPLOY_SHARED_HOST.md)
+(behind another stack's reverse proxy). The image runs as a non-root user.
+
+Check it is working: `curl http://localhost:8000/health`. `bot_running: true` means the bot is polling. The
+endpoint answers 503 when the database is down or when a token is set but the bot is not polling. Start-up
+problems (a rejected token, another program using the token, a bad public address) are logged once each, in
+plain words, and never include the token.
+
+## How it is built
 
 | Layer | Tech |
-|-------|------|
-| Bot | python-telegram-bot |
-| API | FastAPI |
-| Database | PostgreSQL (SQLite for local dev) |
-| Chain | Solidity + Hardhat on Adiri (Chain ID 2017) |
-| Fingerprint | FingerprintJS Pro (optional) or OSS v4 CDN; browser fallback hash if both fail |
+|---|---|
+| Bot | python-telegram-bot, long polling, inside the web app's process |
+| Web | FastAPI; one static verification page in `static/` |
+| Database | PostgreSQL (SQLite locally); tables created at start-up, migrations in `singulr/db.py` |
+| Fingerprint | FingerprintJS open source by default; Pro when `FINGERPRINT_PUBLIC_KEY` is set; a weak built-in fallback when scripts are blocked |
+| Chain (optional) | A ban registry contract on Telcoin's Adiri testnet; off unless `CONTRACT_ADDRESS` and `WALLET_PRIVATE_KEY` are set |
 
-## Device fingerprinting (Pro vs OSS)
+A file map is in [CLAUDE.md](CLAUDE.md). Points worth knowing:
 
-The verification page (`static/verify.js`) calls `/api/verify/precheck` first. The response may include `fingerprint_public_key` when `FINGERPRINT_PUBLIC_KEY` is set in `.env`.
+- A person's state and device evidence are kept per chat. A ban in one community changes nothing in another;
+  a ban shared by another community can hold a joiner but never refuses one by itself.
+- Admin alerts are sent by a background sender, so a slow or flooded chat cannot stall the bot. People who wait
+  for a decision are stored, listed by `/held`, and a reminder goes out if no admin has been shown them.
+- IP addresses are stored as hashes. Logs never contain the bot token or a verification link.
+- Old links, sessions and message logs are removed by a daily clean-up.
 
-| Config | Loader | Behavior |
-|--------|--------|----------|
-| `FINGERPRINT_PUBLIC_KEY` set | FingerprintJS Pro (via CDN + public key from precheck) | Higher-accuracy `visitorId` + `requestId` for matching |
-| Key unset | [FingerprintJS OSS v4](https://openfpcdn.io/fingerprintjs/v4/iife.min.js) in `verify.html` | Free client-side fingerprint |
-| JS blocked / error | Built-in `fallbackVisitorId()` hash | Weaker signal; still allows flow |
+## Tests
 
-Set `FINGERPRINT_SECRET_KEY` only on the server if you add Pro Server API validation later. MVP stores `visitor_id` from the client result.
-
-| Frontend | Single-page `/verify` |
-
-See [docs/DEPLOY.md](docs/DEPLOY.md) for production Docker Compose deployment.
-
-## Quick start
-
-### 1. Environment
-
-```bash
-cp .env.example .env
-# Edit .env — at minimum set BOT_TOKEN, CHANNEL_ID, LOG_CHANNEL_ID, PUBLIC_BASE_URL
+```powershell
+powershell -File scripts\verify.ps1    # unit and API tests, lint, contract tests
+powershell -File scripts\e2e.ps1       # browser suite against a fake Bot API server; ends with E2E: PASS or E2E: FAIL
+powershell -File scripts\balance.ps1   # the balance table in docs/BALANCE.md
 ```
 
-### 2. Database (optional Docker)
-
-```bash
-docker compose up -d db
-```
-
-For local dev without Docker, leave `DATABASE_URL` as SQLite default in `.env.example`.
-
-### 3. Python
-
-```bash
-python -m venv .venv
-.venv\Scripts\activate   # Windows
-pip install -e ".[dev]"
-```
-
-### 4. Smart contract (optional until chain is needed)
-
-```bash
-npm install
-npm run compile
-# Add WALLET_PRIVATE_KEY to .env, get test TEL from thirdweb faucet
-npm run deploy:adiri
-# Put CONTRACT_ADDRESS in .env
-```
-
-### 5. Run
-
-```bash
-uvicorn singulr.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-### Docker (production)
-
-Build and run without baking secrets into the image — pass env at runtime:
-
-```bash
-docker build -t singulr .
-docker run --rm -p 8000:8000 \
-  -e BOT_TOKEN=... \
-  -e CHANNEL_ID=... \
-  -e LOG_CHANNEL_ID=... \
-  -e PUBLIC_BASE_URL=http://localhost:8000 \
-  singulr
-```
-
-Health check: `curl http://localhost:8000/health`
-
-### 6. Telegram setup
-
-1. Create bot via [@BotFather](https://t.me/BotFather) — `@singulr_bot`
-2. Add bot to your channel as admin: **Ban users**, **Invite users**, **Restrict members**
-3. Enable **Approve new members** (join requests) on the channel
-4. Create private **Singulr Mod Log** channel; add bot with post permission
-5. Forward a message from each channel to [@userinfobot](https://t.me/userinfobot) for IDs
-
-### 7. Test
-
-```bash
-pytest
-curl http://localhost:8000/health
-```
-
-Open `http://localhost:8000/verify?token=...` after triggering `/verify` in the bot DM.
-
-## Verification sentence
-
-Users type exactly:
-
-> Welcome to Singulr! I confirm that I am joining as myself, with 1 account only. I agree to the rules and will keep this account secure.
-
-Mobile and desktop keystroke profiles are stored separately.
+The browser suite drives real browser engines (desktop Chromium, Firefox and Safari's engine, Android Chromium,
+iPhone WebKit) through the unpatched app. It never calls the real Telegram API and never reads `.env`. It cannot
+replace one walkthrough with a real phone and a real chat: see [docs/PHASE_A_CHECKLIST.md](docs/PHASE_A_CHECKLIST.md).
 
 ## Social profiling
 
-Join verification runs **Telegram-native heuristics** (username patterns, display-name overlap with channel title) when social profiling is enabled for the channel. Outcomes:
+When name checks are on for a chat (step 3 of `/security`), the bot also looks at the joiner's Telegram name
+and username for names that pose as staff, such as "Harbor Support". A hit adds to the score; it does not refuse
+anyone by itself.
 
-| Signal strength | Verify decision |
-|-----------------|-----------------|
-| Risk score ≥ channel threshold (default 40) | Pending admin review |
-| Hard category in instant-ban list (e.g. `bot_abuse`) | Auto-ban |
+Two optional sources can name known bad accounts:
 
-**Self-hosted blocklist** — copy `data/social_blocklist.example.json`, add known bad `telegram_user_id` entries, set `SOCIAL_BLOCKLIST_PATH` in `.env`.
+- **Self-hosted blocklist**: copy `data/social_blocklist.example.json`, add `telegram_user_id` entries, and set
+  `SOCIAL_BLOCKLIST_PATH`.
+- **External service**: set `SOCIAL_API_URL` and `SOCIAL_API_KEY`; each chat opts in through `/security`. The
+  service receives the user id, username and display name only, never fingerprint or IP data.
 
-**External HTTP API** — set `SOCIAL_API_URL` and `SOCIAL_API_KEY`; each channel must **opt in** via `/security` wizard (question 7: External API). The API receives `telegram_user_id`, `username`, and `display_name` only — never fingerprint or IP data.
+## The verification sentence
 
-Configure instant-ban categories and social toggles in the private-chat **`/security`** wizard (v3).
+People type exactly:
 
-## Project layout
+> Welcome to Singulr! I confirm that I am joining as myself, with 1 account only. I agree to the rules and will keep this account secure.
 
-```
-contracts/          BanRegistry.sol
-scripts/            Hardhat deploy
-singulr/
-  api/              Verification endpoints
-  bot/              Join flow, watcher, admin callbacks
-  services/         Matching, stylometry, chain, bans
-static/             Verification page
-tests/
-```
+## Agent tooling
 
-## Security notes
-
-- **Rotate `BOT_TOKEN` before production** if it was ever shared in chat.
-- Store secrets only in `.env` (gitignored).
-- IP hashes are stored, never raw IPs.
-- Chain writes are optional until `CONTRACT_ADDRESS` + `WALLET_PRIVATE_KEY` are set.
-
-## Agent tooling (Cursor or Claude Code)
-
-This repo ships autopilot task JSON, PRDs, and a shared verify gate for **either** agent host.
-
-| Action | Command |
-|--------|---------|
-| Set runtime | `.\scripts\set-agent-runtime.ps1 cursor` or `claude-code` |
-| Hub doc | [docs/AGENT_RUNTIME.md](docs/AGENT_RUNTIME.md) |
-| Senior dev handoff | `.\scripts\start-repo-lead.ps1` |
-| Orchestrator | `python -m orchestrator autopilot use\|status\|next\|verify\|complete` |
-
-- **Cursor:** `.cursor/skills/`, [docs/autopilot/CURSOR-AUTOPILOT.md](docs/autopilot/CURSOR-AUTOPILOT.md)
-- **Claude Code:** [CLAUDE.md](CLAUDE.md), reinstall Gens-ai skills, [docs/autopilot/CLAUDE-CODE-AUTOPILOT.md](docs/autopilot/CLAUDE-CODE-AUTOPILOT.md)
-
-Default runtime in `.autopilot/runtime.json` is `cursor` (safe to commit; change per machine).
-
-## Later phases (not in MVP)
-
-- reCAPTCHA v3, IPQualityScore
-- 24h member audit, cross-channel instant trigger
-- Admin web dashboard, multi-tenant SaaS
-- Probabilistic profile matching UI (side-by-side view)
-- Periodic re-verification intervals
+The repo carries task files and a shared gate for Cursor and Claude Code: see [docs/AGENT_RUNTIME.md](docs/AGENT_RUNTIME.md),
+[AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). The current plan and state are in `tasks/todo.md` and
+`tasks/HANDOFF_SUMMARY.md`.

@@ -33,6 +33,11 @@ def flight_coefficient_of_variation(flights: list[float]) -> float | None:
     return math.sqrt(variance) / mean
 
 
+def gap_flights(flights: list[float]) -> list[float]:
+    """Flight times without the first event's 0, which has no gap before it."""
+    return flights[1:] if flights[:1] == [0.0] else flights
+
+
 def typing_duration_ms(keystrokes: list[dict[str, Any]]) -> float | None:
     """Estimate session duration from the last key-up or key-down timestamp."""
     timestamps: list[float] = []
@@ -48,7 +53,7 @@ def typing_duration_ms(keystrokes: list[dict[str, Any]]) -> float | None:
 
 def is_synthetic_keystroke_rhythm(keystrokes: list[dict[str, Any]]) -> bool:
     """True when inter-key flight times are unnaturally uniform."""
-    flights = extract_flight_times(keystrokes)
+    flights = gap_flights(extract_flight_times(keystrokes))
     if len(flights) < 4:
         return False
     cv = flight_coefficient_of_variation(flights)
@@ -76,10 +81,8 @@ def keystroke_risk_factors(keystrokes: list[dict[str, Any]]) -> list[str]:
 def keystroke_risk_factors_from_profile(profile: dict[str, Any]) -> list[str]:
     """Derive keystroke risk labels from a built keystroke profile."""
     factors: list[str] = []
-    if (
-        profile.get("capture_method", "key_events") == "key_events"
-        and profile.get("keystroke_count", 0) >= 4
-    ):
+    # The capture method is the client's claim, so it skips no check.
+    if profile.get("keystroke_count", 0) >= 4:
         cv = profile.get("flight_cv")
         if cv is not None and cv < MIN_FLIGHT_CV:
             factors.append("synthetic_keystroke")

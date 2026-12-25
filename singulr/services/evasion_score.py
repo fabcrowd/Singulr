@@ -2,27 +2,13 @@
 
 from __future__ import annotations
 
-MIN_MODERATE_KEYSTROKE_SIMILARITY = 0.70
-MAX_MODERATE_KEYSTROKE_SIMILARITY = 0.92
-
-
-def _keystroke_points(similarity: float) -> int:
-    """Scale moderate same-device rhythm similarity from 10 to 35 points."""
-    if similarity < MIN_MODERATE_KEYSTROKE_SIMILARITY:
-        return 0
-    bounded = min(similarity, MAX_MODERATE_KEYSTROKE_SIMILARITY)
-    ratio = (bounded - MIN_MODERATE_KEYSTROKE_SIMILARITY) / (
-        MAX_MODERATE_KEYSTROKE_SIMILARITY - MIN_MODERATE_KEYSTROKE_SIMILARITY
-    )
-    return round(10 + ratio * 25)
-
-
 def compute_evasion_signals(
     *,
     ip_ban_match: bool = False,
+    shared_fingerprint_ban_match: bool = False,
+    rhythm_ranks_linked_ban: bool = False,
     ip_velocity: bool = False,
     prior_blocks: int = 0,
-    keystroke_similarity: float = 0.0,
     no_username: bool = False,
     no_profile_photo: bool = False,
 ) -> list[tuple[str, int]]:
@@ -34,9 +20,10 @@ def compute_evasion_signals(
     candidates: list[tuple[str, int]] = []
     if ip_ban_match:
         candidates.append(("ip_ban_match", 35))
-    rhythm_points = _keystroke_points(keystroke_similarity)
-    if rhythm_points:
-        candidates.append(("moderate_keystroke_similarity", rhythm_points))
+    if shared_fingerprint_ban_match:
+        candidates.append(("shared_fingerprint_ban_match", 40))
+    if rhythm_ranks_linked_ban:
+        candidates.append(("rhythm_ranks_linked_ban", 35))
     if ip_velocity:
         candidates.append(("ip_velocity", 10))
     if prior_blocks:

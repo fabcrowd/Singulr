@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.services.tokens import (
-    MAX_TOKENS_PER_USER_PER_24H,
+    MAX_TOKENS_PER_USER_CHANNEL_PER_24H,
     TokenRateLimitError,
     create_token,
     mark_token_used,
@@ -67,12 +67,12 @@ async def test_mark_token_used_prevents_reuse(db_session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_token_rate_limit_blocks_fourth_within_24h(db_session: AsyncSession) -> None:
-    """Fourth token within 24h raises TokenRateLimitError."""
+async def test_create_token_rate_limit_blocks_sixth_within_24h(db_session: AsyncSession) -> None:
+    """Sixth token for one chat within 24h raises TokenRateLimitError."""
     user_id = 42_001
     channel_id = -100_123
 
-    for _ in range(MAX_TOKENS_PER_USER_PER_24H):
+    for _ in range(MAX_TOKENS_PER_USER_CHANNEL_PER_24H):
         token = await create_token(db_session, user_id, channel_id)
         assert token
 

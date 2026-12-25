@@ -11,6 +11,8 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import AppealRecord, Ban, Profile
 from singulr.services.blockchain import ChainClient
+from singulr.services.chat_scope import of_this_chat
+from singulr.services.reverification import STATUS_LEFT
 
 BAN_STATUS_ACTIVE = "active"
 BAN_STATUS_OVERTURNED = "overturned"
@@ -71,43 +73,91 @@ async def local_unban(
     ban_id: int | None = None,
     telegram_user_id: int | None = None,
 ) -> Ban | None:
-    """Mark a ban overturned locally and on-chain when configured."""
+    """Mark bans overturned locally and on-chain when configured; returns the first.
+
+    ``ban_id`` names one community's record. ``telegram_user_id`` alone is the
+    operator, who has no community: every active ban of the account is overturned.
+    """
     if ban_id is not None:
         ban = await session.get(Ban, ban_id)
+        bans = [ban] if ban is not None and ban.status == BAN_STATUS_ACTIVE else []
     elif telegram_user_id is not None:
-        ban = await session.scalar(
-            select(Ban).where(
-                Ban.telegram_user_id == telegram_user_id,
-                Ban.status == BAN_STATUS_ACTIVE,
+        bans = list(
+            await session.scalars(
+                select(Ban)
+                .where(
+                    Ban.telegram_user_id == telegram_user_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                )
+                .order_by(Ban.id)
             )
         )
     else:
         return None
 
-    if ban is None:
+    if not bans:
         return None
 
-    if ban.status != BAN_STATUS_ACTIVE:
-        return None
+    for ban in bans:
+        ban.status = BAN_STATUS_OVERTURNED
+        ban.overturned_at = datetime.now(UTC)
 
-    ban.status = BAN_STATUS_OVERTURNED
-    ban.overturned_at = datetime.now(UTC)
+        if ban.chain_tx:
+            # Another account's ban of the same device keeps the chain entry.
+            sibling = await session.scalar(
+                select(Ban)
+                .where(
+                    Ban.id != ban.id,
+                    Ban.fingerprint_hash == ban.fingerprint_hash,
+                    Ban.channel_id == ban.channel_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                    Ban.shared.is_(True),
+                )
+                .order_by(Ban.id)
+                .limit(1)
+            )
+            if sibling is not None and sibling.chain_tx is None:
+                sibling.chain_tx, sibling.chain_ban_index = ban.chain_tx, ban.chain_ban_index
+                ban.chain_tx = None
+            else:
+                tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+                if tx:
+                    ban.chain_tx = tx
 
-    if ban.telegram_user_id is not None:
-        profile = await session.scalar(
-            select(Profile).where(Profile.telegram_user_id == ban.telegram_user_id)
-        )
-        if profile is not None and profile.status == "banned":
-            profile.status = "approved"
-
-    if ban.chain_tx:
-        tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
-        if tx:
-            ban.chain_tx = tx
+    for ban in bans:
+        await _mark_left(session, ban)
 
     await session.commit()
-    await session.refresh(ban)
-    return ban
+    await session.refresh(bans[0])
+    return bans[0]
+
+
+async def _mark_left(session: AsyncSession, ban: Ban) -> None:
+    """Nobody has been let back in yet: where the ban was, the person is out, not held.
+
+    A ban of one chat changes that chat's rows only. A ban without a chat was the
+    operator's, and changes the rows it had marked banned.
+    """
+    if ban.telegram_user_id is None:
+        return
+    query = select(Profile).where(Profile.telegram_user_id == ban.telegram_user_id)
+    if ban.channel_id:
+        query = query.where(of_this_chat(Profile.channel_id, ban.channel_id))
+    else:
+        query = query.where(Profile.status == "banned")
+    active = set(
+        await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.telegram_user_id == ban.telegram_user_id, Ban.status == BAN_STATUS_ACTIVE
+            )
+        )
+    )
+    primary = get_settings().channel_id
+    for profile in await session.scalars(query):
+        chat = profile.channel_id or primary
+        still_banned = None in active or 0 in active or chat in active
+        if not still_banned:
+            profile.status = STATUS_LEFT
 
 
 async def apply_decay(
@@ -136,6 +186,50 @@ async def apply_decay(
     if expired:
         await session.commit()
     return expired
+
+
+async def pending_appeals(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> list[AppealRecord]:
+    """This person's undecided appeals about bans of this chat, newest first."""
+    rows = await session.scalars(
+        select(AppealRecord)
+        .join(Ban, Ban.id == AppealRecord.ban_id)
+        .where(
+            AppealRecord.telegram_user_id == telegram_user_id,
+            AppealRecord.status == APPEAL_STATUS_PENDING,
+            Ban.channel_id == channel_id,
+        )
+        .order_by(AppealRecord.id.desc())
+    )
+    return list(rows.all())
+
+
+async def current_ban_since(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> datetime | None:
+    """When the ban now in force in this chat began; None when there is none."""
+    # A ban holds one row per device: the oldest active one is when it began.
+    since = await session.scalar(
+        select(Ban.banned_at)
+        .where(
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.channel_id == channel_id,
+            Ban.status == BAN_STATUS_ACTIVE,
+        )
+        .order_by(Ban.banned_at)
+        .limit(1)
+    )
+    # SQLite returns naive UTC timestamps.
+    return since.replace(tzinfo=since.tzinfo or UTC) if since else None
+
+
+def predates(appeal: AppealRecord, ban_since: datetime | None) -> bool:
+    """True when the appeal is older than this ban, so is not about it."""
+    if ban_since is None:
+        return False
+    asked = appeal.created_at.replace(tzinfo=appeal.created_at.tzinfo or UTC)
+    return asked < ban_since
 
 
 async def create_appeal(

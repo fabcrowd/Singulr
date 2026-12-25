@@ -6,13 +6,12 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 
-PENDING_BAN_USER_KEY = "pending_ban_user_id"
-PENDING_BAN_CATEGORY_KEY = "pending_ban_category"
-PENDING_BAN_CHANNEL_KEY = "pending_ban_channel_id"
+def category_keyboard(channel_id: int, user_id: int) -> InlineKeyboardMarkup:
+    """Build category picker buttons (callback: ban_cat_<value>_<chat>_<user>).
 
-
-def category_keyboard() -> InlineKeyboardMarkup:
-    """Build category picker buttons (callback: ban_cat_<value>)."""
+    Every step carries the chat and the user, so a restart or a second admin can go on.
+    """
+    target = f"{channel_id}_{user_id}"
     rows: list[list[InlineKeyboardButton]] = []
     categories = list(BanCategory)
     for index in range(0, len(categories), 2):
@@ -21,26 +20,65 @@ def category_keyboard() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     cat.value.replace("_", " ").title(),
-                    callback_data=f"ban_cat_{cat.value}",
+                    callback_data=f"ban_cat_{cat.value}_{target}",
                 )
                 for cat in pair
             ]
         )
-    rows.append([InlineKeyboardButton("Cancel", callback_data="ban_cancel")])
+    rows.append([InlineKeyboardButton("Cancel", callback_data=f"ban_cancel_{channel_id}")])
     return InlineKeyboardMarkup(rows)
 
 
-def severity_keyboard() -> InlineKeyboardMarkup:
-    """Build severity picker buttons (callback: ban_sev_<value>)."""
+def severity_keyboard(
+    category: BanCategory, channel_id: int, user_id: int
+) -> InlineKeyboardMarkup:
+    """Build severity buttons (callback: ban_sev_<value>_<category number>_<chat>_<user>).
+
+    The category is a number to stay within Telegram's 64 bytes of callback data.
+    """
+    target = f"{list(BanCategory).index(category)}_{channel_id}_{user_id}"
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton(sev.value.title(), callback_data=f"ban_sev_{sev.value}")
+                InlineKeyboardButton(
+                    sev.value.title(), callback_data=f"ban_sev_{sev.value}_{target}"
+                )
                 for sev in BanSeverity
             ],
-            [InlineKeyboardButton("Cancel", callback_data="ban_cancel")],
+            [InlineKeyboardButton("Cancel", callback_data=f"ban_cancel_{channel_id}")],
         ]
     )
+
+
+def parse_category_step(callback_data: str) -> tuple[BanCategory, int, int] | None:
+    """Parse the category button into (category, chat, user)."""
+    parts = callback_data.rsplit("_", 2)
+    if len(parts) != 3:
+        return None
+    category = parse_ban_category(parts[0])
+    try:
+        channel_id, user_id = int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    return (category, channel_id, user_id) if category is not None else None
+
+
+def parse_severity_step(
+    callback_data: str,
+) -> tuple[BanSeverity, BanCategory, int, int] | None:
+    """Parse the severity button into (severity, category, chat, user)."""
+    parts = callback_data.rsplit("_", 3)
+    if len(parts) != 4:
+        return None
+    severity = parse_ban_severity(parts[0])
+    try:
+        index, channel_id, user_id = (int(part) for part in parts[1:])
+    except ValueError:
+        return None
+    categories = list(BanCategory)
+    if severity is None or not 0 <= index < len(categories):
+        return None
+    return severity, categories[index], channel_id, user_id
 
 
 def parse_ban_category(callback_data: str) -> BanCategory | None:

@@ -2,18 +2,36 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from functools import partial
+from html import escape
 
-from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import TelegramError
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ChatMemberStatus
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.services.identity import linked_accounts_for_user
+from singulr.domain.ban_taxonomy import BanCategory
+from singulr.services.markers import PRIVATE_CARD_MARK
+from singulr.services.outbound import Destination, sender
+from singulr.services.waiting import mark_announced
+from singulr.services.identity import (
+    accounts_known_in_chat,
+    find_linked_members,
+    linked_accounts_for_user,
+)
 from singulr.copy.member import (
+    ADMIN_APPROVED_DM,
+    ADMIT_FAILED_DM,
     APPROVE_DM,
-    JOIN_DM_TEMPLATE,
+    PASSED_DM,
     PENDING_DM,
     RESTRICTED_DM,
 )
@@ -21,18 +39,8 @@ from singulr.copy.member import (
 logger = logging.getLogger(__name__)
 
 
-async def restrict_member(app: Application, channel_id: int, user_id: int) -> None:
-    """Restrict a user until verification completes."""
-    await app.bot.restrict_chat_member(
-        chat_id=channel_id,
-        user_id=user_id,
-        permissions=ChatPermissions(can_send_messages=False, can_send_audios=False),
-    )
-
-
-async def _is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
-    """True when the user is currently in the chat."""
-    member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
+def _is_present(member) -> bool:
+    """True when this chat member record is of someone in the chat."""
     if member.status in (
         ChatMemberStatus.MEMBER,
         ChatMemberStatus.ADMINISTRATOR,
@@ -42,30 +50,22 @@ async def _is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
     return member.status == ChatMemberStatus.RESTRICTED and bool(member.is_member)
 
 
+async def is_in_chat(app: Application, channel_id: int, user_id: int) -> bool:
+    """True when the user is currently in the chat."""
+    return _is_present(await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id))
+
+
 async def grant_access(app: Application, channel_id: int, user_id: int) -> None:
-    """Admit the user (approve any join request unless a member, then unrestrict non-channels)."""
-    chat = await app.bot.get_chat(channel_id)
-    if not await _is_in_chat(app, channel_id, user_id):
+    """Admit the user; returns only when Telegram shows they are in the chat.
+
+    A restriction is left as it is: the bot sets none, so an admin set it.
+    """
+    member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
+    if not _is_present(member):
         await app.bot.approve_chat_join_request(chat_id=channel_id, user_id=user_id)
-    if chat.type == ChatType.CHANNEL:
-        return
-    await app.bot.restrict_chat_member(
-        chat_id=channel_id,
-        user_id=user_id,
-        permissions=ChatPermissions(
-            can_send_messages=True,
-            can_send_audios=True,
-            can_send_documents=True,
-            can_send_photos=True,
-            can_send_videos=True,
-            can_send_video_notes=True,
-            can_send_voice_notes=True,
-            can_send_polls=True,
-            can_send_other_messages=True,
-            can_add_web_page_previews=True,
-            can_invite_users=False,
-        ),
-    )
+        member = await app.bot.get_chat_member(chat_id=channel_id, user_id=user_id)
+    if not _is_present(member):
+        raise BadRequest("Telegram does not show them as a member after the approval")
 
 
 async def ban_member(app: Application, channel_id: int, user_id: int) -> None:
@@ -103,11 +103,15 @@ async def send_verification_dm(
     channel_name: str,
 ) -> None:
     """DM the user a one-time verification link."""
-    text = JOIN_DM_TEMPLATE.format(channel_name=channel_name, verify_url=verify_url)
+    # HTML, with every value escaped: chat titles may hold any character.
+    text = (
+        f"Finish joining <b>{escape(channel_name, quote=False)}</b>:\n\n"
+        f'<a href="{escape(verify_url)}">Complete verification</a>'
+    )
     await app.bot.send_message(
         chat_id=user_id,
         text=text,
-        parse_mode="Markdown",
+        parse_mode="HTML",
         disable_web_page_preview=False,
     )
 
@@ -124,7 +128,7 @@ async def notify_user_result(
     if approved:
         link = await channel_open_link(app, channel_id) if channel_id else None
         if link:
-            text = f"{APPROVE_DM}\n\n[Open channel]({link})"
+            text = f'{escape(APPROVE_DM, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
         else:
             text = APPROVE_DM
     elif held:
@@ -138,8 +142,45 @@ async def notify_user_result(
         await app.bot.send_message(
             chat_id=user_id,
             text=text,
-            parse_mode="Markdown" if approved and channel_id else None,
+            parse_mode="HTML" if approved and channel_id else None,
         )
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+
+
+async def notify_letting_in(
+    app: Application,
+    channel_id: int,
+    user_id: int,
+    *,
+    by_admin: bool = False,
+    with_link: bool = False,
+) -> None:
+    """Tell a join requester they are being let in, before the request is approved.
+
+    Telegram lets a bot message a join requester only until the request is processed.
+    """
+    try:
+        title = (await app.bot.get_chat(channel_id)).title
+    except Exception:  # noqa: BLE001 — the message is sent without the title
+        title = None
+    opening = ADMIN_APPROVED_DM if by_admin else PASSED_DM
+    text = f"{opening} I am letting you {f'into {title}' if title else 'in'} now."
+    link = await channel_open_link(app, channel_id) if with_link else None
+    if link:
+        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
+    try:
+        await app.bot.send_message(
+            chat_id=user_id, text=text, parse_mode="HTML" if link else None
+        )
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+
+
+async def notify_admit_failed(app: Application, user_id: int) -> None:
+    """Follow up when the approval failed; Telegram may refuse this message."""
+    try:
+        await app.bot.send_message(chat_id=user_id, text=ADMIT_FAILED_DM)
     except TelegramError as exc:
         logger.warning("Could not notify user %s: %s", user_id, exc)
 
@@ -159,6 +200,14 @@ _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_device_token_match": "Browser device token matches a banned user",
     "multi_account_fingerprint": "Another Telegram account already verified on this device",
     "ip_hash_match": "IP address matches an active ban",
+    "shared_fingerprint_with_member": "Same device model as an admitted member",
+    "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
+    **{
+        f"other_community_ban:{category.value}": (
+            f"Banned by another community: {category.value.replace('_', ' ')}"
+        )
+        for category in BanCategory
+    },
     "low_confidence_fingerprint_match": (
         "Low-confidence device fingerprint resembles a banned user"
     ),
@@ -191,6 +240,8 @@ _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "moderate_keystroke_similarity": (
         "Same-device typing rhythm resembles a banned user"
     ),
+    "shared_fingerprint_ban_match": "Device model matches a banned user's",
+    "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
     "prior_blocks": "Prior cross-channel verification denials",
     "no_username": "Telegram account has no username",
@@ -438,6 +489,47 @@ def _build_log_body(
     return body or ""
 
 
+MAX_LINKED_ACCOUNTS = 10
+
+
+async def notify_linked_accounts(
+    app: Application,
+    session: AsyncSession,
+    channel_id: int,
+    user_id: int,
+    *,
+    admin_ops_chat_id: int | None = None,
+) -> None:
+    """List members linked to a banned account in the alerts chat, for the admins to judge."""
+    try:
+        linked = await find_linked_members(session, user_id, channel_id)
+        if not linked:
+            return
+        lines = [f"🔗 Linked accounts of banned user {user_id}. They are still members:"]
+        rows = []
+        for account, username, link in linked[:MAX_LINKED_ACCOUNTS]:
+            name = f" (@{username})" if username else ""
+            lines.append(f"• {account}{name}: {link}")
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"Ban {account}", callback_data=f"ban_{channel_id}_{account}"
+                    )
+                ]
+            )
+        if len(linked) > MAX_LINKED_ACCOUNTS:
+            lines.append(f"and {len(linked) - MAX_LINKED_ACCOUNTS} more")
+        await send_to_admins(
+            app,
+            channel_id,
+            "\n".join(lines),
+            admin_ops_chat_id=admin_ops_chat_id,
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+    except Exception as exc:  # noqa: BLE001 — the ban itself must never fail on this
+        logger.warning("Could not list accounts linked to %s: %s", user_id, exc)
+
+
 async def notify_user_denied(app: Application, user_id: int, reason: str) -> None:
     """Tell the user their join request was denied without detailed reasons."""
     _ = reason
@@ -447,26 +539,30 @@ async def notify_user_denied(app: Application, user_id: int, reason: str) -> Non
         logger.warning("Could not notify user %s: %s", user_id, exc)
 
 
-async def _is_secondary_tenant_channel(channel_id: int) -> bool:
-    """True when channel_id is a registered protected channel other than the primary.
+def _is_primary_channel(channel_id: int | None) -> bool:
+    """True for the chat configured in settings; only it may use the global chats.
 
-    In multi-tenant mode the process-global env fallback belongs to the primary
-    tenant, so a different registered tenant must never inherit it — otherwise
-    one community's moderation queue leaks into another's chats.
+    No channel at all means a record older than channel scoping: the primary's.
     """
-    settings = get_settings()
-    if channel_id == settings.channel_id:
+    return not channel_id or channel_id == get_settings().channel_id
+
+
+async def _serves_another_community(chat_id: int, channel_id: int | None) -> bool:
+    """True when this chat is, or is attached to, a different protected chat."""
+    if not channel_id:
         return False
     from singulr.db import SessionLocal
+    from singulr.models import ChatRole
 
     try:
-        from singulr.bot.chat_setup import get_registered_channel_ids
-
         async with SessionLocal() as session:
-            registered = await get_registered_channel_ids(session)
-    except Exception:  # noqa: BLE001 — DB unavailable; treat as single-tenant
+            row = await session.get(ChatRole, chat_id)
+    except Exception:  # noqa: BLE001 — DB unavailable; only the primary gets this far
         return False
-    return channel_id in registered
+    if row is None:
+        return False
+    owner = row.chat_id if row.role == "channel" else row.attached_channel_id
+    return owner is not None and owner != channel_id
 
 
 async def resolve_admin_ops_chat_id(
@@ -474,9 +570,7 @@ async def resolve_admin_ops_chat_id(
     *,
     override: int | None = None,
 ) -> int | None:
-    """Resolve ops chat from override, tenant attachment, env, or per-channel policy."""
-    if override:
-        return override
+    """Resolve ops chat from tenant attachment, override, env, or per-channel policy."""
     from singulr.db import SessionLocal
 
     try:
@@ -488,18 +582,487 @@ async def resolve_admin_ops_chat_id(
         ops = None
     if ops:
         return ops
-    # Multi-tenant: a secondary tenant's ops group comes only from its own
+    if override and not await _serves_another_community(override, channel_id):
+        return override
+    # Multi-tenant: any other chat's ops group comes only from its own
     # attachment — never the primary tenant's env/policy globals.
-    if await _is_secondary_tenant_channel(channel_id):
+    if not _is_primary_channel(channel_id):
         return None
-    settings = get_settings()
-    if settings.admin_ops_chat_id:
-        return settings.admin_ops_chat_id
-    from singulr.services.channel_policy import get_effective_channel_policy
+    ops = get_settings().admin_ops_chat_id
+    if not ops:
+        from singulr.services.channel_policy import get_effective_channel_policy
 
-    async with SessionLocal() as session:
-        policy = await get_effective_channel_policy(session, channel_id)
-        return policy.admin_ops_chat_id
+        async with SessionLocal() as session:
+            policy = await get_effective_channel_policy(session, channel_id)
+            ops = policy.admin_ops_chat_id
+    if ops and await _serves_another_community(ops, channel_id):
+        return None
+    return ops
+
+
+# Someone is waiting on these, or has to look: without an alerts chat they go to the
+# installer in private.
+_NEEDS_A_PERSON = frozenset(
+    {
+        "PENDING_REVIEW",
+        "ADMIT_FAILED",
+        "ELEVATED_RISK",
+        "VERIFY_DM_FAILED",
+        "STALE_JOIN_REQUESTS",
+        "WATCHER_MATCH",
+        "APPEAL",
+    }
+)
+# Nobody is waiting on these, so only a few an hour are sent to an admin in private.
+_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"})
+# A person is waiting to get in: a full queue drops these after the others.
+_PERSON_WAITING = frozenset(
+    {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS", "APPEAL"}
+)
+# Alerts about one waiting person: delivering one means an admin has been told of them.
+_ANNOUNCES_PERSON = frozenset({"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "APPEAL"})
+PRIVATE_ALERTS_PER_HOUR = 3
+_ALERT_WINDOW_SECONDS = 3600
+MAX_ADMINS_TRIED = 5
+MAX_MESSAGE_LENGTH = 4096
+
+# Held joiners get a card each up to this many in the window; then one digest counts them.
+HELD_CARDS_BEFORE_DIGEST = 10
+_HELD_WINDOW_SECONDS = 600
+
+# Per protected chat: when private informational alerts went out, and how many did not.
+_private_sent: dict[int, list[float]] = {}
+_not_shown: dict[int, int] = {}
+# Alerts that are retried until sent, so that each is counted as not shown only once.
+_counted: set[tuple] = set()
+
+
+@dataclass
+class _HeldDigest:
+    """The held joiners of one chat: recent cards, and the message counting the rest."""
+
+    cards: list[float] = field(default_factory=list)
+    last_held: float = 0.0
+    # The people the digest counts.
+    users: list[int] = field(default_factory=list)
+    shown: int = 0
+    # Chat, message and the private note in front of the text.
+    message: tuple[int, int, str] | None = None
+    # True while one send or edit is queued or in flight; later joiners share the next one.
+    busy: bool = False
+    result: asyncio.Future | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.users)
+
+    def start_over(self) -> None:
+        self.users = []
+        self.shown = 0
+        self.message = None
+
+
+_held: dict[int, _HeldDigest] = {}
+
+
+def reset_private_alert_limits() -> None:
+    """Forget the private alert counts and the held digests (tests)."""
+    _private_sent.clear()
+    _not_shown.clear()
+    _counted.clear()
+    _held.clear()
+    sender.reset()
+
+
+def move_alert_limits(old_id: int, new_id: int) -> None:
+    """Carry a chat's alert counts and held digest over to its new id."""
+    for counts in (_private_sent, _not_shown, _held):
+        if old_id in counts:
+            counts[new_id] = counts.pop(old_id)
+    for once in [once for once in _counted if once[0] == old_id]:
+        _counted.remove(once)
+        _counted.add((new_id, *once[1:]))
+
+
+def tell_in_private(bot, user_id: int, text: str) -> asyncio.Future:
+    """Queue a message for one person's private chat and nowhere else."""
+
+    async def _send() -> None:
+        await bot.send_message(chat_id=user_id, text=text)
+
+    async def route() -> AsyncIterator[Destination]:
+        yield Destination(user_id, _send)
+        logger.error("Could not tell %s in private", user_id)
+
+    return sender.submit(user_id, route(), droppable=False)
+
+
+def forget_held_digest(channel_id: int, user_id: int) -> None:
+    """An admin has this person's card: stop counting them.
+
+    The next held joiners get a new digest message, so that the admin notices it.
+    """
+    digest = _held.get(channel_id)
+    if digest:
+        if user_id in digest.users:
+            digest.users.remove(user_id)
+        digest.shown = 0
+        digest.message = None
+
+
+def send_to_chat(
+    app: Application,
+    chat_id: int,
+    text: str,
+    *,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    on_done: Callable[[int | None], Awaitable[None]] | None = None,
+    message_thread_id: int | None = None,
+) -> asyncio.Future:
+    """Queue a message for one chat and nowhere else."""
+
+    async def _send() -> None:
+        await app.bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            reply_markup=reply_markup,
+            message_thread_id=message_thread_id,
+        )
+
+    async def route() -> AsyncIterator[Destination]:
+        yield Destination(chat_id, _send)
+        logger.error("Could not send a message to chat %s", chat_id)
+
+    return sender.submit(chat_id, route(), droppable=False, on_done=on_done)
+
+
+def _held_digest_text(count: int) -> str:
+    people = "1 more person is held" if count == 1 else f"{count} more people are held"
+    return f"{people}. They stay out until you decide. Send /held to go through them."
+
+
+async def _send_not_shown_summary(app: Application, channel_id: int) -> None:
+    """Say once how many informational alerts were left out."""
+    count = _not_shown.pop(channel_id, 0)
+    if count:
+        await send_to_admins(
+            app,
+            channel_id,
+            f"{count} more alerts were not shown in the last hour.\n"
+            "To get all of them, add me to a group and pick Alerts group. "
+            "That removes the limit.",
+        )
+
+
+async def _private_alert_allowed(app: Application, channel_id: int) -> bool:
+    """False when this chat has had its few private informational alerts for the hour."""
+    now = time.monotonic()
+    recent = [t for t in _private_sent.get(channel_id, []) if now - t < _ALERT_WINDOW_SECONDS]
+    _private_sent[channel_id] = recent
+    if len(recent) < PRIVATE_ALERTS_PER_HOUR:
+        await _send_not_shown_summary(app, channel_id)
+        return True
+    return False
+
+
+def _count_not_shown(app: Application, channel_id: int, once: tuple | None) -> None:
+    """Count an informational alert that could not be shown, for the hourly summary."""
+    if once is not None:
+        if (channel_id, *once) in _counted:
+            return
+        _counted.add((channel_id, *once))
+    recent = _private_sent.get(channel_id)
+    if channel_id not in _not_shown and app.job_queue and recent:
+
+        async def _summarize(_context) -> None:
+            await _send_not_shown_summary(app, channel_id)
+
+        app.job_queue.run_once(
+            _summarize, recent[0] + _ALERT_WINDOW_SECONDS - time.monotonic()
+        )
+    _not_shown[channel_id] = _not_shown.get(channel_id, 0) + 1
+
+
+async def _is_no_longer_admin(app: Application, channel_id: int, user_id: int) -> bool:
+    """True only when Telegram says so; an unreadable status changes nothing."""
+    try:
+        member = await app.bot.get_chat_member(channel_id, user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Could not check whether %s still administers %s: %s", user_id, channel_id, exc)
+        return False
+    return member.status in ("member", "restricted", "left", "kicked")
+
+
+async def _private_recipients(
+    app: Application, channel_id: int, installer: int
+) -> AsyncIterator[int]:
+    """The installer while still an admin, then the chat's other current human admins.
+
+    At most MAX_ADMINS_TRIED in all. The list is read only if it is needed.
+    """
+    tried = 0
+    if not await _is_no_longer_admin(app, channel_id, installer):
+        yield installer
+        tried = 1
+    try:
+        admins = await app.bot.get_chat_administrators(channel_id)
+        others = [a.user.id for a in admins if not a.user.is_bot and a.user.id != installer]
+    except Exception as exc:  # noqa: BLE001 — the log chat is still tried
+        logger.info("Could not list the administrators of %s: %s", channel_id, exc)
+        return
+    for user_id in others[: MAX_ADMINS_TRIED - tried]:
+        yield user_id
+
+
+async def _installer_of(channel_id: int) -> tuple[int | None, str]:
+    """The admin who set up this protected chat, and the chat's title."""
+    from singulr.db import SessionLocal
+    from singulr.models import ChatRole
+
+    try:
+        async with SessionLocal() as session:
+            row = await session.get(ChatRole, channel_id)
+    except Exception:  # noqa: BLE001 — DB unavailable; the log chat is still tried
+        return None, ""
+    if not row or row.role != "channel" or not row.assigned_by:
+        return None, ""
+    return row.assigned_by, row.title or str(channel_id)
+
+
+async def _remember_private_recipient(channel_id: int, user_id: int) -> None:
+    """Lets this admin use /held in private. Never fails the alert that was just sent."""
+    from sqlalchemy import select
+
+    from singulr.db import SessionLocal
+    from singulr.models import MessageLog
+
+    try:
+        async with SessionLocal() as session:
+            row = await session.scalar(
+                select(MessageLog)
+                .where(
+                    MessageLog.telegram_user_id == user_id,
+                    MessageLog.channel_id == channel_id,
+                    MessageLog.message_features[PRIVATE_CARD_MARK].as_string().is_not(None),
+                )
+                .limit(1)
+            )
+            if row is None:
+                session.add(
+                    MessageLog(
+                        telegram_user_id=user_id,
+                        channel_id=channel_id,
+                        message_features={PRIVATE_CARD_MARK: "1"},
+                    )
+                )
+            else:
+                row.timestamp = datetime.now(UTC)
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not record that %s got a private alert: %s", user_id, exc)
+
+
+async def send_to_admins(
+    app: Application,
+    channel_id: int,
+    text: str,
+    *,
+    admin_ops_chat_id: int | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    dm_installer: bool = True,
+    informational: bool = False,
+    count_once: tuple | None = None,
+    droppable: bool = True,
+    on_done: Callable[[int | None], Awaitable[None]] | None = None,
+) -> asyncio.Future:
+    """Queue for the alerts chat, else an admin in private, else the log chat.
+
+    An informational alert over the private limit goes to the log chat, and is only
+    counted when there is none. Returns at once; the future gets the chat that
+    received it, or None.
+    """
+
+    async def _send(chat_id: int, note: str) -> None:
+        await app.bot.send_message(
+            chat_id=chat_id,
+            text=(note + text)[:MAX_MESSAGE_LENGTH],
+            reply_markup=reply_markup,
+        )
+
+    home, route = await _admin_route(
+        app,
+        channel_id,
+        _send,
+        admin_ops_chat_id=admin_ops_chat_id,
+        dm_installer=dm_installer,
+        informational=informational,
+        count_once=count_once,
+    )
+    return sender.submit(home, route, droppable=droppable, on_done=on_done)
+
+
+async def _admin_route(
+    app: Application,
+    channel_id: int,
+    send: Callable[[int, str], Awaitable[None]],
+    *,
+    admin_ops_chat_id: int | None,
+    dm_installer: bool = True,
+    informational: bool = False,
+    count_once: tuple | None = None,
+) -> tuple[int, AsyncIterator[Destination]]:
+    """The chat an alert queues for first, and its fallback chain.
+
+    Only the database is read here. Anything that asks Telegram happens inside the chain,
+    which the sender walks in the background.
+    """
+    ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
+    installer, title = await _installer_of(channel_id) if dm_installer else (None, "")
+    log_chat = await resolve_log_chat_id(channel_id)
+
+    async def _send_private(admin: int, note: str) -> None:
+        await send(admin, note)
+        if admin != installer:
+            await _remember_private_recipient(channel_id, admin)
+
+    async def route() -> AsyncIterator[Destination]:
+        if ops_chat:
+            yield Destination(ops_chat, partial(send, ops_chat, ""))
+        limited = False
+        if installer:
+            limited = informational and not await _private_alert_allowed(app, channel_id)
+            if not limited:
+                why = (
+                    "I could not post in your alerts chat"
+                    if ops_chat
+                    else "there is no alerts chat"
+                )
+                note = f'For "{title}". You get this here because {why}.\n\n'
+                # The place in the hour's limit is taken now, so that alerts queued for
+                # other chats cannot all take the last one; given back if nobody gets it.
+                slot = time.monotonic()
+                if informational:
+                    _private_sent.setdefault(channel_id, []).append(slot)
+                async for admin in _private_recipients(app, channel_id, installer):
+                    yield Destination(admin, partial(_send_private, admin, note))
+                if informational and slot in _private_sent.get(channel_id, []):
+                    _private_sent[channel_id].remove(slot)
+        if log_chat and log_chat != ops_chat:
+            yield Destination(log_chat, partial(send, log_chat, ""))
+        if limited:
+            _count_not_shown(app, channel_id, count_once)
+            return
+        logger.error("Nobody could be told about an alert for chat %s", channel_id)
+
+    return ops_chat or installer or log_chat or channel_id, route()
+
+
+async def _queue_held_digest(
+    app: Application, channel_id: int, digest: _HeldDigest, admin_ops_chat_id: int | None
+) -> None:
+    """Queue the one send or edit. Joiners counted while it waits share the next one."""
+    digest.busy = True
+    attempted = digest.count
+    previous = digest.message
+    # Who the message that went through counted.
+    delivered: list[int] = []
+
+    async def _edit(chat_id: int, message_id: int, note: str) -> None:
+        nonlocal attempted, delivered
+        count = digest.count
+        if count in (0, digest.shown):
+            return
+        attempted = count
+        counted = digest.users[:count]
+        try:
+            await app.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count)
+            )
+        except RetryAfter:
+            raise
+        except TelegramError as exc:
+            # A network error is retried against the same message.
+            if isinstance(exc, BadRequest) or not isinstance(exc, NetworkError):
+                digest.message = None
+            raise
+        digest.shown = count
+        delivered = counted
+
+    async def _send(chat_id: int, note: str) -> None:
+        nonlocal attempted, delivered
+        count = digest.count
+        if not count:
+            return
+        attempted = count
+        counted = digest.users[:count]
+        message = await app.bot.send_message(
+            chat_id=chat_id, text=note + _held_digest_text(count)
+        )
+        message_id = getattr(message, "message_id", None)
+        if message_id is not None:
+            digest.message = (chat_id, message_id, note)
+        digest.shown = count
+        delivered = counted
+
+    try:
+        home, fresh = await _admin_route(
+            app, channel_id, _send, admin_ops_chat_id=admin_ops_chat_id
+        )
+    except BaseException:
+        digest.busy = False
+        raise
+
+    async def route() -> AsyncIterator[Destination]:
+        if previous:
+            yield Destination(previous[0], partial(_edit, *previous))
+        async for destination in fresh:
+            yield destination
+
+    async def _next(sent_to: int | None) -> None:
+        if sent_to is not None:
+            await mark_announced(channel_id, delivered)
+        digest.busy = False
+        if digest.count > attempted:
+            await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
+
+    digest.result = sender.submit(
+        previous[0] if previous else home, route(), droppable=False, on_done=_next
+    )
+
+
+async def _digest_instead_of_card(
+    app: Application, channel_id: int, admin_ops_chat_id: int | None, user_id: int | None
+) -> tuple[bool, asyncio.Future | None]:
+    """Whether this held joiner is only counted, and if so the send that shows the count."""
+    now = time.monotonic()
+    digest = _held.setdefault(channel_id, _HeldDigest())
+    if now - digest.last_held >= _HELD_WINDOW_SECONDS:
+        digest.start_over()
+    digest.last_held = now
+    digest.cards = [t for t in digest.cards if now - t < _HELD_WINDOW_SECONDS]
+    if len(digest.cards) < HELD_CARDS_BEFORE_DIGEST:
+        digest.cards.append(now)
+        return False, None
+    digest.users.append(user_id)
+    if not digest.busy:
+        await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
+    return True, digest.result
+
+
+def _announcing(
+    channel_id: int,
+    user_id: int,
+    then: Callable[[int | None], Awaitable[None]] | None,
+) -> Callable[[int | None], Awaitable[None]]:
+    """A delivery callback that marks the person as announced, then runs `then`."""
+
+    async def _done(sent_to: int | None) -> None:
+        if sent_to is not None:
+            await mark_announced(channel_id, [user_id])
+        if then:
+            await then(sent_to)
+
+    return _done
 
 
 async def log_to_ops_channel(
@@ -516,17 +1079,81 @@ async def log_to_ops_channel(
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
     include_details_button: bool = False,
-) -> None:
-    """Post structured alert to the admin ops channel with optional Permit/Deny actions."""
-    ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
-    if not ops_chat:
-        return
+    match_score: float | None = None,
+    ban_fingerprint: str | None = None,
+    count_once: tuple | None = None,
+    on_done: Callable[[int | None], Awaitable[None]] | None = None,
+    appeal_id: int | None = None,
+) -> asyncio.Future:
+    """Queue a structured alert with optional Permit/Deny actions for the admins.
+
+    Returns at once; the future gets the chat that received it, or None.
+    """
+    if event_type == "PENDING_REVIEW":
+        only_counted, shown = await _digest_instead_of_card(
+            app, channel_id, admin_ops_chat_id, user_id
+        )
+        if only_counted:
+            return shown
+    if user_id and event_type in _ANNOUNCES_PERSON:
+        on_done = _announcing(channel_id, user_id, on_done)
+    message, keyboard = build_alert_card(
+        event_type,
+        channel_id=channel_id,
+        body=body,
+        user_id=user_id,
+        reason=reason,
+        risk_factors=risk_factors,
+        fingerprint_hash=fingerprint_hash,
+        matched_ban_id=matched_ban_id,
+        ban_history=ban_history,
+        include_details_button=include_details_button,
+        match_score=match_score,
+        ban_fingerprint=ban_fingerprint,
+        appeal_id=appeal_id,
+    )
+    return await send_to_admins(
+        app,
+        channel_id,
+        message,
+        admin_ops_chat_id=admin_ops_chat_id,
+        reply_markup=keyboard,
+        dm_installer=event_type in _NEEDS_A_PERSON,
+        informational=event_type in _INFORMATIONAL,
+        count_once=count_once,
+        droppable=event_type not in _PERSON_WAITING,
+        on_done=on_done,
+    )
+
+
+def build_alert_card(
+    event_type: str,
+    *,
+    channel_id: int,
+    body: str | None = None,
+    user_id: int | None = None,
+    reason: str | None = None,
+    risk_factors: list[str] | None = None,
+    fingerprint_hash: str | None = None,
+    matched_ban_id: int | None = None,
+    ban_history: str | None = None,
+    include_details_button: bool = False,
+    match_score: float | None = None,
+    ban_fingerprint: str | None = None,
+    appeal_id: int | None = None,
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """The text and buttons of one admin alert."""
     prefix = {
         "PENDING_REVIEW": "⏳ PENDING REVIEW — action required",
         "BAN_EVASION": "🚫 BAN EVASION DETECTED",
         "BLOCKED": "🛑 BLOCKED",
-        "ELEVATED_RISK": "⚠️ ELEVATED RISK",
+        "ELEVATED_RISK": "⚠️ ELEVATED RISK — admitted",
         "ADMIT_FAILED": "⚠️ COULD NOT ADMIT — action required",
+        "VERIFY_DM_FAILED": "⚠️ VERIFY LINK NOT SENT — action required",
+        "JOIN_BURST": "📈 JOIN BURST",
+        "STALE_JOIN_REQUESTS": "⏳ JOIN REQUESTS WAITING — action required",
+        "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
+        "APPEAL": "✋ APPEAL — action required",
     }.get(event_type, event_type)
     message_body = _build_log_body(
         event_type,
@@ -535,8 +1162,8 @@ async def log_to_ops_channel(
         reason=reason,
         risk_factors=risk_factors,
         fingerprint_hash=fingerprint_hash,
-        match_score=None,
-        ban_fingerprint=None,
+        match_score=match_score,
+        ban_fingerprint=ban_fingerprint,
         matched_ban_id=matched_ban_id,
         ban_history=ban_history,
     )
@@ -554,20 +1181,47 @@ async def log_to_ops_channel(
         rows.append(
             [InlineKeyboardButton("Approve (retry)", callback_data=f"permit_{channel_id}_{user_id}")]
         )
+    if appeal_id and event_type == "APPEAL":
+        target = f"{channel_id}_{appeal_id}"
+        rows.append(
+            [
+                InlineKeyboardButton("Unban", callback_data=f"apl_ok_{target}"),
+                InlineKeyboardButton("Keep ban", callback_data=f"apl_no_{target}"),
+            ]
+        )
+    if user_id and event_type in {"ELEVATED_RISK", "WATCHER_MATCH"}:
+        # The user is already in; the only action left is the existing ban flow.
+        rows.append(
+            [InlineKeyboardButton("Ban", callback_data=f"ban_{channel_id}_{user_id}")]
+        )
     if user_id and include_details_button:
         rows.append(
             [InlineKeyboardButton("View Profile", callback_data=f"details_{channel_id}_{user_id}")]
         )
     if rows:
         keyboard = InlineKeyboardMarkup(rows)
-    try:
-        await app.bot.send_message(
-            chat_id=ops_chat,
-            text=message,
-            reply_markup=keyboard,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to log to ops channel: %s", exc)
+    return message, keyboard
+
+
+async def resolve_log_chat_id(channel_id: int | None) -> int | None:
+    """The tenant's log chat, else, for the primary chat only, the global one."""
+    settings = get_settings()
+    log_chat = settings.log_channel_id if _is_primary_channel(channel_id) else None
+    if channel_id:
+        tenant_log = None
+        try:
+            from singulr.bot.chat_setup import get_log_chat_for_channel
+            from singulr.db import SessionLocal
+
+            async with SessionLocal() as session:
+                tenant_log = await get_log_chat_for_channel(session, channel_id)
+        except Exception:  # noqa: BLE001 — DB unavailable; fall back to global log channel
+            tenant_log = None
+        if tenant_log:
+            log_chat = tenant_log
+        elif log_chat and await _serves_another_community(log_chat, channel_id):
+            log_chat = None
+    return log_chat
 
 
 async def log_to_channel(
@@ -582,32 +1236,19 @@ async def log_to_channel(
     fingerprint_hash: str | None = None,
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
-) -> None:
-    """Post structured alert to the tenant's log channel, else the global one."""
-    settings = get_settings()
-    log_chat = settings.log_channel_id
-    if channel_id:
-        tenant_log = None
-        try:
-            from singulr.bot.chat_setup import get_log_chat_for_channel
-            from singulr.db import SessionLocal
+) -> asyncio.Future:
+    """Queue a structured alert for the tenant's log channel, else the global one.
 
-            async with SessionLocal() as session:
-                tenant_log = await get_log_chat_for_channel(session, channel_id)
-        except Exception:  # noqa: BLE001 — DB unavailable; fall back to global log channel
-            tenant_log = None
-        if tenant_log:
-            log_chat = tenant_log
-        elif await _is_secondary_tenant_channel(channel_id):
-            # Multi-tenant: don't leak a secondary tenant's events into the
-            # primary tenant's global log channel.
-            log_chat = None
+    Returns at once; the future gets the log chat once it has the message, else None.
+    """
+    log_chat = await resolve_log_chat_id(channel_id)
     if not log_chat:
-        return
+        nowhere = asyncio.get_running_loop().create_future()
+        nowhere.set_result(None)
+        return nowhere
     prefix = {
         "ELEVATED_RISK": "⚠️ ELEVATED RISK",
         "BAN_EVASION": "🚫 BAN EVASION",
-        "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
         "IDENTITY_CHANGE": "🔄 IDENTITY CHANGED",
         "APPROVED": "✅ VERIFIED",
         "BLOCKED": "🛑 BLOCKED",
@@ -624,7 +1265,7 @@ async def log_to_channel(
     )
     message = f"{prefix}\n\n{message_body}"
     keyboard = None
-    if user_id and event_type in {"ELEVATED_RISK", "WATCHER_MATCH"}:
+    if user_id and event_type == "ELEVATED_RISK":
         if channel_id:
             approve_cb = f"approve_{channel_id}_{user_id}"
             ban_cb = f"ban_{channel_id}_{user_id}"
@@ -639,14 +1280,18 @@ async def log_to_channel(
                 ]
             ]
         )
-    try:
+    async def _send() -> None:
         await app.bot.send_message(
             chat_id=log_chat,
             text=message,
             reply_markup=keyboard,
         )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to log to channel: %s", exc)
+
+    async def route() -> AsyncIterator[Destination]:
+        yield Destination(log_chat, _send)
+        logger.error("Could not log an event for chat %s", channel_id)
+
+    return sender.submit(log_chat, route(), droppable=event_type not in _PERSON_WAITING)
 
 
 async def format_admin_profile_details(
@@ -677,6 +1322,8 @@ async def format_admin_profile_details(
 
         async with SessionLocal() as session:
             accounts = await linked_accounts_for_user(session, user_id)
+            # An account this community has never seen is not named to it.
+            accounts = await accounts_known_in_chat(session, accounts, channel_id, user_id)
     except Exception:  # noqa: BLE001 — card enrichment only
         accounts = [user_id]
     if len(accounts) > 1:

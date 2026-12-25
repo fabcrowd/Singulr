@@ -78,6 +78,13 @@ class ChainClient:
             self._account = None
 
     @property
+    def missing_artifact(self) -> Path | None:
+        """The ABI file, when the chain is configured and the file is not there."""
+        if self._configured and not _ARTIFACT_PATH.exists():
+            return _ARTIFACT_PATH
+        return None
+
+    @property
     def enabled(self) -> bool:
         """True when chain integration is configured or a contract is injected."""
         return self._configured or self._contract is not None

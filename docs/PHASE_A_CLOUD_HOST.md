@@ -414,12 +414,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-re
 
 Use **phone** for verify when possible (real mobile path).
 
-1. Add the bot as admin to your **protected channel** (restrict members + invite users + read messages).  
-   Bot DMs you → tap **🛡 Protected channel**.
-2. Add bot to **admin alerts group** → **🛎 Admin alerts group**.
-3. Add bot to **log group or channel** → **📋 Log chat**.
-4. Open DM with the bot → `/setup` (should look complete) → `/security` (choose **balanced** unless you want stricter).
-5. Channel invite link → **Request admin approval** ON.
+1. Send `/start` to the bot in private. Add the bot as admin to the chat you want to protect (Invite Users via Link; in a group also Ban Users).  
+   Bot DMs you → tap **🛡 Protect this chat**. The bot answers with the invite link (it already requires approval).
+2. Optional: add bot to a staff group → **🛎 Alerts group**. Without it, decisions come to you in private.
+3. Optional: add bot to a log group or channel → **📋 Log chat**.
+4. Open DM with the bot → `/setup` shows the status. `/security` is optional (the level starts at **Balanced**).
+5. Share the bot's invite link with the test account.
 6. Join with a **test account** → open verify link → complete on phone → expect APPROVE or sensible PENDING with readable Signals in ops.
 7. In ops: **Deny & Ban** (or Ban) that test user.
 8. Same phone/browser: try to rejoin/verify again → expect **BLOCK**.

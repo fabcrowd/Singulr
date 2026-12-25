@@ -14,6 +14,16 @@ from singulr.config import get_settings
 from singulr.models import Ban, Profile
 from singulr.services.social_profile import SocialProfileResult
 from singulr.services.telegram_actions import log_to_ops_channel
+from tests.verify_helpers import drain_alerts
+
+
+@pytest.fixture(autouse=True)
+def _primary_channel(monkeypatch: pytest.MonkeyPatch):
+    """Chat 42 is the one configured in settings, so it may use the global chats."""
+    monkeypatch.setenv("CHANNEL_ID", "42")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def _mock_app() -> MagicMock:
@@ -39,6 +49,12 @@ def _mock_ops_admin_query(data: str) -> MagicMock:
     return query
 
 
+@pytest.fixture
+def known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests have no database: the chat has a record of whoever is pressed on."""
+    monkeypatch.setattr("singulr.bot.handlers.is_known_in_chat", AsyncMock(return_value=True))
+
+
 @pytest.mark.asyncio
 async def test_log_to_ops_channel_uses_env_admin_ops_chat_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """log_to_ops_channel posts to ADMIN_OPS_CHAT_ID when configured."""
@@ -55,6 +71,7 @@ async def test_log_to_ops_channel_uses_env_admin_ops_chat_id(monkeypatch: pytest
         risk_factors=["keystroke_similarity:0.87"],
     )
 
+    await drain_alerts()
     app.bot.send_message.assert_awaited_once()
     call = app.bot.send_message.await_args
     assert call.kwargs["chat_id"] == -100888777
@@ -85,6 +102,7 @@ async def test_log_to_ops_channel_includes_join_burst_context(
         risk_factors=["join_burst:12"],
     )
 
+    await drain_alerts()
     message = app.bot.send_message.await_args.kwargs["text"]
     assert "Join burst: 12 joins in 300s window (threshold 10)" in message
 
@@ -112,6 +130,7 @@ async def test_pending_verification_does_not_ban_until_deny(monkeypatch: pytest.
         risk_factors=["keystroke_similarity:0.87"],
     )
 
+    await drain_alerts()
     ban_member.assert_not_awaited()
     grant_access.assert_not_awaited()
     notify.assert_awaited_once()
@@ -130,6 +149,10 @@ async def test_profile_details_show_linked_accounts(monkeypatch: pytest.MonkeyPa
         "singulr.services.telegram_actions.linked_accounts_for_user",
         AsyncMock(return_value=[701, 702, 703]),
     )
+    monkeypatch.setattr(
+        "singulr.services.telegram_actions.accounts_known_in_chat",
+        AsyncMock(return_value=[701, 702, 703]),
+    )
     app = _mock_app()
     app.bot.get_chat_member = AsyncMock(side_effect=RuntimeError("not a member"))
 
@@ -142,7 +165,7 @@ async def test_profile_details_show_linked_accounts(monkeypatch: pytest.MonkeyPa
 @pytest.mark.asyncio
 async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Approval during a chain outage tells admins the network check was skipped."""
-    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", "-100888777")
+    monkeypatch.setenv("LOG_CHANNEL_ID", "-100999888")
     get_settings.cache_clear()
     app = _mock_app()
     grant_access = AsyncMock()
@@ -159,10 +182,11 @@ async def test_approve_with_chain_outage_warns_admins(monkeypatch: pytest.Monkey
         risk_factors=["chain_unavailable"],
     )
 
+    await drain_alerts()
     grant_access.assert_awaited_once_with(app, 42, 603)
     texts = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
     assert any("on-chain registry" in text.lower() for text in texts)
-    assert all("on-chain registry" in text.lower() for text in texts if "APPROVED" in text)
+    assert all("on-chain registry" in text.lower() for text in texts if "VERIFIED" in text)
 
 
 @pytest.mark.asyncio
@@ -192,6 +216,7 @@ async def test_auto_deny_block_posts_audit_without_permit(monkeypatch: pytest.Mo
         fingerprint_hash="0x" + "aa" * 32,
     )
 
+    await drain_alerts()
     ban_member.assert_awaited_once_with(app, 42, 602)
     notify.assert_awaited_once()
     assert notify.await_args.kwargs.get("approved") is False
@@ -202,11 +227,14 @@ async def test_auto_deny_block_posts_audit_without_permit(monkeypatch: pytest.Mo
     assert "BAN EVASION" in app.bot.send_message.await_args.kwargs["text"]
 
 
+@pytest.mark.usefixtures("app_db")
 @pytest.mark.asyncio
-async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.MonkeyPatch, known_person: None) -> None:
     """Permit callback grants channel access and notifies the user."""
     grant_access = AsyncMock()
     notify = AsyncMock()
+    letting_in = AsyncMock()
+    monkeypatch.setattr("singulr.bot.handlers.notify_letting_in", letting_in)
     monkeypatch.setattr("singulr.bot.handlers.grant_access", grant_access)
     monkeypatch.setattr("singulr.bot.handlers.notify_user_result", notify)
 
@@ -219,7 +247,10 @@ async def test_permit_callback_grants_access_and_dms_user(monkeypatch: pytest.Mo
     await on_callback(update, context)
 
     grant_access.assert_awaited_once_with(context.application, 42, 701)
-    notify.assert_awaited_once_with(context.application, 701, approved=True)
+    letting_in.assert_awaited_once_with(
+        context.application, 42, 701, by_admin=True, with_link=False
+    )
+    notify.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -258,6 +289,7 @@ async def test_permit_callback_rejects_non_admin(monkeypatch: pytest.MonkeyPatch
 async def test_deny_callback_dms_denial_reason(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    known_person: None,
 ) -> None:
     """Deny callback bans user, persists ban, and sends a denial reason DM."""
     ban_member = AsyncMock()

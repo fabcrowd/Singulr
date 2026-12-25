@@ -17,6 +17,12 @@ TOO_FAST_VERIFY_SCORE = 15
 
 _SOFTWARE_RENDERERS = ("swiftshader", "llvmpipe", "virtualbox")
 
+# Signs that a script drives the browser or the typing (R9a, R9c). Every other
+# signal is weak and never changes an outcome (R9b).
+HARD_AUTOMATION_SIGNALS = frozenset(
+    {"webdriver", "headless_ua", "synthetic_keystroke", "too_fast_verify"}
+)
+
 
 @dataclass(frozen=True)
 class AutomationOutcome:
@@ -67,15 +73,13 @@ def compute_automation_score(env_flags: dict | None, factors: list[str]) -> int:
 
 
 def resolve_automation_outcome(
-    score: int,
+    signals: list[tuple[str, int]],
     *,
     policy: EffectivePolicy,
 ) -> AutomationOutcome | None:
-    """Map automation score and channel policy to pending/block, or defer to flag."""
-    if score < policy.ai_pending_score_threshold:
+    """Hard signs hold, or deny under strict or an explicit block mode."""
+    if not any(name in HARD_AUTOMATION_SIGNALS for name, _ in signals):
         return None
-    if policy.automation_flag_mode == "block":
+    if policy.security_preset == "strict" or policy.automation_flag_mode == "block":
         return AutomationOutcome("block", "Automation signals detected")
-    if policy.automation_flag_mode == "pending":
-        return AutomationOutcome("pending", "Automation review required")
-    return None
+    return AutomationOutcome("pending", "Automation review required")

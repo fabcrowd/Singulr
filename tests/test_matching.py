@@ -112,12 +112,13 @@ async def test_blocks_known_banned_user_id(db_session: AsyncSession) -> None:
 
 @pytest.mark.asyncio
 async def test_blocks_known_banned_fingerprint(db_session: AsyncSession) -> None:
-    """Exact fingerprint hash match blocks even for a new user id."""
+    """A banned fingerprint from the same IP blocks even for a new user id."""
     fingerprint = "0x" + "c" * 64
     db_session.add(
         Ban(
             telegram_user_id=9001,
             fingerprint_hash=fingerprint,
+            ip_hash="0x" + "1c" * 32,
             reason="prior_ban",
         )
     )
@@ -128,7 +129,7 @@ async def test_blocks_known_banned_fingerprint(db_session: AsyncSession) -> None
         _chain_mock(),
         telegram_user_id=9002,
         fingerprint_hash=fingerprint,
-        ip_hash=None,
+        ip_hash="0x" + "1c" * 32,
     )
 
     assert result.decision == Decision.BLOCK
@@ -175,14 +176,14 @@ async def test_join_burst_adds_risk_factor_at_verify(
     )
 
     assert "join_burst:2" in result.risk_factors
-    assert result.decision == Decision.FLAG
+    assert result.decision == Decision.APPROVE
 
 
 @pytest.mark.asyncio
-async def test_webdriver_forces_pending_under_strict_automation_mode(
+async def test_webdriver_is_denied_under_strict_preset(
     db_session: AsyncSession,
 ) -> None:
-    """Webdriver with pending automation policy escalates to admin review."""
+    """Strict denies a webdriver browser even when the automation mode says pending."""
     from dataclasses import replace
 
     policy = replace(
@@ -202,17 +203,17 @@ async def test_webdriver_forces_pending_under_strict_automation_mode(
         policy=policy,
     )
 
-    assert result.decision == Decision.PENDING
+    assert result.decision == Decision.BLOCK
     assert "automation_score:30" in result.risk_factors
-    assert result.reason == "Automation review required"
+    assert result.reason == "Automation signals detected"
 
 
 @pytest.mark.asyncio
-async def test_blocks_high_keystroke_ban_evasion_on_new_user_id(db_session: AsyncSession) -> None:
-    """High keystroke similarity to a banned profile on a new user id auto-denies."""
+async def test_high_keystroke_similarity_alone_admits(db_session: AsyncSession) -> None:
+    """Typing rhythm alone never holds or denies."""
     fingerprint = "0x" + "e" * 64
-    banned_profile = build_keystroke_profile(_BANNED_KEYSTROKES, "desktop")
-    evasion_profile = build_keystroke_profile(_BANNED_KEYSTROKES, "desktop")
+    banned_profile = _long_profile(_LONG_GAPS)
+    evasion_profile = _long_profile(_LONG_GAPS)
     assert keystroke_similarity(banned_profile, evasion_profile) >= 0.92
     db_session.add(
         Ban(
@@ -241,7 +242,32 @@ async def test_blocks_high_keystroke_ban_evasion_on_new_user_id(db_session: Asyn
         policy=_DEFAULT_POLICY,
     )
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.APPROVE
+
+
+_LONG_GAPS = [90, 210, 130, 340, 75, 260, 180, 410, 120, 300, 95, 230] * 2
+
+
+def _long_profile(gaps: list[int], device_type: str = "desktop") -> dict:
+    """A rhythm long enough to be comparable."""
+    events = [
+        {"down": sum(gaps[: i + 1]), "up": sum(gaps[: i + 1]) + 40, "flight": gap}
+        for i, gap in enumerate(gaps)
+    ]
+    return build_keystroke_profile(events, device_type)
+
+
+def _other_members() -> list[Profile]:
+    """Twenty members whose rhythms differ from ``_LONG_GAPS``."""
+    return [
+        Profile(
+            telegram_user_id=6000 + n,
+            fingerprint_hash=f"0x{n:064x}",
+            keystroke_profile=_long_profile(_LONG_GAPS[n % 11 + 1 :] + _LONG_GAPS[: n % 11 + 1]),
+            device_type="desktop",
+        )
+        for n in range(20)
+    ]
 
 
 @pytest.mark.asyncio
@@ -258,8 +284,10 @@ async def test_keystroke_match_checks_all_device_profiles_on_banned_identity(
             Ban(
                 telegram_user_id=banned_user_id,
                 fingerprint_hash=mobile_fingerprint,
+                ip_hash="0x" + "34" * 32,
                 reason="banned",
             ),
+            *_other_members(),
             Profile(
                 telegram_user_id=banned_user_id,
                 identity_id=identity_id,
@@ -273,9 +301,7 @@ async def test_keystroke_match_checks_all_device_profiles_on_banned_identity(
                 telegram_user_id=banned_user_id,
                 identity_id=identity_id,
                 fingerprint_hash=desktop_fingerprint,
-                keystroke_profile=build_keystroke_profile(
-                    _BANNED_KEYSTROKES, "desktop"
-                ),
+                keystroke_profile=_long_profile(_LONG_GAPS),
                 device_type="desktop",
             ),
         ]
@@ -287,27 +313,24 @@ async def test_keystroke_match_checks_all_device_profiles_on_banned_identity(
         _chain_mock(),
         telegram_user_id=8202,
         fingerprint_hash="0x" + "33" * 32,
-        ip_hash=None,
-        keystroke_profile=build_keystroke_profile(
-            _BANNED_KEYSTROKES, "desktop"
-        ),
+        ip_hash="0x" + "34" * 32,
+        keystroke_profile=_long_profile(_LONG_GAPS),
         channel_id=42,
         policy=_DEFAULT_POLICY,
     )
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert result.matched_ban_id is not None
-    assert any("keystroke_similarity" in factor for factor in result.risk_factors)
+    assert "rhythm_ranks_linked_ban" in result.risk_factors
 
 
 @pytest.mark.asyncio
-async def test_pending_medium_keystroke_ban_evasion_on_new_user_id(db_session: AsyncSession) -> None:
-    """Medium similarity to a banned profile yields pending review, not auto-deny."""
+async def test_medium_keystroke_similarity_alone_admits(db_session: AsyncSession) -> None:
+    """Medium similarity to a banned profile is not evidence on its own."""
     fingerprint = "0x" + "e1" * 32
-    banned_profile = build_keystroke_profile(_BANNED_KEYSTROKES, "desktop")
-    evasion_profile = build_keystroke_profile(_MEDIUM_SIM_KEYSTROKES, "desktop")
-    score = keystroke_similarity(banned_profile, evasion_profile)
-    assert 0.85 <= score < 0.92
+    banned_profile = _long_profile(_LONG_GAPS)
+    evasion_profile = _long_profile(_LONG_GAPS[1:] + _LONG_GAPS[:1])
+    assert keystroke_similarity(banned_profile, evasion_profile) < 0.92
     db_session.add(
         Ban(
             telegram_user_id=8011,
@@ -335,20 +358,19 @@ async def test_pending_medium_keystroke_ban_evasion_on_new_user_id(db_session: A
         policy=_DEFAULT_POLICY,
     )
 
-    assert result.decision == Decision.PENDING
+    assert result.decision == Decision.APPROVE
 
 
 @pytest.mark.asyncio
 async def test_combined_evidence_holds_second_number_scenario(
     db_session: AsyncSession,
 ) -> None:
-    """Banned IP + moderate rhythm + sparse new profile combine to PENDING."""
+    """Banned IP + rhythm ranking that ban first + sparse new profile combine to PENDING."""
     fingerprint = "0x" + "e2" * 32
     ip_hash = "0x" + "99" * 32
-    banned_profile = build_keystroke_profile(_BANNED_KEYSTROKES, "desktop")
-    evasion_profile = build_keystroke_profile(_MEDIUM_SIM_KEYSTROKES, "desktop")
-    score = keystroke_similarity(banned_profile, evasion_profile)
-    assert 0.85 <= score < 0.92
+    banned_profile = _long_profile(_LONG_GAPS)
+    evasion_profile = _long_profile(_LONG_GAPS)
+    db_session.add_all(_other_members())
     ban = Ban(
         telegram_user_id=8021,
         fingerprint_hash=fingerprint,
@@ -367,7 +389,6 @@ async def test_combined_evidence_holds_second_number_scenario(
         ]
     )
     await db_session.commit()
-    policy = replace(_DEFAULT_POLICY, local_similarity_flag_threshold=0.90)
     token_row = VerificationToken(
         token="combined-evidence-token",
         telegram_user_id=8022,
@@ -386,19 +407,18 @@ async def test_combined_evidence_holds_second_number_scenario(
         keystroke_profile=evasion_profile,
         token_row=token_row,
         channel_id=42,
-        policy=policy,
+        policy=_DEFAULT_POLICY,
     )
 
     assert result.decision == Decision.PENDING
     assert result.reason == "Combined ban-evasion evidence requires review"
     assert any(factor.startswith("evasion_score:") for factor in result.risk_factors)
-    assert result.decision != Decision.BLOCK
-    assert any("keystroke_similarity" in factor for factor in result.risk_factors)
+    assert "evasion_signal:rhythm_ranks_linked_ban:+35" in result.risk_factors
 
 
 @pytest.mark.asyncio
-async def test_blocks_high_stylometry_ban_evasion_on_new_user_id(db_session: AsyncSession) -> None:
-    """High stylometry similarity to a banned writer on a new user id auto-denies."""
+async def test_high_stylometry_similarity_alone_admits(db_session: AsyncSession) -> None:
+    """Writing style alone never holds or denies."""
     fingerprint = "0x" + "s1" * 32
     banned_vector = _merged_stylometry(_AUTHOR_A_MESSAGES)
     evasion_vector = banned_vector
@@ -430,13 +450,12 @@ async def test_blocks_high_stylometry_ban_evasion_on_new_user_id(db_session: Asy
         policy=_DEFAULT_POLICY,
     )
 
-    assert result.decision == Decision.BLOCK
-    assert any("stylometry_similarity" in factor for factor in result.risk_factors)
+    assert result.decision == Decision.APPROVE
 
 
 @pytest.mark.asyncio
-async def test_pending_medium_stylometry_ban_evasion_on_new_user_id(db_session: AsyncSession) -> None:
-    """Medium stylometry similarity yields pending review, not auto-deny."""
+async def test_medium_stylometry_similarity_alone_admits(db_session: AsyncSession) -> None:
+    """Medium stylometry similarity is not evidence on its own."""
     fingerprint = "0x" + "s2" * 32
     banned_vector = _merged_stylometry(_AUTHOR_A_MESSAGES)
     evasion_vector = _merged_stylometry(_MEDIUM_STYLO_MESSAGES)
@@ -470,14 +489,12 @@ async def test_pending_medium_stylometry_ban_evasion_on_new_user_id(db_session: 
         policy=policy,
     )
 
-    assert result.decision == Decision.PENDING
-    assert result.decision != Decision.BLOCK
-    assert any("stylometry_similarity" in factor for factor in result.risk_factors)
+    assert result.decision == Decision.APPROVE
 
 
 @pytest.mark.asyncio
-async def test_flags_keystroke_similarity_to_banned_profile(db_session: AsyncSession) -> None:
-    """Legacy short-sample keystroke match auto-denies under dual-threshold policy."""
+async def test_short_sample_is_held_for_speed_not_rhythm(db_session: AsyncSession) -> None:
+    """A three-key sample is too fast (R9c); its similarity to a ban counts for nothing."""
     fingerprint = "0x" + "e" * 64
     keystroke_profile = build_keystroke_profile(_SAMPLE_KEYSTROKES, "desktop")
     db_session.add(
@@ -507,8 +524,9 @@ async def test_flags_keystroke_similarity_to_banned_profile(db_session: AsyncSes
         policy=_DEFAULT_POLICY,
     )
 
-    assert result.decision == Decision.BLOCK
-    assert any("keystroke_similarity" in factor for factor in result.risk_factors)
+    assert result.decision == Decision.PENDING
+    assert "too_fast_verify" in result.risk_factors
+    assert not any("rhythm" in factor for factor in result.risk_factors)
 
 
 @pytest.mark.asyncio
@@ -531,8 +549,8 @@ async def test_blocks_on_chain_blacklist(db_session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_flags_ip_velocity_multi_account_same_ip(db_session: AsyncSession) -> None:
-    """Same IP verifying multiple accounts within 24h is flagged."""
+async def test_ip_velocity_alone_admits_and_is_recorded(db_session: AsyncSession) -> None:
+    """Same IP verifying multiple accounts within 24h is recorded, not acted on."""
     ip_hash = "0x" + "22" * 32
     now = datetime.now(UTC)
     db_session.add(
@@ -563,7 +581,7 @@ async def test_flags_ip_velocity_multi_account_same_ip(db_session: AsyncSession)
         ip_hash=ip_hash,
     )
 
-    assert result.decision == Decision.FLAG
+    assert result.decision == Decision.APPROVE
     assert "ip_velocity" in result.risk_factors
 
 
@@ -631,8 +649,8 @@ async def test_unshared_ban_blocks_only_its_own_channel(db_session: AsyncSession
 
 
 @pytest.mark.asyncio
-async def test_shared_ban_blocks_every_channel(db_session: AsyncSession) -> None:
-    """A shared ban blocks the fingerprint deployment-wide."""
+async def test_shared_ban_holds_in_other_channels(db_session: AsyncSession) -> None:
+    """A shared ban from another community holds for review and never denies."""
     fingerprint = "0x" + "e3" * 32
     db_session.add(
         Ban(
@@ -655,8 +673,8 @@ async def test_shared_ban_blocks_every_channel(db_session: AsyncSession) -> None
         policy=replace(_DEFAULT_POLICY, channel_id=2),
     )
 
-    assert result.decision == Decision.BLOCK
-    assert "exact_fingerprint_match" in result.risk_factors
+    assert result.decision == Decision.PENDING
+    assert "other_community_ban:other" in result.risk_factors
 
 
 @pytest.mark.asyncio
@@ -735,8 +753,8 @@ def _attempt(
 
 
 @pytest.mark.asyncio
-async def test_prior_block_in_other_channel_flags_join(db_session: AsyncSession) -> None:
-    """Getting caught in channel A raises risk when joining channel B."""
+async def test_prior_block_in_other_channel_is_recorded(db_session: AsyncSession) -> None:
+    """One catch in channel A adds 10 points in channel B, too few to act on alone."""
     fingerprint = "0x" + "a1" * 32
     db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1))
     await db_session.commit()
@@ -751,15 +769,15 @@ async def test_prior_block_in_other_channel_flags_join(db_session: AsyncSession)
         policy=replace(_DEFAULT_POLICY, channel_id=2),
     )
 
-    assert result.decision == Decision.FLAG
+    assert result.decision == Decision.APPROVE
     assert "prior_blocks:1" in result.risk_factors
 
 
 @pytest.mark.asyncio
-async def test_repeated_cross_channel_attempts_escalate_to_block(
+async def test_repeated_cross_channel_attempts_never_deny_on_their_own(
     db_session: AsyncSession,
 ) -> None:
-    """Three catches across two channels auto-deny as ban evasion."""
+    """Three catches in two other communities hold at balanced (R10) and never deny."""
     fingerprint = "0x" + "a2" * 32
     db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1))
     db_session.add(_attempt(fingerprint_hash=fingerprint, channel_id=1, action="pending"))
@@ -776,8 +794,7 @@ async def test_repeated_cross_channel_attempts_escalate_to_block(
         policy=replace(_DEFAULT_POLICY, channel_id=2),
     )
 
-    assert result.decision == Decision.BLOCK
-    assert "evasion" in result.reason.lower()
+    assert result.decision == Decision.PENDING
     assert "prior_blocks:3" in result.risk_factors
 
 

@@ -1,0 +1,214 @@
+"""Move everything stored for a chat to the new id Telegram gave it.
+
+A group that is upgraded to a supergroup gets a new chat id, and the old one stops working.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from singulr import db
+from singulr.models import (
+    AppealRecord,
+    Ban,
+    ChannelSecuritySettings,
+    ChatRole,
+    IPSession,
+    MessageLog,
+    Profile,
+    VerificationToken,
+    WaitingPerson,
+)
+from singulr.services.reinstatement import BAN_STATUS_ACTIVE
+
+# The service messages and a refused call can report the same move at once.
+_lock = asyncio.Lock()
+
+# Buttons sent before an upgrade still name the old id. Held in memory only.
+MOVED_IDS_KEPT = 1000
+_moved_ids: dict[int, int] = {}
+
+# Of two profiles of one person the higher state stays; states not listed rank lowest.
+_STATE_RANK = {"approved": 1, "reverification_required": 2, "held": 3, "banned": 4}
+
+
+# Pending chats whose question is still held back, so the installer has not seen it.
+_unasked: set[int] = set()
+
+
+def hold_question(chat_id: int) -> None:
+    _unasked.add(chat_id)
+
+
+def release_question(chat_id: int) -> None:
+    _unasked.discard(chat_id)
+
+
+def current_chat_id(chat_id: int) -> int:
+    """The id a moved chat has now, or the id itself."""
+    return _moved_ids.get(chat_id, chat_id)
+
+
+def forget_moves() -> None:
+    _moved_ids.clear()
+
+
+async def register_protected_chat(chat_id: int, title: str, assigned_by: int) -> None:
+    """Store a protected chat that only the settings named, so a restart knows its new id."""
+    async with _lock, db.SessionLocal() as session:
+        row = await session.get(ChatRole, chat_id)
+        if row is None:
+            row = ChatRole(chat_id=chat_id, title="")
+            session.add(row)
+        elif row.role != "pending":
+            return
+        row.role = "channel"
+        row.chat_type = "supergroup"
+        row.title = title or row.title
+        row.assigned_by = assigned_by
+        await session.commit()
+
+
+@dataclass(frozen=True)
+class MovedChat:
+    """The registered chat that moved, as it was stored under the old id."""
+
+    role: str
+    title: str
+    assigned_by: int
+    # The bot had already asked what the new id is for.
+    asked_again: bool
+
+
+async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
+    """Move every row of `old_id` to `new_id` in one transaction; safe to run twice.
+
+    A row already stored for the new id gives way to the old chat's row, except an
+    active ban or a stricter profile state. Returns None when the old id had no
+    registration, as on every later run.
+    """
+    if old_id == new_id:
+        return None
+    async with _lock, db.SessionLocal() as session:
+        moved = await _move_registration(session, old_id, new_id)
+        await _drop_duplicates(session, old_id, new_id)
+        for column in (
+            VerificationToken.channel_id,
+            Profile.channel_id,
+            WaitingPerson.channel_id,
+            Ban.channel_id,
+            MessageLog.channel_id,
+            IPSession.channel_id,
+            ChatRole.attached_channel_id,
+            ChannelSecuritySettings.channel_id,
+            ChannelSecuritySettings.admin_ops_chat_id,
+        ):
+            await session.execute(
+                update(column.class_).where(column == old_id).values({column.key: new_id})
+            )
+        await session.commit()
+        _moved_ids[old_id] = new_id
+        if len(_moved_ids) > MOVED_IDS_KEPT:
+            del _moved_ids[next(iter(_moved_ids))]
+    return moved
+
+
+async def _move_registration(
+    session: AsyncSession, old_id: int, new_id: int
+) -> MovedChat | None:
+    old = await session.get(ChatRole, old_id)
+    if old is None:
+        return None
+    new = await session.get(ChatRole, new_id)
+    moved = MovedChat(
+        role=old.role,
+        title=old.title or str(old_id),
+        assigned_by=old.assigned_by,
+        asked_again=new is not None and new.role == "pending" and new_id not in _unasked,
+    )
+    if new is not None:
+        await session.delete(new)
+        await session.flush()
+    # An alerts group or log chat attached to the new id gives way to the old chat's.
+    attached = aliased(ChatRole)
+    await session.execute(
+        delete(ChatRole)
+        .where(
+            ChatRole.attached_channel_id == new_id,
+            ChatRole.role.in_(
+                select(attached.role).where(attached.attached_channel_id == old_id)
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(
+        update(ChatRole)
+        .where(ChatRole.chat_id == old_id)
+        .values(chat_id=new_id, chat_type="supergroup")
+        .execution_options(synchronize_session=False)
+    )
+    return moved
+
+
+async def _drop_duplicate_profiles(session: AsyncSession, old_id: int, new_id: int) -> None:
+    newer, older = aliased(Profile), aliased(Profile)
+    pairs = await session.execute(
+        select(newer.id, older.id, newer.status, older.status).where(
+            newer.channel_id == new_id,
+            older.channel_id == old_id,
+            older.telegram_user_id == newer.telegram_user_id,
+            older.device_type == newer.device_type,
+        )
+    )
+    for newer_id, older_id, newer_status, older_status in pairs.all():
+        stricter = _STATE_RANK.get(newer_status, 0) > _STATE_RANK.get(older_status, 0)
+        await session.execute(delete(Profile).where(Profile.id == (older_id if stricter else newer_id)))
+
+
+async def _drop_duplicates(session: AsyncSession, old_id: int, new_id: int) -> None:
+    """Remove rows of the new id that would sit beside a row of the old one."""
+    # An appeal against a ban that gives way is about the ban that stays.
+    newer, older = aliased(Ban), aliased(Ban)
+    pairs = await session.execute(
+        select(newer.id, older.id, newer.status, older.status).where(
+            newer.channel_id == new_id,
+            older.channel_id == old_id,
+            older.fingerprint_hash == newer.fingerprint_hash,
+            older.telegram_user_id.is_not_distinct_from(newer.telegram_user_id),
+        )
+    )
+    replaced: dict[int, int] = {}
+    for newer_id, older_id, newer_status, older_status in pairs.all():
+        stays, goes = replaced.get(older_id, older_id), newer_id
+        # An active ban is never given up for one that no longer counts.
+        if newer_status == BAN_STATUS_ACTIVE and older_status != BAN_STATUS_ACTIVE:
+            if older_id not in replaced:
+                stays, goes = newer_id, older_id
+                replaced[older_id] = newer_id
+        await session.execute(
+            update(AppealRecord).where(AppealRecord.ban_id == goes).values(ban_id=stays)
+        )
+        await session.execute(delete(Ban).where(Ban.id == goes))
+
+    await _drop_duplicate_profiles(session, old_id, new_id)
+
+    for column, key in (
+        (ChannelSecuritySettings.channel_id, ()),
+        (WaitingPerson.channel_id, ("telegram_user_id",)),
+    ):
+        model = column.class_
+        old = aliased(model)
+        same = select(old).where(
+            old.channel_id == old_id,
+            *(getattr(old, name) == getattr(model, name) for name in key),
+        )
+        await session.execute(
+            delete(model)
+            .where(column == new_id, same.exists())
+            .execution_options(synchronize_session=False)
+        )

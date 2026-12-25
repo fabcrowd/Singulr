@@ -18,6 +18,8 @@ class JoinVelocitySnapshot:
     join_count: int
     window_seconds: float
     burst_threshold: int
+    # True on the one join that should announce the burst for this window.
+    burst_started: bool = False
 
     @property
     def is_burst(self) -> bool:
@@ -39,6 +41,7 @@ class JoinVelocityTracker:
         self._window_seconds = window_seconds
         self._events: dict[int, deque[float]] = defaultdict(deque)
         self._lock = Lock()
+        self._announced_at: dict[int, float] = {}
 
     def record_join(self, channel_id: int) -> JoinVelocitySnapshot:
         """Record a join request and return the updated velocity snapshot."""
@@ -50,7 +53,13 @@ class JoinVelocityTracker:
                 bucket.popleft()
             bucket.append(now)
             count = len(bucket)
-        return self._snapshot(channel_id, count)
+            announced = self._announced_at.get(channel_id)
+            started = count >= self._burst_threshold and (
+                announced is None or announced <= cutoff
+            )
+            if started:
+                self._announced_at[channel_id] = now
+        return self._snapshot(channel_id, count, burst_started=started)
 
     def peek(self, channel_id: int) -> JoinVelocitySnapshot:
         """Return current join velocity without recording a new event."""
@@ -64,19 +73,30 @@ class JoinVelocityTracker:
                 count = sum(1 for event_at in bucket if event_at > cutoff)
         return self._snapshot(channel_id, count)
 
-    def _snapshot(self, channel_id: int, count: int) -> JoinVelocitySnapshot:
+    def _snapshot(
+        self, channel_id: int, count: int, *, burst_started: bool = False
+    ) -> JoinVelocitySnapshot:
         """Build a snapshot for the given join count."""
         return JoinVelocitySnapshot(
             channel_id=channel_id,
             join_count=count,
             window_seconds=self._window_seconds,
             burst_threshold=self._burst_threshold,
+            burst_started=burst_started,
         )
+
+    def move(self, old_id: int, new_id: int) -> None:
+        """Carry a chat's recent joins over to its new id."""
+        with self._lock:
+            for counts in (self._events, self._announced_at):
+                if old_id in counts:
+                    counts[new_id] = counts.pop(old_id)
 
     def reset(self) -> None:
         """Clear tracked join events (tests only)."""
         with self._lock:
             self._events.clear()
+            self._announced_at.clear()
 
 
 _tracker: JoinVelocityTracker | None = None
@@ -113,6 +133,12 @@ def join_burst_risk_factor(snapshot: JoinVelocitySnapshot) -> str | None:
     if not snapshot.is_burst:
         return None
     return f"join_burst:{snapshot.join_count}"
+
+
+def move_join_velocity(old_id: int, new_id: int) -> None:
+    """Carry a chat's recent joins over to its new id."""
+    if _tracker is not None:
+        _tracker.move(old_id, new_id)
 
 
 def reset_join_velocity_tracker() -> None:

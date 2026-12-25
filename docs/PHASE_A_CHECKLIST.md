@@ -32,9 +32,9 @@ Full detail in [`PHASE_A_CLOUD_HOST.md`](PHASE_A_CLOUD_HOST.md):
 
 ## 7. Live walkthrough
 
-- [ ] Bot → Protected channel / Admin alerts / Log chat  
-- [ ] `/setup` + `/security`  
-- [ ] Invite link: Request admin approval  
+- [ ] `/start` the bot in private, add it to the chat as admin → tap **Protect this chat** → the bot answers with the invite link  
+- [ ] Optional: Alerts group / Log chat; `/setup` shows the status; `/security` changes the level  
+- [ ] Join through the bot's invite link with a spare account  
 - [ ] Phone HTTPS verify  
 - [ ] Deny & Ban → same device **BLOCK**  
 - [ ] Second account same Wi-Fi → **PENDING/FLAG** + Signals  

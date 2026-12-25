@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from singulr.config import get_settings
 
@@ -13,7 +14,7 @@ class Base(DeclarativeBase):
 
 
 settings = get_settings()
-engine = create_async_engine(settings.database_url, echo=False)
+engine = create_async_engine(settings.database_url, echo=False, hide_parameters=True)
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
@@ -37,6 +38,52 @@ async def init_db() -> None:
         await backfill_identities(session)
 
 
+async def _has_old_profile_key(conn) -> bool:
+    """True while SQLite's profiles table is unique on less than person, device and chat."""
+    from sqlalchemy import text
+
+    chat_key = {"telegram_user_id", "device_type", "channel_id"}
+    indexes = (await conn.execute(text("PRAGMA index_list(profiles)"))).fetchall()
+    for _, name, unique, *_rest in indexes:
+        if not unique:
+            continue
+        columns = (await conn.execute(text(f"PRAGMA index_info('{name}')"))).fetchall()
+        if {row[2] for row in columns} < chat_key:
+            return True
+    return False
+
+
+async def _rebuild_sqlite_profiles(conn) -> None:
+    """Move profiles to the per-chat key; SQLite cannot drop a table's unique constraint."""
+    from sqlalchemy import MetaData, text
+
+    if not await _has_old_profile_key(conn):
+        return
+    table = Base.metadata.tables["profiles"]
+    rebuilt = table.to_metadata(MetaData(), name="profiles_rebuild")
+    columns = ", ".join(column.name for column in table.columns)
+    # The driver opens its transaction only before a data change, never before DDL: without
+    # this no-op each statement below would be committed on its own.
+    await conn.execute(text("UPDATE profiles SET id = id WHERE 0"))
+    await conn.execute(CreateTable(rebuilt))
+    await conn.execute(
+        text(f"INSERT INTO profiles_rebuild ({columns}) SELECT {columns} FROM profiles")
+    )
+    await conn.execute(text("DROP TABLE profiles"))
+    await conn.execute(text("ALTER TABLE profiles_rebuild RENAME TO profiles"))
+    for index in table.indexes:
+        await conn.execute(CreateIndex(index))
+
+
+def _drop_profiles_constraint(name: str) -> str:
+    """Postgres statement that drops a profiles constraint only when it exists."""
+    return (
+        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = "
+        f"'{name}' AND conrelid = 'profiles'::regclass) THEN "
+        f"ALTER TABLE profiles DROP CONSTRAINT {name}; END IF; END $$"
+    )
+
+
 async def _apply_schema_patches(conn) -> None:
     """Idempotent ALTERs for columns added after initial deploy."""
     from sqlalchemy import text
@@ -44,10 +91,22 @@ async def _apply_schema_patches(conn) -> None:
     dialect = conn.dialect.name
     if dialect == "postgresql":
         statements = [
-            # profiles: drop old single-user unique constraint, add per-device unique index
-            "ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_telegram_user_id_key",
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_user_device ON profiles(telegram_user_id, device_type)",
+            # profiles: drop old single-user unique constraint. Dropping takes an exclusive
+            # lock even when there is nothing to drop, so the catalog is asked first.
+            _drop_profiles_constraint("profiles_telegram_user_id_key"),
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS held_at TIMESTAMPTZ",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS announced_at TIMESTAMPTZ",
+            # profiles: one record per person, device type and chat. The old key was a
+            # constraint on a fresh database and a bare index on a patched one.
+            _drop_profiles_constraint("uq_profiles_user_device"),
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_class WHERE oid = "
+            "to_regclass('uq_profiles_user_device')) THEN "
+            "DROP INDEX uq_profiles_user_device; END IF; END $$",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = "
+            "'uq_profiles_user_device_chat' AND conrelid = 'profiles'::regclass) THEN "
+            "ALTER TABLE profiles ADD CONSTRAINT uq_profiles_user_device_chat "
+            "UNIQUE (telegram_user_id, device_type, channel_id); END IF; END $$",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS identity_id VARCHAR(36)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(66)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS fingerprint_confidence DOUBLE PRECISION",
@@ -61,6 +120,13 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS overturned_at TIMESTAMPTZ",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
+            # bans: a fingerprint is unique per community and account
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = "
+            "to_regclass('ix_bans_fingerprint_hash') AND indisunique) THEN "
+            "DROP INDEX ix_bans_fingerprint_hash; END IF; END $$",
+            "CREATE INDEX IF NOT EXISTS ix_bans_fingerprint_hash ON bans(fingerprint_hash)",
+            "DROP INDEX IF EXISTS uq_bans_fingerprint_channel",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_bans_fingerprint_channel_user ON bans(fingerprint_hash, channel_id, telegram_user_id)",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS message_id BIGINT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
@@ -91,6 +157,7 @@ async def _apply_schema_patches(conn) -> None:
         ]
         for statement in statements:
             await conn.execute(text(statement))
+        await _create_cleanup_indexes(conn)
         return
 
     if dialect != "sqlite":
@@ -113,6 +180,12 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN username_snapshot VARCHAR(64)"))
     if profile_cols and "display_name_snapshot" not in profile_cols:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN display_name_snapshot VARCHAR(256)"))
+    if profile_cols and "held_at" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN held_at DATETIME"))
+    if profile_cols and "announced_at" not in profile_cols:
+        await conn.execute(text("ALTER TABLE profiles ADD COLUMN announced_at DATETIME"))
+    if profile_cols:
+        await _rebuild_sqlite_profiles(conn)
 
     ban_cols = await _sqlite_columns("bans")
     if "chain_ban_index" not in ban_cols:
@@ -131,6 +204,21 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN username_snapshot VARCHAR(64)"))
     if ban_cols and "display_name_snapshot" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN display_name_snapshot VARCHAR(256)"))
+
+    # A fingerprint is unique per community and account: drop the older unique indexes.
+    ban_indexes = (await conn.execute(text("PRAGMA index_list(bans)"))).fetchall()
+    if any(row[1] == "ix_bans_fingerprint_hash" and row[2] for row in ban_indexes):
+        await conn.execute(text("DROP INDEX ix_bans_fingerprint_hash"))
+    await conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_bans_fingerprint_hash ON bans(fingerprint_hash)")
+    )
+    await conn.execute(text("DROP INDEX IF EXISTS uq_bans_fingerprint_channel"))
+    await conn.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_bans_fingerprint_channel_user "
+            "ON bans(fingerprint_hash, channel_id, telegram_user_id)"
+        )
+    )
 
     message_cols = await _sqlite_columns("messages")
     if message_cols and "channel_id" not in message_cols:
@@ -223,3 +311,21 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN verify_challenge_secret VARCHAR(128)"))
     if token_cols and "bound_visitor_id" not in token_cols:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN bound_visitor_id VARCHAR(128)"))
+
+    # --- Indexes for the daily clean-up (services/retention.py) ------------------
+    await _create_cleanup_indexes(conn)
+
+
+_CLEANUP_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_tokens_expires_at ON tokens(expires_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ip_sessions_timestamp ON ip_sessions(timestamp)",
+    "CREATE INDEX IF NOT EXISTS ix_messages_timestamp ON messages(timestamp)",
+    "CREATE INDEX IF NOT EXISTS ix_profiles_status ON profiles(status, id)",
+)
+
+
+async def _create_cleanup_indexes(conn) -> None:
+    from sqlalchemy import text
+
+    for statement in _CLEANUP_INDEXES:
+        await conn.execute(text(statement))
