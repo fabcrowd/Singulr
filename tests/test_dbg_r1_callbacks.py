@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from telegram.error import TimedOut
+from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from singulr import db
 from singulr.bot import handlers
@@ -184,3 +184,41 @@ async def test_approval_that_did_not_happen_still_fails(app_db, monkeypatch):
     assert decision == "pending"
     sent = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
     assert ADMIT_FAILED_DM in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", ["deny_{chat}_88", "ban_sev_high_0_{chat}_88"])
+@pytest.mark.parametrize("error", [RetryAfter(30), TimedOut(), BadRequest("nope")])
+async def test_failed_confirmation_reply_still_lists_linked_accounts(
+    app_db, monkeypatch, data, error
+):
+    await _add_profile(88, "pending", "b" * 64)
+    listed = AsyncMock()
+    monkeypatch.setattr(handlers, "notify_linked_accounts", listed)
+    app = _app()
+    app.bot.get_chat_member.return_value = _member("left")
+    update, context, query = _press(data.format(chat=CHAT), app)
+    query.message.reply_text.side_effect = error
+
+    await handlers.on_callback(update, context)
+
+    listed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_refusal_reply_still_leaves_the_person_listed(app_db, monkeypatch):
+    await _add_profile(88, "pending", "b" * 64)
+    listed = AsyncMock()
+    monkeypatch.setattr(handlers, "notify_linked_accounts", listed)
+    waiting = AsyncMock()
+    monkeypatch.setattr(handlers, "record_waiting", waiting)
+    app = _app()
+    app.bot.get_chat_member.return_value = _member("left")
+    app.bot.ban_chat_member.side_effect = BadRequest("not enough rights")
+    update, context, query = _press(f"deny_{CHAT}_88", app)
+    query.message.reply_text.side_effect = RetryAfter(30)
+
+    await handlers.on_callback(update, context)
+
+    waiting.assert_awaited_once()
+    listed.assert_awaited_once()

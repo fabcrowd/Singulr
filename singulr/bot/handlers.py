@@ -1055,13 +1055,23 @@ async def no_record_text(channel_id: int) -> str:
     return NO_RECORD_TEXT
 
 
+async def _confirm_to_admin(query, text: str) -> None:
+    """Answer the admin; a refused or lost answer does not stop the steps after it."""
+    if not query.message:
+        return
+    try:
+        await query.message.reply_text(text)
+    except TelegramError as exc:
+        logger.warning("Could not answer an admin button: %s", exc)
+
+
 async def _remove_banned(query, app: Application, channel_id: int, user_id: int) -> bool:
     """Remove someone whose ban is recorded; when Telegram refuses, say so to the admin."""
     refused = await _removal_refusal(app, channel_id, user_id, tap_again=True)
     if refused is None:
         await remove_waiting(channel_id, user_id)
-    elif query.message:
-        await query.message.reply_text(refused)
+    else:
+        await _confirm_to_admin(query, refused)
     return refused is None
 
 
@@ -1284,10 +1294,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         if not removed:
             await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
-        elif query.message:
-            await query.message.reply_text(
-                f"User {user_id} denied and banned from the channel."
-            )
+        else:
+            await _confirm_to_admin(query, f"User {user_id} denied and banned from the channel.")
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)
     elif data.startswith("details_"):
@@ -1386,11 +1394,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         await notify_user_result(context.application, user_id, approved=False)
-        if removed and query.message:
+        if removed:
             cat_label = category.value.replace("_", " ").title()
-            await query.message.reply_text(
+            await _confirm_to_admin(
+                query,
                 f"User {user_id} permanently banned.\n"
-                f"Violation: {cat_label} ({severity.value})."
+                f"Violation: {cat_label} ({severity.value}).",
             )
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)
