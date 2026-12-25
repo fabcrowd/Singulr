@@ -121,3 +121,10 @@ def test_the_cloud_guide_reads_the_proxy_address_from_the_compose_network() -> N
     assert "172.17.0.1" not in guide
     assert "docker network inspect singulr_default" in guide
     assert "172.17.0.1" not in _doc("deploy/Caddyfile.example")
+
+
+def test_the_shared_host_runbook_says_queued_join_requests_are_handled() -> None:
+    update = _doc("docs/DEPLOY_SHARED_HOST.md").split("\n## Update\n")[1].split("\n## ")[0]
+
+    assert "drop_pending_updates=True" not in update
+    assert "5 minutes" in update
