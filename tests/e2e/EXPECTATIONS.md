@@ -91,6 +91,7 @@ Further rules:
 - A link asked for with `/verify` or `/start` carries the account's name, username, language, photo and the chat title, as the join request's own link does, so both are judged alike.
 - `/reverify` flags a member to be checked again. The member gets a link by sending `/verify`, also when they have not asked to join recently; the bot does not message them itself, and the operator is told so.
 - The writing profile the watcher compares is the average over all of an account's messages, each counted once.
+- The watcher judges a writer who has no record in any chat in the chats they wrote in: they are compared only with the bans those chats can see, and a match is told to that chat's admins. A message in a linked discussion group counts for its channel.
 - A confirmation to the admin that Telegram refuses or loses after Deny & Ban or Ban does not stop what follows: a person who could not be removed stays listed, and the linked accounts are still listed.
 - An approval that reports a failure is checked against the chat: the membership is read again, with a retry when the network fails. If Telegram shows the person in the chat, they are admitted (only the reply was lost).
 - View Profile always answers. The ban history on a card lists this community's 10 newest bans for that fingerprint and counts the older ones ("and X more"), and a reply that is still longer than Telegram accepts is cut.

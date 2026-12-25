@@ -992,7 +992,7 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         session.add(
             MessageLog(
                 telegram_user_id=user.id,
-                channel_id=channel_id,
+                channel_id=protected,
                 message_id=message_id,
                 username_snapshot=username,
                 display_name_snapshot=display_name,

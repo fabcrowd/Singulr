@@ -22,7 +22,7 @@ from singulr.services.blockchain import ChainClient, ChainUnavailableError
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES, STATUS_LEFT
 from singulr.services.hashing import hash_fingerprint
-from singulr.services.markers import ALERT_MARK
+from singulr.services.markers import ALERT_MARK, is_logged_message
 from singulr.services.matching import (
     RHYTHM_MAX_MEMBERS,
     RHYTHM_MIN_MEMBERS,
@@ -148,7 +148,7 @@ async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> lis
 
 
 async def _member_channels(session: AsyncSession, telegram_user_id: int) -> list[int | None]:
-    """The chats to judge this writer in; [None] for one with no profile at all."""
+    """The chats to judge this writer in; [None] when no record names one."""
     rows = (
         await session.execute(
             select(Profile.channel_id, Profile.status)
@@ -156,11 +156,18 @@ async def _member_channels(session: AsyncSession, telegram_user_id: int) -> list
             .order_by(Profile.id)
         )
     ).all()
-    if not rows:
-        return [None]
-    channels = dict.fromkeys(
-        channel_id for channel_id, status in rows if status not in _NOT_PRESENT_STATUSES
-    )
+    if rows:
+        channels = dict.fromkeys(
+            channel_id for channel_id, status in rows if status not in _NOT_PRESENT_STATUSES
+        )
+    else:
+        # Never verified, so only their messages say where they are.
+        written_in = await session.scalars(
+            select(MessageLog.channel_id)
+            .where(MessageLog.telegram_user_id == telegram_user_id, is_logged_message())
+            .distinct()
+        )
+        channels = dict.fromkeys(written_in.all() or [None])
     # A row with no chat is the primary's: judge that chat once.
     if get_settings().channel_id in channels:
         channels.pop(None, None)

@@ -1,0 +1,106 @@
+"""Debug round 2: the watcher's chats, linked groups and edited messages."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from telegram import Chat, Message, Update, User
+
+from singulr.bot import handlers
+from singulr.config import get_settings
+from singulr.db import SessionLocal
+from singulr.models import Ban, ChatRole, StylometryProfile
+from singulr.services.stylometry import extract_features, merge_feature_vectors
+from singulr.services.watcher import find_watcher_matches
+
+CHANNEL_A = -1001000000001
+CHANNEL_B = -1001000000002
+GROUP_B = -1001000000003
+WRITER = 5000
+BANNED = 9001
+
+_TEXTS = ["lol yeah", "nah idk", "whatever man", "yeah sure lol", "lol nah", "idk yeah"]
+
+
+@pytest_asyncio.fixture
+async def two_chats(app_db, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CHANNEL_ID", str(CHANNEL_A))
+    get_settings.cache_clear()
+    async with SessionLocal() as session:
+        session.add(ChatRole(chat_id=CHANNEL_B, role="channel"))
+        await session.commit()
+    yield
+    get_settings.cache_clear()
+
+
+def _context(linked: dict[int, int] | None = None) -> MagicMock:
+    """A bot whose get_chat reports each channel's linked group from ``linked``."""
+    linked = linked if linked is not None else {}
+    context = MagicMock()
+    context.application.bot_data = {}
+    context.bot.get_chat = AsyncMock(
+        side_effect=lambda chat_id: MagicMock(linked_chat_id=linked.get(chat_id))
+    )
+    return context
+
+
+def _update(chat_id: int, text: str, *, edited: bool = False) -> Update:
+    message = Message(
+        message_id=10,
+        date=datetime.now(UTC),
+        chat=Chat(id=chat_id, type="supergroup"),
+        from_user=User(id=WRITER, is_bot=False, first_name="W"),
+        text=text,
+    )
+    key = "edited_message" if edited else "message"
+    return Update(update_id=1, **{key: message})
+
+
+async def _ban_and_pool(ban_channel: int) -> None:
+    """An unshared ban of one chat whose author writes like WRITER, and a pool of others."""
+    vector = merge_feature_vectors([extract_features(text) for text in _TEXTS])
+    async with SessionLocal() as session:
+        session.add(
+            Ban(
+                telegram_user_id=BANNED,
+                fingerprint_hash="0x" + "aa" * 32,
+                reason="banned",
+                channel_id=ban_channel,
+                shared=False,
+            )
+        )
+        session.add(StylometryProfile(telegram_user_id=BANNED, feature_vector=vector, message_count=6))
+        session.add_all(
+            StylometryProfile(
+                telegram_user_id=20_000 + n,
+                feature_vector=merge_feature_vectors([extract_features("word " * (60 + n))]),
+                message_count=6,
+            )
+            for n in range(25)
+        )
+        await session.commit()
+
+
+async def _matches() -> list[tuple[int, int | None]]:
+    async with SessionLocal() as session:
+        found = await find_watcher_matches(session, chain=MagicMock(reads_required=False))
+    return [(m["user_id"], m["channel_id"]) for m in found]
+
+
+@pytest.mark.parametrize("written_in", [CHANNEL_B, GROUP_B])
+@pytest.mark.parametrize(
+    ("ban_channel", "expected"),
+    [(CHANNEL_A, []), (CHANNEL_B, [(WRITER, CHANNEL_B)])],
+)
+async def test_a_writer_with_no_profile_is_judged_where_they_wrote(
+    two_chats, written_in: int, ban_channel: int, expected: list
+) -> None:
+    context = _context({CHANNEL_B: GROUP_B})
+    for text in _TEXTS:
+        await handlers.on_channel_message(_update(written_in, text), context)
+    await _ban_and_pool(ban_channel)
+
+    assert await _matches() == expected
