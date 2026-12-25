@@ -1,0 +1,147 @@
+"""The real verify page in a browser, with the app's answers stubbed. Skipped without Playwright."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from singulr.api.verify import SubmitBody
+from singulr.config import VERIFICATION_SENTENCE
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+REPO = Path(__file__).resolve().parents[1]
+BASE = "http://page.test"
+TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
+LIBRARY = """window.FingerprintJS = { load: async () => ({ get: async () =>
+  ({ visitorId: "library-id", requestId: null, confidence: { score: 0.9 } }) }) };"""
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_api.sync_playwright() as playwright:
+        try:
+            chromium = playwright.chromium.launch()
+        except sync_api.Error as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        yield chromium
+        chromium.close()
+
+
+class Page:
+    """One tab on the verify page.
+
+    `library` is what happens to the fingerprint script: "blocked", "hung" (never
+    answered) or "late" (answered only once the first precheck has arrived).
+    """
+
+    def __init__(self, browser, *, library="blocked", precheck_refusal=None, refusal=None):
+        self.library = library
+        self.precheck_refusal = precheck_refusal
+        self.refusal = refusal
+        self.held = None
+        self.prechecks: list[dict] = []
+        self.submits: list[dict] = []
+        self.context = browser.new_context()
+        self.context.route("**/*", self._route)
+        self.page = self.context.new_page()
+        self.page.goto(f"{BASE}/verify?token=abc", wait_until="commit")
+
+    def _route(self, route) -> None:
+        url = route.request.url
+        if url.startswith("https://openfpcdn.io/"):
+            if self.library == "blocked":
+                route.abort("blockedbyclient")
+            else:
+                self.held = route
+            return
+        path = url.removeprefix(BASE).split("?")[0]
+        if path == "/verify":
+            path = "/static/verify.html"
+        if path.startswith("/static/"):
+            file = REPO / path.lstrip("/")
+            route.fulfill(body=file.read_bytes(), content_type=TYPES[file.suffix])
+        elif path == "/api/verify/precheck":
+            self._precheck(route)
+        elif path == "/api/verify/submit":
+            self._submit(route)
+        else:
+            route.fulfill(status=404, body="")
+
+    def _precheck(self, route) -> None:
+        self.prechecks.append(route.request.post_data_json)
+        if self.library == "late" and self.held is not None:
+            self.held.fulfill(content_type="application/javascript", body=LIBRARY)
+            self.held = None
+        if self.precheck_refusal and len(self.prechecks) == 2:
+            status, detail = self.precheck_refusal
+            route.fulfill(status=status, json={"detail": detail})
+            return
+        route.fulfill(
+            json={
+                "allowed": True,
+                "sentence": VERIFICATION_SENTENCE,
+                "challenge_secret": "s" * 40,
+                "fingerprint_public_key": None,
+            }
+        )
+
+    def _submit(self, route) -> None:
+        body = json.loads(route.request.post_data)
+        self.submits.append(body)
+        if self.refusal:
+            status, detail = self.refusal
+            route.fulfill(status=status, json={"detail": detail})
+            return
+        try:
+            SubmitBody(**body)  # the server's own limits
+        except ValueError:
+            route.fulfill(status=422, json={"detail": [{"msg": "invalid"}]})
+            return
+        route.fulfill(json={"decision": "approve"})
+
+    def wait_for_form(self) -> None:
+        self.page.wait_for_selector("#form:not(.hidden)", timeout=10_000)
+
+    def type(self, text: str) -> None:
+        self.page.click("#typed")
+        self.page.keyboard.type(text)
+
+    def press_continue(self) -> str:
+        self.page.check("#privacy")
+        self.page.click("#submit")
+        self.page.wait_for_function(
+            "document.querySelector('#match-hint').textContent !== 'Submitting…'"
+        )
+        return self.page.text_content("#match-hint")
+
+
+@pytest.fixture
+def open_page(browser):
+    opened: list[Page] = []
+
+    def make(**options) -> Page:
+        opened.append(Page(browser, **options))
+        return opened[-1]
+
+    yield make
+    for tab in opened:
+        tab.context.close()
+
+
+def test_page_goes_on_when_the_fingerprint_script_never_answers(open_page) -> None:
+    tab = open_page(library="hung")
+
+    tab.wait_for_form()
+
+    assert [p["visitor_id"][:3] for p in tab.prechecks] == ["fb_", "fb_"]
+
+
+def test_page_still_uses_a_fingerprint_script_that_arrives_late(open_page) -> None:
+    tab = open_page(library="late")
+
+    tab.wait_for_form()
+
+    assert tab.prechecks[-1]["visitor_id"] == "library-id"

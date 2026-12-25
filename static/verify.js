@@ -431,6 +431,18 @@ function rotr(x, n) {
 }
 
 
+const FINGERPRINT_WAIT_MS = 4000;
+
+/** The library is a third-party request that may never be answered: wait only so long. */
+function fingerprintScriptSettled() {
+  // The window's load event follows every script that loaded or failed.
+  if (window.FingerprintJS || document.readyState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    window.addEventListener("load", resolve, { once: true });
+    setTimeout(resolve, FINGERPRINT_WAIT_MS);
+  });
+}
+
 async function loadFingerprint() {
   const deviceToken = getOrCreateDeviceToken();
 
@@ -474,6 +486,8 @@ async function loadFingerprint() {
 
   let requestId = null;
   let fingerprintConfidence = null;
+
+  await fingerprintScriptSettled();
 
 
 
