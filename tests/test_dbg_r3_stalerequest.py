@@ -236,3 +236,59 @@ async def test_a_link_of_a_removed_chat_admits_nobody(
         assert response.status_code == 403, response.text
         assert response.json()["detail"]["code"] == "chat_not_protected"
     bot.bot.approve_chat_join_request.assert_not_awaited()
+
+
+# --- an old review card after a later admission (extra:2) ------------------------
+
+
+async def _tap_deny(app: MagicMock) -> list[str]:
+    query = MagicMock()
+    query.data = f"deny_{CHAT}_{USER}"
+    query.from_user.id = ADMIN
+    query.answer = AsyncMock()
+    query.get_bot.return_value.get_chat_member = AsyncMock(
+        return_value=MagicMock(status=ChatMemberStatus.ADMINISTRATOR)
+    )
+    query.message.reply_text = AsyncMock()
+    await handlers.on_callback(MagicMock(callback_query=query), MagicMock(application=app))
+    await drain_alerts()
+    return [call.args[0] for call in query.message.reply_text.await_args_list]
+
+
+async def _check(client: httpx.AsyncClient, **env: object) -> str:
+    body = await _submit_body(client, await _new_token(), **env)
+    return (await client.post("/api/verify/submit", json=body)).json()["decision"]
+
+
+async def test_deny_on_an_old_card_does_not_ban_someone_admitted_since(
+    file_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _protect()
+    bot = _bot_app()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    async with _client() as client:
+        assert await _check(client, webdriver=True) == "pending"
+        assert await _check(client) == "approve"
+    await drain_alerts()
+
+    said = await _tap_deny(bot)
+
+    bot.bot.ban_chat_member.assert_not_awaited()
+    assert "admitted after" in said[-1] and "member list" in said[-1]
+
+
+async def test_deny_still_bans_a_member_whose_newest_check_was_held(
+    file_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member checked again and held keeps a member's record: the card still works."""
+    await _protect()
+    bot = _bot_app()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    async with _client() as client:
+        assert await _check(client) == "approve"
+        assert await _check(client, webdriver=True) == "pending"
+    await drain_alerts()
+
+    await _tap_deny(bot)
+
+    bot.bot.ban_chat_member.assert_awaited_once()

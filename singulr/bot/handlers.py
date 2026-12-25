@@ -125,7 +125,7 @@ from singulr.services.blockchain import ChainClient
 from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.identity import is_known_in_chat
-from singulr.services.matching import active_account_ban, is_own_ban
+from singulr.services.matching import Decision, active_account_ban, is_own_ban
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE, local_unban
 from singulr.services.watcher import fallback_hashes, find_watcher_matches, mark_watcher_alerted
 
@@ -1207,6 +1207,43 @@ async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: 
     return True
 
 
+async def _admitted_since_held(app: Application, channel_id: int, user_id: int) -> bool:
+    """True when a hold's card is out of date: a newer check let the person in.
+
+    A member whose newest check was held is not one of these, and neither is someone whose
+    recorded ban still has to be carried out.
+    """
+    if await _has_active_ban(user_id, channel_id):
+        return False
+    async with SessionLocal() as session:
+        held = await session.scalar(
+            select(Profile.id)
+            .where(
+                Profile.telegram_user_id == user_id,
+                Profile.status == STATUS_HELD,
+                of_this_chat(Profile.channel_id, channel_id),
+            )
+            .limit(1)
+        )
+        newest = await session.scalar(
+            select(IPSession.action)
+            .where(
+                IPSession.telegram_user_id == user_id,
+                of_this_chat(IPSession.channel_id, channel_id),
+                # Not "opened": a page that was only looked at decides nothing.
+                IPSession.action.in_([decision.value for decision in Decision]),
+            )
+            .order_by(IPSession.id.desc())
+            .limit(1)
+        )
+    if held or newest not in (Decision.APPROVE.value, Decision.FLAG.value):
+        return False
+    try:
+        return await is_in_chat(app, channel_id, user_id)
+    except TelegramError:
+        return False
+
+
 def _banned_here_text(user_id: int) -> str:
     return (
         f"User {user_id} is banned here. Unban them first in the chat's "
@@ -1336,6 +1373,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if await _refuse_unknown(query, channel_id, user_id):
             return
         if await _refuse_second_ban(query, context.application, channel_id, user_id):
+            return
+        if await _admitted_since_held(context.application, channel_id, user_id):
+            await _confirm_to_admin(
+                query,
+                f"User {user_id} was admitted after this card was sent, so I did not ban "
+                "them. To ban a member on purpose, ban them in the chat's member list; I "
+                "will record it.",
+            )
             return
         async with SessionLocal() as session:
             await persist_ban(
