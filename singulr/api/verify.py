@@ -19,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from singulr.api.security import require_admin_key
 
 from singulr.bot.chat_setup import get_registered_channel_ids
-from singulr.bot.handlers import apply_verification_decision, keep_for_admins
+from singulr.bot.handlers import (
+    _bot_is_gone,
+    apply_verification_decision,
+    keep_for_admins,
+)
 from singulr.bot.runtime import get_application
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import get_session
@@ -383,10 +387,19 @@ async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str
 
 
 async def _refuse_unprotected(session: AsyncSession, channel_id: int) -> None:
-    """A link outlives its chat's setup: nobody is let into a chat nobody protects."""
+    """A link outlives its chat's setup: nobody is let into a chat nobody protects.
+
+    A chat that removed the bot is left to the bot action, which says the request could
+    not be completed.
+    """
     if channel_id == get_settings().channel_id:
         return
     if channel_id not in await get_registered_channel_ids(session):
+        # No connection is held while Telegram is asked.
+        await session.commit()
+        app = get_application()
+        if app is not None and await _bot_is_gone(app, channel_id):
+            return
         raise HTTPException(
             status_code=403,
             detail={"code": "chat_not_protected", "message": CHAT_NOT_PROTECTED_TEXT},

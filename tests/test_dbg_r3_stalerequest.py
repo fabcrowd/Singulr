@@ -238,6 +238,25 @@ async def test_a_link_of_a_removed_chat_admits_nobody(
     bot.bot.approve_chat_join_request.assert_not_awaited()
 
 
+async def test_a_link_of_a_chat_that_removed_the_bot_is_told_it_could_not_complete(
+    file_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule X19b keeps its own answer: the chat is unprotected because the bot was removed."""
+    await _protect()
+    bot = _bot_app()
+    bot.bot.get_chat_member = AsyncMock(return_value=MagicMock(status=ChatMemberStatus.LEFT))
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    token = await _new_token()
+    async with _client() as client:
+        body = await _submit_body(client, token)
+        await _unprotect()
+        submitted = await client.post("/api/verify/submit", json=body)
+    await drain_alerts()
+
+    assert submitted.json() == {"decision": "unavailable"}
+    bot.bot.approve_chat_join_request.assert_not_awaited()
+
+
 # --- an old review card after a later admission (extra:2) ------------------------
 
 
