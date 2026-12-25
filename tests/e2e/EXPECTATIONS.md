@@ -18,6 +18,7 @@ The bot messages a person before it approves their join request, because Telegra
 once the request is processed. That message therefore says they passed and are being let in; it never says they are in.
 An admin's install needs one chat: the protected one. An alerts group, a log chat and `/security` are optional, and
 the invite link is handed over as soon as the protected chat is registered.
+A link the bot promised for later, because it could not make one yet, stays owed until it is sent, however long that takes.
 The default policy (no `/security` run) behaves as the balanced preset. `DEFAULT_SECURITY_PRESET` changes that preset: its name is read without regard to case, blank means balanced, and any other name stops the start with an error that names the variable.
 
 ## What each signal is worth

@@ -1,6 +1,7 @@
 """Daily removal of data that no rule reads any more.
 
-Bans, profiles, chat registrations and the watcher's sent-once marks are never deleted.
+Bans, profiles, chat registrations, the watcher's sent-once marks and the mark of an invite
+link still owed are never deleted.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from singulr.models import (
     WaitingPerson,
 )
 from singulr.services.chat_scope import of_this_chat
-from singulr.services.markers import ALERT_MARK
+from singulr.services.markers import ALERT_MARK, LINK_OWED_MARK
 from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
 from singulr.services.reverification import MEMBER_STATUSES, STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
@@ -99,6 +100,7 @@ def _expired_rules() -> list[tuple]:
             [
                 MessageLog.timestamp < now - timedelta(days=MESSAGE_LOG_RETENTION_DAYS),
                 MessageLog.message_features[ALERT_MARK].as_string().is_(None),
+                MessageLog.message_features[LINK_OWED_MARK].as_string().is_(None),
             ],
         ),
     ]

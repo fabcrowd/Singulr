@@ -11,8 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.bot import handlers
-from singulr.models import Profile
+from singulr.models import MessageLog, Profile
 from singulr.services import retention
+from singulr.services.markers import owe_link, owed_link_recipient
 from tests import test_review_findings
 from tests.test_ban_scoping import CHANNEL_A, _add, _profile, _SessionContext
 from tests.test_review_findings import ADMIN_A, _app, _channel, _sent
@@ -49,3 +50,17 @@ async def test_the_close_does_not_approve_a_members_held_device(
     admitted.assert_not_awaited()
     app.bot.decline_chat_join_request.assert_not_awaited()
     assert _sent(app) == []
+
+
+# --- the daily purge and an invite link still owed ---------------------------------
+
+
+async def test_the_purge_keeps_an_invite_link_still_owed(db: AsyncSession) -> None:
+    await owe_link(db, CHANNEL_A, ADMIN_A)
+    mark = await db.scalar(select(MessageLog))
+    mark.timestamp = datetime.now(UTC) - timedelta(days=31)
+    await db.commit()
+
+    await retention.purge_old_data(lambda: _SessionContext(db))
+
+    assert await owed_link_recipient(db, CHANNEL_A, 0) == ADMIN_A
