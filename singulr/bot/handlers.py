@@ -67,6 +67,7 @@ from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.retention import RETENTION_INTERVAL_SECONDS, run_close_old_requests_job
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
+    alert_link_not_sent,
     ban_member,
     build_alert_card,
     forget_held_digest,
@@ -913,12 +914,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
             await _record_joiner(channel_id, user, LINK_NOT_SENT)
-            await log_to_ops_channel(
+            await alert_link_not_sent(
                 context.application,
-                "VERIFY_DM_FAILED",
-                channel_id=channel_id,
-                user_id=user.id,
-                body=(
+                channel_id,
+                user.id,
+                (
                     f"{_person(user)}, user ID {user.id}, asked too many times today, "
                     "so I sent no link and could not tell them.\n"
                     "Their join request is waiting. You can approve or decline it in "
@@ -937,12 +937,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         logger.warning("Could not DM user %s: %s", user.id, exc)
         who = _person(user)
         await _record_joiner(channel_id, user, LINK_NOT_SENT)
-        await log_to_ops_channel(
+        await alert_link_not_sent(
             context.application,
-            "VERIFY_DM_FAILED",
-            channel_id=channel_id,
-            user_id=user.id,
-            body=(
+            channel_id,
+            user.id,
+            (
                 f"I could not send the verification link to {who}, user ID {user.id}.\n"
                 "Their join request is waiting. You can approve it by hand in the "
                 "chat's join requests. Or decline it there and ask them to ask to "
