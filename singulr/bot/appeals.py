@@ -52,6 +52,7 @@ NO_BAN_TEXT = "I have no ban on record for you."
 ALREADY_DECIDED_TEXT = "Already done: this request was already decided."
 KEPT_TEXT = "The admins looked again and the ban stays."
 OUT_OF_DATE_TEXT = "This request is out of date."
+ALREADY_LIFTED_TEXT = "This ban was already lifted."
 _APPEAL_REASON = "Sent with /appeal"
 
 
@@ -289,6 +290,14 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await session.commit()
         title = (row.title if row else "") or await get_channel_title(app, channel_id)
         if action != "ok":
+            # Lifted elsewhere (Telegram, the API): "the ban stays" would be untrue.
+            if since is None:
+                await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
+                await session.commit()
+                if query.message:
+                    await query.message.reply_text(ALREADY_LIFTED_TEXT)
+                await _close_card(query, ALREADY_LIFTED_TEXT)
+                return
             await _decide_all(session, user_id, channel_id, APPEAL_STATUS_DENIED)
             await session.commit()
             await _tell(app, user_id, KEPT_TEXT)

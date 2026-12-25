@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from telegram.error import TelegramError
 
 from singulr.api.security import require_admin_key
+from singulr.bot.runtime import get_application
+from singulr.config import get_settings
 from singulr.db import get_session
 from singulr.models import AppealRecord, Ban
 from singulr.services.blockchain import ChainClient
 from singulr.services.reinstatement import (
+    BAN_STATUS_ACTIVE,
     create_appeal,
     local_unban,
     reinstatement_success_message,
 )
 from singulr.services.reverification import STATUS_REVERIFICATION_REQUIRED, require_reverification
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 _chain = ChainClient()
@@ -72,6 +79,8 @@ async def unban_user(
     """Locally overturn a ban and emit chain overturn when configured."""
     if body.ban_id is None and body.telegram_user_id is None:
         raise HTTPException(status_code=400, detail="ban_id_or_telegram_user_id_required")
+    # Read first: afterwards these rows cannot be told from older lifted ones.
+    lifted_chats = await _chats_of_active_bans(session, body)
     ban = await local_unban(
         session,
         _chain,
@@ -80,12 +89,62 @@ async def unban_user(
     )
     if ban is None:
         raise HTTPException(status_code=404, detail="active_ban_not_found")
+    failed = await _lift_telegram_bans(session, ban.telegram_user_id, lifted_chats)
     return {
         "ok": True,
         "ban_id": ban.id,
         "status": ban.status,
         "message": reinstatement_success_message(),
+        "telegram_unban_failed": failed,
     }
+
+
+async def _chats_of_active_bans(session: AsyncSession, body: UnbanBody) -> set[int]:
+    """The chats whose records this unban is about to lift."""
+    target = (
+        Ban.id == body.ban_id
+        if body.ban_id is not None
+        else Ban.telegram_user_id == body.telegram_user_id
+    )
+    rows = await session.scalars(
+        select(Ban.channel_id).where(target, Ban.status == BAN_STATUS_ACTIVE)
+    )
+    primary = get_settings().channel_id
+    # No chat is a record from before chats were stored; 0 is the operator, who has none.
+    return {chat for row in rows if (chat := primary if row is None else row)}
+
+
+async def _lift_telegram_bans(
+    session: AsyncSession, user_id: int | None, chats: set[int]
+) -> list[int]:
+    """Unban in each chat no remaining record keeps them out of; returns those that failed."""
+    if user_id is None or not chats:
+        return []
+    remaining = set(
+        await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE
+            )
+        )
+    )
+    # No connection is held while Telegram is called.
+    await session.commit()
+    if remaining & {None, 0}:
+        return []
+    app = get_application()
+    failed: list[int] = []
+    for chat_id in sorted(chats - remaining):
+        if app is None:
+            failed.append(chat_id)
+            continue
+        try:
+            await app.bot.unban_chat_member(
+                chat_id=chat_id, user_id=user_id, only_if_banned=True
+            )
+        except TelegramError as exc:
+            logger.warning("Could not unban %s in %s: %s", user_id, chat_id, exc)
+            failed.append(chat_id)
+    return failed
 
 
 @router.post("/appeals")
