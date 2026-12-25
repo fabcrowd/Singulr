@@ -685,7 +685,7 @@ async def test_approving_a_vanished_request_never_says_they_are_in(
     # The request is only known to be gone once the approval fails.
     assert [text for chat, text in _sent(app) if chat == BANNED] == [
         "An admin approved your request. I am letting you into Harbor now.",
-        "I could not let you in yet. The admins have been told and will sort it out.",
+        "Your request to join is no longer open. Ask to join the chat again.",
     ]
 
 

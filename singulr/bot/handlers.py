@@ -70,6 +70,7 @@ from singulr.services.telegram_actions import (
     log_to_channel,
     log_to_ops_channel,
     notify_admit_failed,
+    notify_request_gone,
     notify_letting_in,
     notify_linked_accounts,
     notify_user_denied,
@@ -261,8 +262,9 @@ async def _admit_and_tell(
     await notify_letting_in(app, channel_id, user_id, by_admin=by_admin, with_link=link_in_dm)
     try:
         await _grant_and_confirm(app, channel_id, user_id)
-    except TelegramError:
-        await notify_admit_failed(app, user_id)
+    except TelegramError as exc:
+        tell = notify_request_gone if _request_is_gone(exc) else notify_admit_failed
+        await tell(app, user_id)
         raise
 
 
@@ -807,6 +809,12 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     settings = get_settings()
     channel_id = request.chat.id
     user = request.from_user
+
+    # The bot can be an admin of chats nobody asked it to protect: it lets nobody into those.
+    if channel_id != settings.channel_id:
+        async with SessionLocal() as session:
+            if channel_id not in await get_registered_channel_ids(session):
+                return
 
     # The request may be old (the bot was down): an admin can have let them in already.
     membership_known = True
@@ -1877,21 +1885,35 @@ async def apply_verification_decision(
                 matched_ban_id = None
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
     if decision in ("approve", "flag"):
+        gone = False
         try:
             await _admit_and_tell(app, channel_id, telegram_user_id, link_in_dm=True)
         except TelegramError as exc:
-            logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
-            failure_body = (
-                f"User {telegram_user_id} passed the check, but I could not let them in: "
-                f"{exc}\n"
-                f"In the chat's Administrators settings, turn on {INVITE_RIGHT} for me. "
-                "Then tap Approve (retry) under the alert. Or approve "
-                "their join request by hand."
-            )
-            await _alert_admit_failed(
-                app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
-            )
-            return "pending"
+            # Withdrawn, declined or expired: no rights to fix and nothing left to decide.
+            gone = _request_is_gone(exc)
+            if not gone:
+                logger.exception(
+                    "Could not admit user %s to %s", telegram_user_id, channel_id
+                )
+                failure_body = (
+                    f"User {telegram_user_id} passed the check, but I could not let them in: "
+                    f"{exc}\n"
+                    f"In the chat's Administrators settings, turn on {INVITE_RIGHT} for me. "
+                    "Then tap Approve (retry) under the alert. Or approve "
+                    "their join request by hand."
+                )
+                await _alert_admit_failed(
+                    app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
+                )
+                return "pending"
+        # A check held earlier (another device type) must not stay listed, or a Deny on it
+        # would ban a member. Not marked approved: nobody approved what it recorded.
+        try:
+            await _mark_no_longer_waiting(channel_id, telegram_user_id)
+        except SQLAlchemyError:
+            logger.exception("Could not close the held check of user %s", telegram_user_id)
+        if gone:
+            return "request_gone"
         body = f"User {telegram_user_id} verified successfully."
         if risk_factors and "chain_unavailable" in risk_factors:
             body += (
