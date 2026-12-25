@@ -90,7 +90,13 @@ async def get_effective_channel_policy(
             if row.social_profiling_enabled is not None
             else settings.default_social_profiling_enabled
         ),
-        social_api_fail_mode=row.social_api_fail_mode or settings.default_social_api_fail_mode,
+        # /security has no control for this, so a stored "fail_open" is what the wizard or the
+        # column default wrote, not an admin's choice: it must not undo the operator's setting.
+        social_api_fail_mode=(
+            "fail_closed"
+            if row.social_api_fail_mode == "fail_closed"
+            else settings.default_social_api_fail_mode
+        ),
         social_pending_score_threshold=(
             row.social_pending_score_threshold
             if row.social_pending_score_threshold is not None
