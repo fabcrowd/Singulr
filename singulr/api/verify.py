@@ -399,7 +399,11 @@ async def _hand_off(payload: dict[str, Any], token_row: Any) -> str:
     The caller holds no database connection: the bot action opens its own.
     """
     try:
-        return await _notify_bot(payload)
+        outcome = await _notify_bot(payload)
+        if outcome == "unavailable":
+            # Nothing was done in Telegram, as after an error; the answer to the page stays.
+            await _keep_request(token_row, payload["decision"])
+        return outcome
     except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
         logger.exception("Bot action failed for user %s", payload["telegram_user_id"])
         return await _keep_request(token_row, payload["decision"])

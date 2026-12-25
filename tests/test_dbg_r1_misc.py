@@ -1,0 +1,78 @@
+"""Round 1 debugging, cluster misc: hand-off while the bot is down, settings, clean-up, upgrade, appeals."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from telegram.error import BadRequest, Forbidden
+
+from singulr import db as db_module
+from singulr.config import Settings, get_settings
+from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
+from singulr.models import Ban, Profile
+from singulr.services import retention, waiting
+from singulr.services.bans import record_ban
+from singulr.services.matching import Decision, active_account_ban
+from singulr.services.waiting import NOT_REMOVED
+from tests import test_review_findings
+from tests.test_ban_scoping import (
+    BANNED,
+    CHANNEL_A,
+    CHANNEL_B,
+    FP,
+    _add,
+    _profile,
+    _SessionContext,
+)
+from tests.test_e2e_findings import _appeal, _decide
+from tests.test_load_pool_hold import JOINER, _ban, _checked, _engine_says, world  # noqa: F401
+from tests.test_review_findings import ADMIN_A, ADMIN_B, _app, _channel, _sent
+from tests.test_waiting import _wait_row
+
+db = test_review_findings.db
+
+
+# --- a hand-off while the configured bot is not running ---------------------------
+
+
+@pytest.fixture
+def bot_down(monkeypatch: pytest.MonkeyPatch):
+    """A token is set, but no application is running."""
+
+    def stop() -> None:
+        monkeypatch.setenv("BOT_TOKEN", "123456:TEST-token")
+        get_settings.cache_clear()
+        monkeypatch.setattr("singulr.api.verify.get_application", lambda: None)
+
+    get_settings.cache_clear()
+    yield stop
+    monkeypatch.undo()
+    get_settings.cache_clear()
+
+
+async def test_a_denial_while_the_bot_is_down_is_listed_for_the_admins(world, bot_down) -> None:
+    await world.add(_ban(JOINER))
+    link = await world.link()
+    bot_down()
+
+    body = await world.precheck(link)
+
+    assert body == {"allowed": False, "reason": "unavailable"}
+    assert await world.waiting() == {JOINER: NOT_REMOVED}
+
+
+@pytest.mark.parametrize("decision", [Decision.APPROVE, Decision.PENDING], ids=["approve", "hold"])
+async def test_a_check_while_the_bot_is_down_stays_listed_as_held(
+    world, bot_down, monkeypatch, decision
+) -> None:
+    bot_down()
+
+    body = await _checked(world, monkeypatch, decision)
+
+    assert body == {"decision": "unavailable"}
+    assert await world.waiting() == {JOINER: "held"}
