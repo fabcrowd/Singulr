@@ -165,6 +165,27 @@ def _own_ban(channel_id: int | None) -> list:
     ]
 
 
+async def _member_shares_ban_fingerprint(
+    session: AsyncSession,
+    *,
+    bans: list[Ban],
+    fingerprint_hash: str,
+    telegram_user_id: int,
+    channel_id: int | None,
+) -> bool:
+    """R3b and R4b: an admitted member here, not a banned account, has this fingerprint."""
+    filters = [
+        *_in_community(Profile.channel_id, channel_id),
+        Profile.status.in_(MEMBER_STATUSES),
+        Profile.fingerprint_hash == fingerprint_hash,
+        Profile.telegram_user_id != telegram_user_id,
+    ]
+    banned_ids = [b.telegram_user_id for b in bans if b.telegram_user_id is not None]
+    if banned_ids:
+        filters.append(Profile.telegram_user_id.not_in(banned_ids))
+    return await session.scalar(select(Profile.id).where(*filters).limit(1)) is not None
+
+
 async def active_account_ban(
     session: AsyncSession, telegram_user_id: int, channel_id: int | None
 ) -> Ban | None:
@@ -597,13 +618,25 @@ async def check_known_bad(
         bans_by_fp[0] if bans_by_fp else None,
     )
     same_ip = bool(ban_by_fp and ban_by_fp.ip_hash in addresses)
+    # Whether an admitted member uses the banned fingerprint; None until it has been read.
+    member_on_ban_fp: bool | None = None
     if same_ip and not fingerprint_weak:
-        return MatchResult(
-            Decision.BLOCK,
-            "Known banned device fingerprint and IP address",
-            ["exact_fingerprint_match", "ip_hash_match"],
-            matched_ban_id=ban_by_fp.id,
-        )
+        # R3b: below strict, a member on that fingerprint turns the denial into a hold.
+        if preset != "strict":
+            member_on_ban_fp = await _member_shares_ban_fingerprint(
+                session,
+                bans=bans_by_fp,
+                fingerprint_hash=fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
+            )
+        if not member_on_ban_fp:
+            return MatchResult(
+                Decision.BLOCK,
+                "Known banned device fingerprint and IP address",
+                ["exact_fingerprint_match", "ip_hash_match"],
+                matched_ban_id=ban_by_fp.id,
+            )
 
     # R4a / R4b
     shared_with_member = False
@@ -612,26 +645,26 @@ async def check_known_bad(
     if ban_by_fp:
         factors.append("exact_fingerprint_match")
         if same_ip:
-            outcomes.append(
-                (
-                    Decision.PENDING,
-                    "Fallback fingerprint and IP address match a ban",
-                    ban_by_fp.id,
+            if fingerprint_weak:
+                reason = "Fallback fingerprint and IP address match a ban"
+            else:
+                factors.append("shared_fingerprint_with_member")
+                reason = (
+                    "Fingerprint and IP address match a ban; "
+                    "members here have the same device fingerprint"
                 )
+            outcomes.append((Decision.PENDING, reason, ban_by_fp.id))
+        if member_on_ban_fp is None:
+            member_on_ban_fp = await _member_shares_ban_fingerprint(
+                session,
+                bans=bans_by_fp,
+                fingerprint_hash=fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
             )
-        member_filters = [
-            *_in_community(Profile.channel_id, channel_id),
-            Profile.status.in_(MEMBER_STATUSES),
-            Profile.fingerprint_hash == fingerprint_hash,
-            Profile.telegram_user_id != telegram_user_id,
-        ]
-        banned_ids = [b.telegram_user_id for b in bans_by_fp if b.telegram_user_id is not None]
-        if banned_ids:
-            member_filters.append(Profile.telegram_user_id.not_in(banned_ids))
-        member = await session.scalar(select(Profile.id).where(*member_filters).limit(1))
-        shared_with_member = fingerprint_weak or member is not None
+        shared_with_member = fingerprint_weak or member_on_ban_fp
         # Only a find settles it: this read leaves out the banned accounts.
-        if member is not None:
+        if member_on_ban_fp:
             fp_member = True
         if not shared_with_member:
             decision = Decision.FLAG if preset == "open" else Decision.PENDING

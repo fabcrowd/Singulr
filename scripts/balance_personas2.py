@@ -413,6 +413,25 @@ async def _small_community(crew: Crew, stage: Stage, preset: str) -> None:
     await stage.each("L23", await stage.seed(bans, members=members, fresh=preset), joiners)
 
 
+async def _shared_phone_with_members(crew: Crew, stage: Stage) -> None:
+    """L17m and E2m: L17 where three admitted members have that phone model too."""
+    members, bans, strangers, returns = [], [], [], []
+    for i, age in enumerate(AGES):
+        platform, model = ("ios", "android")[i % 2], f"phone-L17m-{i}"
+        members += [
+            crew.legit("L17mmember", 3 * i + n, crew.phone(platform, model)) for n in range(3)
+        ]
+        ip = crew.cast.ip()
+        device = crew.phone(platform, model)
+        who = crew.banned("L17m", i, device, ip=ip)
+        bans.append((who, age))
+        strangers.append(crew.legit("L17m", 24 + i, crew.phone(platform, model), ip=ip))
+        returns.append(crew.back(who, "E2m", device=replace(device, token=crew.cast.token())))
+    base = await stage.seed(bans, members=members)
+    await stage.each("L17m", base, strangers)
+    await stage.each("E2m", base, returns)
+
+
 async def run(kit, sim, preset: str, state: tuple, scratch: Path, people: list) -> Stage:
     """Run every added group at one preset. `state` belongs to the after-burst snapshot."""
     start = scratch / "goal2_start.db"
@@ -433,6 +452,7 @@ async def run(kit, sim, preset: str, state: tuple, scratch: Path, people: list) 
         lambda: _second_community(crew, stage),
         lambda: _housemates(crew, stage),
         lambda: _small_community(crew, stage, preset),
+        lambda: _shared_phone_with_members(crew, stage),
     )
     # The original scenario's errors are already in its own result.
     sim.errors.clear()
@@ -465,6 +485,8 @@ def rule(outcome, preset: str) -> str:
         "Banned account asked again: declined without a link": "R1 (no link)",
         "Known banned browser device token": "R2",
         "Known banned device fingerprint and IP address": "R3",
+        "Fingerprint and IP address match a ban; members here have the same device fingerprint":
+            "R3b",
         "Fallback fingerprint and IP address match a ban": "R3 (fallback id: hold)",
         "Device already linked to another approved account": "R6",
         "IP address matches a recent ban": "R5 (ban <=7d)",

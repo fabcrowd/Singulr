@@ -167,7 +167,7 @@ async def test_r2_banned_device_token(
 async def test_r3_fingerprint_and_ip_of_the_same_ban(
     db_session: AsyncSession, preset: str, expected: Decision
 ) -> None:
-    await _add(db_session, _ban(), _member(fingerprint_hash=FP))
+    await _add(db_session, _ban())
     result = await _check(db_session, preset, fingerprint_hash=FP, ip_hash=IP)
     assert result.decision == expected
 
