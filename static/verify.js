@@ -612,8 +612,12 @@ const keystrokes = [];
 const inputTimings = [];
 const MIN_KEY_EVENTS_FOR_RHYTHM = 8;
 const MAX_SENT_EVENTS = 500; // the server refuses a longer list
+const MIN_TYPING_MS = 3000; // the server's floor for a sample (R9c)
 
 let startTime = null;
+// When the box was tapped, and how much of its text came more than one character at a time.
+let focusTime = null;
+let bulkChars = 0;
 
 let errorCount = 0;
 
@@ -623,6 +627,7 @@ function attachKeystrokeCapture(input) {
 
   let lastUp = null;
   let lastInput = null;
+  let lastLength = 0;
 
 
 
@@ -683,13 +688,23 @@ function attachKeystrokeCapture(input) {
     startTime = null;
     lastUp = null;
     lastInput = null;
+    lastLength = 0;
+    bulkChars = 0;
+    focusTime = document.activeElement === input ? performance.now() : null;
   };
+
+  input.addEventListener("focus", () => {
+    if (focusTime === null) focusTime = performance.now();
+  });
 
   input.addEventListener("input", () => {
     if (!input.value) {
       restart();
       return;
     }
+    const grown = input.value.length - lastLength;
+    if (grown > 1) bulkChars += grown;
+    lastLength = input.value.length;
     const now = performance.now();
     if (!startTime) startTime = now;
     inputTimings.push({
@@ -728,14 +743,35 @@ function newestEvents(events) {
   return kept.map((e) => ({ ...e, down: e.down - start, up: e.up - start }));
 }
 
-function selectedKeystrokeCapture() {
+function spanMs(events) {
+  return events.length ? events[events.length - 1].up - events[0].down : 0;
+}
+
+/** The input events with their clock started when the box was tapped. */
+function sinceFocus(events) {
+  if (focusTime === null || !events.length) return events;
+  const wait = events[0].down + startTime - focusTime;
+  if (wait <= 0 || wait + spanMs(events) < MIN_TYPING_MS) return events;
+  const shifted = events.map((e) => ({ ...e, down: e.down + wait, up: e.up + wait }));
+  shifted[0].flight = wait;
+  return [{ key: "input", down: events[0].down, up: events[0].down, flight: 0 }, ...shifted];
+}
+
+function selectedKeystrokeCapture(text) {
   const usableKeyEvents = keystrokes.filter(
     (event) => event.up !== null && Number.isFinite(event.flight),
   );
-  if (usableKeyEvents.length >= MIN_KEY_EVENTS_FOR_RHYTHM) {
+  const mostlyBulk = bulkChars > text.length / 2;
+  // A quick correction must not stand for the whole of a sentence that was not typed by keys.
+  const keysCoverTheTyping =
+    spanMs(usableKeyEvents) >= MIN_TYPING_MS ||
+    (!mostlyBulk && spanMs(inputTimings) < MIN_TYPING_MS);
+  if (usableKeyEvents.length >= MIN_KEY_EVENTS_FOR_RHYTHM && keysCoverTheTyping) {
     return { events: newestEvents(usableKeyEvents), method: "key_events" };
   }
-  return { events: newestEvents(inputTimings), method: "input_timing" };
+  const events =
+    mostlyBulk && spanMs(inputTimings) < MIN_TYPING_MS ? sinceFocus(inputTimings) : inputTimings;
+  return { events: newestEvents(events), method: "input_timing" };
 }
 
 
@@ -800,7 +836,7 @@ async function submit(session) {
   $("match-hint").className = "hint";
 
   try {
-    const capture = selectedKeystrokeCapture();
+    const capture = selectedKeystrokeCapture(input.value);
     const durationMs =
       capture.events.length > 0
         ? capture.events[capture.events.length - 1].down + 500

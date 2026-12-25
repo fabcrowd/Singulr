@@ -47,4 +47,4 @@ def test_outcome_states_say_what_happens_next() -> None:
     assert "the chat is now open to you" in _HTML
     assert "An admin will review your request." in _HTML
     assert "Telegram will notify you when you are let in." in _HTML
-    assert "verify.js?v=20261225c" in _HTML
+    assert "verify.js?v=20261225d" in _HTML
