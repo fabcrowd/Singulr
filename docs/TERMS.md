@@ -23,7 +23,11 @@
 4. **Blockchain permanence** — ban records (fingerprint hash + category +
    severity + community id only, no PII) may be published to a public chain
    registry shared across operators; entries cannot be deleted, only marked
-   overturned.
+   overturned. When a person is let into a community that shares its bans, the
+   hash of their device fingerprint and that community's id (its Telegram chat
+   ID) may be published to the same registry, also if they were never banned.
+   It is public and cannot be deleted. Nothing is published about the members of
+   a community that keeps its bans private.
 5. **Appeals & deletion** — appeal via the community's admins (reinstatement
    marks registry records overturned); local data deletion on request;
    on-chain records excluded.

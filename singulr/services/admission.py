@@ -33,5 +33,7 @@ async def record_admission(
         )
     finally:
         # They are in either way, so a failed identity write does not stop the publishing.
-        if publishable and policy.network_registry_mode != "off":
+        # A community that keeps its bans private publishes nothing about its members either.
+        shares = policy.network_registry_mode == "read_write" and policy.share_bans_to_network
+        if publishable and shares:
             await chain.register_fingerprint(fingerprint_hash, channel_id)
