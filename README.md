@@ -34,6 +34,7 @@ What the check can and cannot do:
 - A typing sample sent again by another account is held. For that, at most two timing patterns per account
   and community are kept for 7 days, from the first and the newest attempt that reached a decision, whatever
   the outcome: two lists of gaps between key presses with the typing speed taken out, no keys and no text.
+  A daily clean-up removes them after the 7 days, so they are kept for about 8 days at most.
 - A banned person on a new device and a new network is not recognised. Nothing the page can see links them.
 
 ## Install it in your chat

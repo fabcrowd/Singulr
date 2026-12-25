@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from singulr.config import get_settings
-from singulr.models import VerificationToken
+from singulr.models import TypingPattern, VerificationToken
 from singulr.services import admission, retention
 from singulr.services.channel_policy import (
     get_effective_channel_policy,
@@ -146,3 +146,21 @@ async def test_a_blocked_script_link_keeps_only_what_the_watcher_reads(
             assert row.telegram_user_id == 0 and personal == (None,) * len(personal)
     runbook = _words((ROOT / "docs" / "DEPLOY.md").read_text(encoding="utf-8"))
     assert "only the fallback id" in runbook
+
+
+async def test_the_stated_life_of_a_timing_pattern_is_the_real_one(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    # A pattern just short of 7 days survives a clean-up, so it lives until the next daily one.
+    created = datetime.now(UTC) - timedelta(days=7) + timedelta(minutes=5)
+    db_session.add(TypingPattern(telegram_user_id=1, channel_id=MEMBER_CHAT, created_at=created))
+    await db_session.commit()
+    await retention.purge_old_data(async_sessionmaker(db_session.bind, expire_on_commit=False))
+    assert (await db_session.scalars(select(TypingPattern.id))).all()
+    assert retention.RETENTION_INTERVAL_SECONDS == 24 * 60 * 60
+
+    texts = await _notices(api_client)
+    texts["README.md"] = _words((ROOT / "README.md").read_text(encoding="utf-8"))
+    for name, text in texts.items():
+        assert "about 8 days at most" in text, name
+        assert "for 7 days at most" not in text, name

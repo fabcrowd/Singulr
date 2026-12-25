@@ -14,7 +14,8 @@
    timing patterns per account and community are also kept for 7 days, from the
    first and the newest attempt that reached a decision, whatever the outcome:
    two lists of gaps between key presses with the typing speed taken out, no
-   keys and no text. Also the random identifier that the verify page keeps in
+   keys and no text. A daily clean-up removes these patterns after the 7 days,
+   so they are kept for about 8 days at most. Also the random identifier that the verify page keeps in
    the browser's storage: only its hash is stored on the server, to recognise a
    banned device that returns and a second account in the same browser. It stays
    on the device until you clear the site's data; on the server the hash is kept

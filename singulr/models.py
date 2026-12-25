@@ -274,7 +274,7 @@ class IPSession(Base):
 
 
 class TypingPattern(Base):
-    """The timing of one submitted sample, kept 7 days for the copy check (R9d).
+    """The timing of one submitted sample, read for 7 days by the copy check (R9d).
 
     Two lists of gaps with the speed taken out (``services.copy_match``); no keys.
     """
