@@ -74,6 +74,7 @@ from singulr.services.telegram_actions import (
     get_channel_title,
     grant_access,
     is_in_chat,
+    is_in_chat_before_approving,
     log_to_channel,
     log_to_ops_channel,
     notify_admit_failed,
@@ -263,7 +264,7 @@ async def _admit_and_tell(
     chat has no request, and is told they are in once that is confirmed.
     """
     try:
-        present = await is_in_chat(app, channel_id, user_id)
+        present = await is_in_chat_before_approving(app, channel_id, user_id)
     except Exception as exc:  # noqa: BLE001 — unknown membership is treated as not a member
         logger.info("Could not check before approving %s: %s", user_id, exc)
         present = False

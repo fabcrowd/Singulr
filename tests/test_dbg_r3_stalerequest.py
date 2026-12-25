@@ -292,3 +292,34 @@ async def test_deny_still_bans_a_member_whose_newest_check_was_held(
     await _tap_deny(bot)
 
     bot.bot.ban_chat_member.assert_awaited_once()
+
+
+# --- a flood wait on the read before an approval (extra:6) -----------------------
+
+
+@pytest.mark.parametrize("floods", [1, 2])
+async def test_a_short_flood_wait_before_approving_is_waited_out(
+    file_db: None, monkeypatch: pytest.MonkeyPatch, floods: int
+) -> None:
+    await _protect()
+    app = _bot_app()
+    answer = app.bot.get_chat_member.side_effect
+    left = [floods]
+
+    def member(chat_id, user_id):
+        if user_id == USER and left[0]:
+            left[0] -= 1
+            raise RetryAfter(1)
+        return answer(chat_id, user_id)
+
+    app.bot.get_chat_member.side_effect = member
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+
+    result = await handlers.apply_verification_decision(
+        app, decision="approve", telegram_user_id=USER, channel_id=CHAT
+    )
+    monkeypatch.undo()
+    await drain_alerts()
+
+    assert result == "approve"
+    app.bot.approve_chat_join_request.assert_awaited_once()
