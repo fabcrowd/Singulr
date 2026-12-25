@@ -195,26 +195,36 @@ async def _drop_duplicates(session: AsyncSession, old_id: int, new_id: int) -> N
     # An appeal against a ban that gives way is about the ban that stays.
     newer, older = aliased(Ban), aliased(Ban)
     pairs = await session.execute(
-        select(newer.id, older.id, newer.status, older.status).where(
+        select(
+            older.fingerprint_hash, older.telegram_user_id,
+            newer.id, older.id, newer.status, older.status,
+        )
+        .where(
             newer.channel_id == new_id,
             older.channel_id == old_id,
             older.fingerprint_hash == newer.fingerprint_hash,
             older.telegram_user_id.is_not_distinct_from(newer.telegram_user_id),
         )
+        .order_by(older.id, newer.id)
     )
-    replaced: dict[int, int] = {}
-    for newer_id, older_id, newer_status, older_status in pairs.all():
-        stays, goes = replaced.get(older_id, older_id), newer_id
+    # Several pairs can name one row, so all rows of one ban are settled together.
+    groups: dict[tuple[str, int | None], tuple[dict[int, str], dict[int, str]]] = {}
+    for fingerprint, user_id, newer_id, older_id, newer_status, older_status in pairs.all():
+        old_rows, new_rows = groups.setdefault((fingerprint, user_id), ({}, {}))
+        old_rows[older_id], new_rows[newer_id] = older_status, newer_status
+    for old_rows, new_rows in groups.values():
+        rows = old_rows | new_rows
         # An active ban is never given up for one that no longer counts.
-        if newer_status == BAN_STATUS_ACTIVE and older_status != BAN_STATUS_ACTIVE:
-            if older_id not in replaced:
-                stays, goes = newer_id, older_id
-                replaced[older_id] = newer_id
-        await session.execute(
-            update(AppealRecord).where(AppealRecord.ban_id == goes).values(ban_id=stays)
+        stays = next(
+            (ban_id for ban_id, status in rows.items() if status == BAN_STATUS_ACTIVE),
+            next(iter(rows)),
         )
-        await _move_remembered_tokens(session, goes, stays)
-        await session.execute(delete(Ban).where(Ban.id == goes))
+        for goes in [ban_id for ban_id in rows if ban_id != stays]:
+            await session.execute(
+                update(AppealRecord).where(AppealRecord.ban_id == goes).values(ban_id=stays)
+            )
+            await _move_remembered_tokens(session, goes, stays)
+            await session.execute(delete(Ban).where(Ban.id == goes))
 
     await _drop_duplicate_profiles(session, old_id, new_id)
 

@@ -603,7 +603,48 @@ async def test_a_moved_chat_does_not_revive_an_overturned_bans_tokens(app_db) ->
         assert await _tokens_by_ban(session) == {ban.id: {"old"}}
 
 
-# --- migration ----------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("statuses", "stays", "kept"),
+    [
+        (("active", "active", "active"), 0, {"a", "b", "c", "both"}),
+        (("active", "overturned", "active"), 0, {"a", "c", "both"}),
+        (("overturned", "active", "active"), 1, {"b", "c", "both"}),
+        (("overturned", "overturned", "active"), 2, {"c", "both"}),
+        (("overturned", "overturned", "overturned"), 0, {"a", "b", "c", "both"}),
+    ],
+)
+async def test_a_moved_chat_folds_three_bans_with_no_account_into_one(
+    app_db, statuses, stays, kept
+) -> None:
+    async with SessionLocal() as session:
+        bans = [
+            Ban(
+                telegram_user_id=None, fingerprint_hash=hash_fingerprint("banned"),
+                channel_id=channel, reason="x", status=status,
+            )
+            for channel, status in zip((A, A, B), statuses)
+        ]
+        session.add_all(bans)
+        await session.flush()
+        for ban, own in zip(bans, "abc"):
+            session.add_all(
+                BanDeviceToken(ban_id=ban.id, device_token_hash=token)
+                for token in (own, "both")
+            )
+        await session.commit()
+        ids = [ban.id for ban in bans]
+
+    await move_chat(A, B)
+
+    async with SessionLocal() as session:
+        [ban] = (await session.scalars(select(Ban))).all()
+        assert (ban.id, ban.channel_id, ban.status) == (ids[stays], B, statuses[stays])
+        rows = (await session.scalars(select(BanDeviceToken))).all()
+        assert len(rows) == len(kept)
+        assert await _tokens_by_ban(session) == {ban.id: kept}
+
+
+# --- migration----------------------------------------------------------------
 
 
 async def test_a_database_from_before_gains_the_columns_and_the_table(tmp_path) -> None:
