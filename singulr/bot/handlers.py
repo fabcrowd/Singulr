@@ -50,7 +50,12 @@ from singulr.bot.ban_flow import (
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.copy.member import BANNED_DM, CHAT_UNAVAILABLE_DM
-from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.domain.ban_taxonomy import (
+    DEVICE_MATCH_REASONS,
+    EXISTING_BAN_REASON,
+    BanCategory,
+    BanSeverity,
+)
 from singulr.models import (
     Ban,
     ChatRole,
@@ -61,7 +66,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
-from singulr.services.bans import TELEGRAM_BAN_REASON
+from singulr.services.bans import TELEGRAM_BAN_REASON, lift_derived_refusals
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
@@ -69,6 +74,7 @@ from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.retention import RETENTION_INTERVAL_SECONDS, run_close_old_requests_job
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
+    alert_failed_unbans,
     alert_link_not_sent,
     ban_member,
     build_alert_card,
@@ -1226,9 +1232,28 @@ async def _is_uncategorised_ban(user_id: int, channel_id: int) -> bool:
     return found is not None
 
 
+async def _is_only_refused(user_id: int, channel_id: int) -> bool:
+    """True when every active record of this chat on the account is a refusal for another ban."""
+    async with SessionLocal() as session:
+        reasons = (
+            await session.scalars(
+                select(Ban.reason).where(
+                    Ban.telegram_user_id == user_id,
+                    Ban.channel_id == channel_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                )
+            )
+        ).all()
+    refusals = (EXISTING_BAN_REASON, *DEVICE_MATCH_REASONS)
+    return bool(reasons) and all(reason in refusals for reason in reasons)
+
+
 async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: int) -> bool:
     """Answer "already done" when the ban is both recorded and in force in Telegram."""
     if not await _has_active_ban(user_id, channel_id):
+        return False
+    # A refusal is no admin's ban yet: the button is how an admin makes it one.
+    if await _is_only_refused(user_id, channel_id):
         return False
     if await _member_status(app, channel_id, user_id) != ChatMemberStatus.BANNED:
         return False
@@ -1770,6 +1795,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             chain = ChainClient()
             for ban_id in ban_ids:
                 await local_unban(session, chain, ban_id=ban_id, by_chat_admin=True)
+            failed = await lift_derived_refusals(session, chain, context.bot, list(ban_ids))
+            await alert_failed_unbans(context.application, failed)
     # Let in through Telegram itself: a member, unless this community still bans them.
     if joined and not await _has_active_ban(user_id, channel_id):
         await _approve_held_profiles(channel_id, user_id)

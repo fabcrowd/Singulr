@@ -10,7 +10,12 @@ from sqlalchemy import Row, Select, and_, func, not_, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanSeverity
+from singulr.domain.ban_taxonomy import (
+    DEVICE_ADDRESS_BAN_REASON,
+    DEVICE_TOKEN_BAN_REASON,
+    EXISTING_BAN_REASON,
+    BanSeverity,
+)
 from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import (
     AppealClearance,
@@ -192,6 +197,30 @@ async def _member_shares_ban_fingerprint(
     if banned_ids:
         filters.append(Profile.telegram_user_id.not_in(banned_ids))
     return await session.scalar(select(Profile.id).where(*filters).limit(1)) is not None
+
+
+async def _joiner_is_member_on(
+    session: AsyncSession,
+    *,
+    fingerprint_hash: str,
+    telegram_user_id: int,
+    channel_id: int | None,
+) -> bool:
+    """R3b and R4b: the joiner's own admitted record here has this fingerprint.
+
+    R1 has passed, so the joiner is not a banned account of this community.
+    """
+    found = await session.scalar(
+        select(Profile.id)
+        .where(
+            *_in_community(Profile.channel_id, channel_id),
+            Profile.status.in_(MEMBER_STATUSES),
+            Profile.fingerprint_hash == fingerprint_hash,
+            Profile.telegram_user_id == telegram_user_id,
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _token_bans(
@@ -782,7 +811,7 @@ async def check_known_bad(
         if ban_by_token:
             return MatchResult(
                 Decision.BLOCK,
-                "Known banned browser device token",
+                DEVICE_TOKEN_BAN_REASON,
                 ["exact_device_token_match"],
                 matched_ban_id=ban_by_token.id,
             )
@@ -814,10 +843,18 @@ async def check_known_bad(
                 telegram_user_id=telegram_user_id,
                 channel_id=channel_id,
             )
-        if not member_on_ban_fp:
+        if not member_on_ban_fp and not (
+            preset != "strict"
+            and await _joiner_is_member_on(
+                session,
+                fingerprint_hash=fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
+            )
+        ):
             return MatchResult(
                 Decision.BLOCK,
-                "Known banned device fingerprint and IP address",
+                DEVICE_ADDRESS_BAN_REASON,
                 ["exact_fingerprint_match", "ip_hash_match"],
                 matched_ban_id=ban_by_fp.id,
             )
@@ -846,7 +883,16 @@ async def check_known_bad(
                 telegram_user_id=telegram_user_id,
                 channel_id=channel_id,
             )
-        shared_with_member = fingerprint_weak or member_on_ban_fp
+        shared_with_member = (
+            fingerprint_weak
+            or member_on_ban_fp
+            or await _joiner_is_member_on(
+                session,
+                fingerprint_hash=fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
+            )
+        )
         # Only a find settles it: this read leaves out the banned accounts.
         if member_on_ban_fp:
             fp_member = True
