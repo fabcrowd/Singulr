@@ -13,7 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import MessageEntityType
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
@@ -916,6 +916,39 @@ def _attached_text(role: str, channel: ChatRole, title: str) -> str:
     return f"{title} now keeps the record for {protected}."
 
 
+async def _post_refusal(
+    bot, role: str, row: ChatRole, channel: ChatRole, title: str
+) -> str | None:
+    """Post a first line in the chat; what to tell the admin when that fails.
+
+    Accepting a chat the bot cannot post in would promise alerts or a record that never come.
+    """
+    protected = channel.title or str(channel.chat_id)
+    if role == ROLE_OPS:
+        line = f"Alerts for {protected} will be posted here."
+    else:
+        line = f"I will keep the record for {protected} here."
+    try:
+        await bot.send_message(chat_id=row.chat_id, text=line)
+    except (BadRequest, Forbidden) as exc:
+        logger.warning("Cannot post in %s: %s", row.chat_id, exc)
+        if row.chat_type == "channel":
+            switch = "tap Administrators, tap me, turn on Post Messages and save"
+        else:
+            switch = "allow me to send messages (in Permissions, or make me an administrator)"
+        return (
+            f'I cannot post in "{title}", so nothing was changed.\n'
+            f'Open "{title}", tap its name, {switch}. Then tap the button again.'
+        )
+    except TelegramError as exc:
+        logger.warning("Could not post in %s: %s", row.chat_id, exc)
+        return (
+            f'Telegram did not answer, so nothing was changed for "{title}". '
+            "Tap the button again."
+        )
+    return None
+
+
 def _job_of(row: ChatRole | None) -> tuple[str, int] | None:
     """The (role, channel id) this chat serves as an alerts group or log chat."""
     if row and row.role in (ROLE_OPS, ROLE_LOG) and row.attached_channel_id:
@@ -1104,6 +1137,13 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         channel = channels[0]
+        # Saves a row added above; no connection is held while Telegram is called.
+        await session.commit()
+        refusal = await _post_refusal(context.bot, role, row, channel, title)
+        if refusal:
+            if query.message:
+                await query.message.reply_text(refusal)
+            return
         given_up = await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel.chat_id)
@@ -1148,8 +1188,13 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             if query.message:
                 await query.message.reply_text(_PROTECTED_STAYS_TEXT)
             return
-        given_up = await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
+        refusal = await _post_refusal(context.bot, role, row, channel, title)
+        if refusal:
+            if query.message:
+                await query.message.reply_text(refusal)
+            return
+        given_up = await _attach_support_chat(session, row, role, channel_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel_id)
         if query.message:
