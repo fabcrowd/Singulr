@@ -1,0 +1,141 @@
+"""Round 3, stale requests: links never used, dead-link texts and what outlives a link."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from httpx import ASGITransport
+from sqlalchemy import delete, update
+from telegram.constants import ChatMemberStatus
+from telegram.error import RetryAfter
+
+from singulr.bot import handlers
+from singulr.config import VERIFICATION_SENTENCE
+from singulr.db import SessionLocal
+from singulr.main import app as web
+from singulr.models import ChatRole, VerificationToken, WaitingPerson
+from singulr.services import retention
+from singulr.services.tokens import MAX_TOKENS_PER_USER_CHANNEL_PER_24H, create_token
+from singulr.services.waiting import waiting_people
+from tests.test_dbg_r2_joinflow import CHAT, USER, _ask_to_join, _bot_app, _sent, file_db
+from tests.verify_helpers import challenge_proof_for, drain_alerts
+
+__all__ = ["file_db"]
+
+ADMIN = 42
+STATIC = Path(__file__).resolve().parents[1] / "static"
+
+
+async def _protect() -> None:
+    async with SessionLocal() as session:
+        session.add(ChatRole(chat_id=CHAT, role="channel", title="Harbor"))
+        await session.commit()
+
+
+async def _unprotect() -> None:
+    async with SessionLocal() as session:
+        await session.execute(delete(ChatRole).where(ChatRole.chat_id == CHAT))
+        await session.commit()
+
+
+async def _age(days: int) -> None:
+    """Make every stored link and wait that many days old."""
+    old = datetime.now(UTC) - timedelta(days=days)
+    async with SessionLocal() as session:
+        await session.execute(
+            update(VerificationToken).values(
+                created_at=old, expires_at=old + timedelta(minutes=10)
+            )
+        )
+        await session.execute(update(WaitingPerson).values(created_at=old))
+        await session.commit()
+
+
+async def _send_verify(app: MagicMock) -> str:
+    message = MagicMock()
+    message.reply_text = AsyncMock()
+    user = MagicMock(
+        id=USER, username="ann", first_name="Ann", last_name=None, language_code="en"
+    )
+    await handlers.start_command(
+        MagicMock(effective_user=user, message=message), MagicMock(application=app)
+    )
+    return message.reply_text.await_args.args[0]
+
+
+async def _listed() -> list[int]:
+    async with SessionLocal() as session:
+        return [person.user_id for person in await waiting_people(session, [CHAT])]
+
+
+# --- a request whose link was never used (spec-further:0) ------------------------
+
+
+async def test_a_request_whose_link_was_never_used_is_closed_at_14_days(file_db: None) -> None:
+    await _protect()
+    app = _bot_app()
+    await _ask_to_join(app, CHAT)
+    assert await _listed() == []
+    app.bot.send_message.reset_mock()
+
+    await _age(13)
+    assert await retention.close_old_requests(app) == 0
+    await _age(15)
+    assert await retention.close_old_requests(app) == 1
+
+    app.bot.decline_chat_join_request.assert_awaited_once_with(chat_id=CHAT, user_id=USER)
+    assert [chat for chat, text in _sent(app) if "timed out" in text] == [USER]
+
+
+async def test_verify_still_gives_a_link_after_7_days(file_db: None) -> None:
+    await _protect()
+    app = _bot_app()
+    await _ask_to_join(app, CHAT)
+    await _age(10)
+
+    assert "/verify?token=" in await _send_verify(app)
+
+
+async def test_a_wait_ended_by_a_verify_link_is_still_closed(file_db: None) -> None:
+    await _protect()
+    app = _bot_app()
+    app.bot.send_message = AsyncMock(side_effect=[RuntimeError("blocked"), None, None])
+    await _ask_to_join(app, CHAT)
+    assert await _listed() == [USER]
+    await _send_verify(app)
+    assert await _listed() == []
+
+    app.bot.send_message = AsyncMock()
+    await _age(15)
+
+    assert await retention.close_old_requests(app) == 1
+    app.bot.decline_chat_join_request.assert_awaited_once()
+
+
+async def test_a_rate_limited_request_is_closed_too(file_db: None) -> None:
+    await _protect()
+    async with SessionLocal() as session:
+        for _ in range(MAX_TOKENS_PER_USER_CHANNEL_PER_24H):
+            await create_token(session, USER, CHAT)
+    app = _bot_app()
+    await _ask_to_join(app, CHAT)
+    assert "too many" in _sent(app)[-1][1]
+
+    await _age(15)
+
+    assert await retention.close_old_requests(app) == 1
+
+
+async def test_a_sent_link_in_a_removed_chat_is_left_alone(file_db: None) -> None:
+    await _protect()
+    app = _bot_app()
+    await _ask_to_join(app, CHAT)
+    await _unprotect()
+    await _age(15)
+
+    assert await retention.close_old_requests(app) == 0
+    app.bot.decline_chat_join_request.assert_not_awaited()

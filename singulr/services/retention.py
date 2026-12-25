@@ -31,7 +31,13 @@ from singulr.services.markers import ALERT_MARK, LINK_OWED_MARK, is_logged_messa
 from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
 from singulr.services.reverification import MEMBER_STATUSES, STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
-from singulr.services.waiting import APPEAL, forget_announced, forget_waiting, utc
+from singulr.services.waiting import (
+    APPEAL,
+    LINK_SENT,
+    forget_announced,
+    forget_waiting,
+    utc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -335,6 +341,13 @@ async def close_old_requests(
 ) -> int:
     """Close the requests of everyone who has waited too long; returns how many."""
     cutoff = datetime.now(UTC) - timedelta(days=HELD_EXPIRY_DAYS)
+    from singulr.bot.handlers import _protected_chats
+
+    # A request that only has its link is left alone once the chat is not protected: it
+    # was never an admin's to decide, and the bot no longer acts there.
+    linked_only = or_(
+        WaitingPerson.kind != LINK_SENT, WaitingPerson.channel_id.in_(await _protected_chats())
+    )
     sources = (
         (
             Profile,
@@ -342,7 +355,11 @@ async def close_old_requests(
             [Profile.status == STATUS_HELD],
         ),
         # An appeal waits for its decision; there is no join request to close.
-        (WaitingPerson, WaitingPerson.created_at < cutoff, [WaitingPerson.kind != APPEAL]),
+        (
+            WaitingPerson,
+            WaitingPerson.created_at < cutoff,
+            [WaitingPerson.kind != APPEAL, linked_only],
+        ),
     )
     closed: set[tuple[int, int]] = set()
     for model, age, conditions in sources:

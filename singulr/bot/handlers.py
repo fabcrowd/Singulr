@@ -57,6 +57,7 @@ from singulr.models import (
     Profile,
     StylometryProfile,
     VerificationToken,
+    WaitingPerson,
 )
 from singulr.services.bans import TELEGRAM_BAN_REASON
 from singulr.services.bans import record_ban as persist_ban
@@ -92,9 +93,11 @@ from singulr.services.waiting import (
     HELD,
     LATE_REQUEST,
     LINK_NOT_SENT,
+    LINK_SENT,
     NOT_REMOVED,
     UNDECIDED,
     Waiting,
+    UNCHECKED,
     end_wait_for_link,
     mark_announced,
     record_waiting,
@@ -468,7 +471,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def _own_verification_chats(user_id: int) -> set[int]:
-    """Chats where this user asked to join recently, is still held or is to be checked again."""
+    """Chats where this user asked to join recently or has a request still open, is still
+    held or is to be checked again."""
     cutoff = datetime.now(UTC) - timedelta(days=VERIFY_RECENT_DAYS)
     async with SessionLocal() as session:
         recent = await session.scalars(
@@ -485,6 +489,13 @@ async def _own_verification_chats(user_id: int) -> set[int]:
             )
         )
         chats.update(channel_id or get_settings().channel_id for channel_id in waiting)
+        unchecked = await session.scalars(
+            select(WaitingPerson.channel_id).where(
+                WaitingPerson.telegram_user_id == user_id,
+                WaitingPerson.kind.in_(UNCHECKED),
+            )
+        )
+        chats.update(unchecked.all())
     # A record with no chat belongs to none when no primary chat is configured.
     return {chat for chat in chats if chat}
 
@@ -888,6 +899,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 chat_id=user.id,
                 text=_rate_limit_text(limit.retry_at),
             )
+            await _record_joiner(channel_id, user, LINK_SENT)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
             await _record_joiner(channel_id, user, LINK_NOT_SENT)
@@ -908,8 +920,9 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     try:
         await _send_link_dm(context.application, user.id, url, title)
-        # The link got through, so an earlier "no link" wait is over.
-        await remove_waiting(channel_id, user.id)
+        # An earlier "no link" wait is over. The request is kept so that it is closed
+        # if the link is never used.
+        await _record_joiner(channel_id, user, LINK_SENT)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not DM user %s: %s", user.id, exc)
         who = _person(user)
