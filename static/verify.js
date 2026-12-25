@@ -67,12 +67,10 @@ function showExpiredLink(detail) {
   if (used) {
     // The message already says what to do next.
     $("expired-instructions").textContent = "";
-  } else if (channelTitle) {
-    $("expired-instructions").textContent =
-      `Return to ${channelTitle} in Telegram and request to join again. The bot will send a new verification link to your DMs.`;
   } else {
+    // The join request is still open, so Telegram offers no second one.
     $("expired-instructions").textContent =
-      "Return to the channel in Telegram and request to join again. The bot will send a new verification link to your DMs.";
+      `To get a new link for ${channelTitle || "the channel"}, send /verify to the bot that sent you this link, in a private chat.`;
   }
 
   const link = $("channel-link");
@@ -98,7 +96,7 @@ const SUBMIT_SERVER_ERROR_MESSAGE =
   "Something went wrong on our side. Tap Continue to try again.";
 
 const OTHER_BROWSER_MESSAGE =
-  "This link was first opened in another browser. Go back to that browser and reload the page there, or ask to join the chat again in Telegram for a new link.";
+  "This link was first opened in another browser. Go back to that browser and reload the page there, or send /verify to the bot that sent you this link, in a private chat, to get a new link.";
 // The server's refusal codes, in words with a way out. A code is never shown.
 const SUBMIT_REFUSAL_MESSAGES = {
   challenge_invalid:
@@ -131,7 +129,7 @@ async function handlePrecheckFailure(res) {
   } else if (detail === "visitor_id_mismatch") {
     showError(OTHER_BROWSER_MESSAGE);
   } else {
-    showError("This page could not check your link. Reload it, or request to join again in Telegram.");
+    showError("This page could not check your link. Reload it, or send /verify to the bot that sent you this link, in a private chat, to get a new link.");
   }
   return true;
 }

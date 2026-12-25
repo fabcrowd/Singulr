@@ -84,7 +84,9 @@ router = APIRouter(prefix="/api", tags=["verify"], route_class=_NoEchoRoute)
 _chain = ChainClient()
 logger = logging.getLogger(__name__)
 
-LINK_USED_TEXT = "This link was already used. To get a new one, ask to join the chat again."
+LINK_USED_TEXT = (
+    "This link was already used. To get a new one, send /verify to the bot that sent you this link, in a private chat."
+)
 # Longest values a real page sends, with room to spare. Stored columns hold 128.
 MAX_ID_LENGTH = 128
 MAX_PROOF_LENGTH = 128

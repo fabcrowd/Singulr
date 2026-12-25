@@ -176,7 +176,7 @@ def test_expired_link(name, start_app, fake, web, row_name):
     page = context.new_page()
     assert a.open_link(page, old) == "expired"
     text = page.inner_text("#expired")
-    assert community.title in text and "request to join again" in text, text
+    assert community.title in text and "send /verify" in text, text
     assert page.get_attribute("#channel-link", "href").startswith("https://t.me/")
     page.close()
     a.observe(row_name, f"expired page: {text!r}. The first join request is still pending, and "
@@ -204,7 +204,7 @@ def test_reused_link(name, app, fake, web, row_name):
     assert again.shown == "expired", f"a used link showed {again.shown!r}: {again.text!r}"
     assert not again.sent, "a used link let the page submit again"
     said = again.text.lower()
-    assert "already used" in said and "ask to join the chat again" in said, again.text
+    assert "already used" in said and "send /verify" in said, again.text
     assert len(a.dms(fake, user)) == sent, a.dms(fake, user)
     a.assert_outcome(community, user, "ADMIT", "after reusing the link")
     a.observe(row_name, f"an admitted member who reopens the link reads: {again.text!r}")

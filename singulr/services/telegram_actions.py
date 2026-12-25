@@ -107,7 +107,8 @@ async def send_verification_dm(
     # HTML, with every value escaped: chat titles may hold any character.
     text = (
         f"Finish joining <b>{escape(channel_name, quote=False)}</b>:\n\n"
-        f'<a href="{escape(verify_url)}">Complete verification</a>'
+        f'<a href="{escape(verify_url)}">Complete verification</a>\n\n'
+        "If the link no longer works, send /verify to me here for a new one."
     )
     await app.bot.send_message(
         chat_id=user_id,

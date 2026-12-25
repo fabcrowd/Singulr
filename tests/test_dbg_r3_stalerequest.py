@@ -139,3 +139,70 @@ async def test_a_sent_link_in_a_removed_chat_is_left_alone(file_db: None) -> Non
 
     assert await retention.close_old_requests(app) == 0
     app.bot.decline_chat_join_request.assert_not_awaited()
+
+
+# --- dead-link texts (texts:0) ---------------------------------------------------
+
+
+async def test_the_link_dm_says_how_to_get_a_new_link(file_db: None) -> None:
+    await _protect()
+    app = _bot_app()
+    await _ask_to_join(app, CHAT)
+
+    assert "send /verify" in _sent(app)[-1][1]
+
+
+async def _submit_body(client: httpx.AsyncClient, token: str, **env: object) -> dict:
+    proof = await challenge_proof_for(client, token, visitor_id="vis-r3")
+    gaps = (130, 210, 170, 320, 150, 260, 190, 110, 240, 180)
+    keys, at = [], 0
+    for index in range(60):
+        at += gaps[index % len(gaps)] + (index * 37) % 97
+        keys.append({"key": "abcdefgh"[index % 8], "down": at, "up": at + 60 + index % 40})
+    return {
+        "token": token,
+        "visitor_id": "vis-r3",
+        "device_type": "desktop",
+        "typed_text": VERIFICATION_SENTENCE,
+        "keystrokes": keys,
+        "privacy_accepted": True,
+        "env_flags": {"plugins_count": 3, "languages_count": 2, **env},
+        "challenge_proof": proof,
+    }
+
+
+async def _new_token() -> str:
+    async with SessionLocal() as session:
+        return await create_token(session, USER, CHAT, join_display_name="Ann Lee")
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=ASGITransport(app=web), base_url="http://test")
+
+
+async def test_a_used_link_says_to_send_verify(file_db: None) -> None:
+    await _protect()
+    async with _client() as client:
+        body = await _submit_body(client, await _new_token())
+        assert (await client.post("/api/verify/submit", json=body)).status_code == 200
+        again = await client.post("/api/verify/submit", json=body)
+
+    assert again.json()["detail"]["code"] == "link_used"
+    assert "send /verify" in again.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        ("function showExpiredLink(", "\n}"),
+        ("const OTHER_BROWSER_MESSAGE", ";\n"),
+        ("async function handlePrecheckFailure(", "\n}"),
+    ],
+)
+def test_the_page_says_to_send_verify_for_a_dead_link(start: str, end: str) -> None:
+    script = (STATIC / "verify.js").read_text(encoding="utf-8")
+    part = script[script.index(start) :]
+    part = part[: part.index(end)]
+
+    assert "/verify" in part
+    assert "join again" not in part and "join the chat again" not in part
