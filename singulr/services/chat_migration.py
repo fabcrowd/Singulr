@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 
 from singulr import db
 from singulr.models import (
+    AppealClearance,
     AppealRecord,
     Ban,
     BanDeviceToken,
@@ -106,6 +107,7 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             Profile.channel_id,
             WaitingPerson.channel_id,
             Ban.channel_id,
+            AppealClearance.channel_id,
             MessageLog.channel_id,
             IPSession.channel_id,
             TypingPattern.channel_id,
@@ -227,6 +229,11 @@ async def _drop_duplicates(session: AsyncSession, old_id: int, new_id: int) -> N
         for goes in [ban_id for ban_id in rows if ban_id != stays]:
             await session.execute(
                 update(AppealRecord).where(AppealRecord.ban_id == goes).values(ban_id=stays)
+            )
+            await session.execute(
+                update(AppealClearance)
+                .where(AppealClearance.ban_id == goes)
+                .values(ban_id=stays)
             )
             await _move_remembered_tokens(session, goes, stays)
             await session.execute(delete(Ban).where(Ban.id == goes))

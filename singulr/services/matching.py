@@ -11,7 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanSeverity
-from singulr.models import Ban, BanDeviceToken, IPSession, Profile, VerificationToken
+from singulr.domain.chain_mapping import channel_id_to_chain
+from singulr.models import (
+    AppealClearance,
+    Ban,
+    BanDeviceToken,
+    IPSession,
+    Profile,
+    VerificationToken,
+)
 from singulr.services.automation_score import (
     compute_automation_signals,
     resolve_automation_outcome,
@@ -236,6 +244,107 @@ async def is_own_ban(session: AsyncSession, ban_id: int, channel_id: int) -> boo
     """True when the ban record belongs to this community."""
     found = await session.scalar(select(Ban.id).where(Ban.id == ban_id, *_own_ban(channel_id)))
     return found is not None
+
+
+async def record_clearance(
+    session: AsyncSession, *, telegram_user_id: int, channel_id: int, lifted: list[Ban]
+) -> None:
+    """After an approved appeal: remember which other accounts' bans it was about.
+
+    Those are the ones this chat made that R2 or R3 match on a device of a record just lifted:
+    its admins have no say over the operator's ban or a trusted chat's. The caller commits.
+    """
+    tokens = {ban.device_token_hash for ban in lifted if ban.device_token_hash}
+    tokens.update(
+        await session.scalars(
+            select(BanDeviceToken.device_token_hash).where(
+                BanDeviceToken.ban_id.in_([ban.id for ban in lifted])
+            )
+        )
+    )
+    remembering = select(BanDeviceToken.ban_id).where(BanDeviceToken.device_token_hash.in_(tokens))
+    devices = [
+        and_(Ban.fingerprint_hash == ban.fingerprint_hash, Ban.ip_hash == ban.ip_hash)
+        for ban in lifted
+        if ban.ip_hash
+    ]
+    covered = await session.scalars(
+        select(Ban.id).where(
+            or_(Ban.device_token_hash.in_(tokens), Ban.id.in_(remembering), *devices),
+            or_(Ban.telegram_user_id.is_(None), Ban.telegram_user_id != telegram_user_id),
+            Ban.status == "active",
+            Ban.channel_id == channel_id,
+        )
+    )
+    session.add_all(
+        AppealClearance(telegram_user_id=telegram_user_id, channel_id=channel_id, ban_id=ban_id)
+        for ban_id in covered
+    )
+
+
+async def _cleared_matches(
+    session: AsyncSession,
+    *,
+    telegram_user_id: int,
+    channel_id: int,
+    fingerprint_hash: str,
+    addresses: list[str],
+    device_token_hash: str | None,
+) -> list[int]:
+    """The cleared bans that R2 or R3 would match on this attempt."""
+    # Nearly every account has none: the bans and their browsers are then not read again.
+    cleared = (
+        AppealClearance.telegram_user_id == telegram_user_id,
+        AppealClearance.channel_id == channel_id,
+    )
+    if await session.scalar(select(AppealClearance.id).where(*cleared).limit(1)) is None:
+        return []
+    matches = [and_(Ban.fingerprint_hash == fingerprint_hash, Ban.ip_hash.in_(addresses))]
+    if device_token_hash:
+        remembering = select(BanDeviceToken.ban_id).where(
+            BanDeviceToken.device_token_hash == device_token_hash
+        )
+        matches += [Ban.device_token_hash == device_token_hash, Ban.id.in_(remembering)]
+    found = await session.scalars(
+        select(Ban.id)
+        .join(AppealClearance, AppealClearance.ban_id == Ban.id)
+        .where(
+            *cleared,
+            # Banned again since the admins decided: a new ban, which they have not seen.
+            Ban.banned_at <= AppealClearance.created_at,
+            Ban.status == "active",
+            or_(*matches),
+        )
+        .order_by(Ban.id)
+    )
+    return list(found)
+
+
+async def _only_cleared_chain_entries(
+    session: AsyncSession, chain: ChainClient, fingerprint_hash: str, cleared: list[int]
+) -> bool:
+    """True when every active registry entry for this fingerprint is of a cleared ban."""
+    written = {
+        channel_id_to_chain(channel)
+        for channel in await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.id.in_(cleared),
+                Ban.fingerprint_hash == fingerprint_hash,
+                Ban.chain_tx.is_not(None),
+            )
+        )
+    }
+    if not written:
+        return False
+    # The history is empty when it cannot be read, and holds only the last entries: the
+    # count shows whether all the active ones are there.
+    active_bans = (await chain.get_reputation(fingerprint_hash))["active_bans"]
+    active = [
+        entry
+        for entry in await chain.get_ban_history(fingerprint_hash)
+        if entry["status"] == "active"
+    ]
+    return len(active) == active_bans and all(entry["channel_id"] in written for entry in active)
 
 
 class Decision(str, Enum):
@@ -644,6 +753,25 @@ async def check_known_bad(
             matched_ban_id=ban_by_user.id,
         )
 
+    # An approved appeal: an R2 or R3 match with a ban it was about is a note, and that ban
+    # is left out of the rules below.
+    cleared: list[int] = []
+    if channel_id is not None:
+        cleared = await _cleared_matches(
+            session,
+            telegram_user_id=telegram_user_id,
+            channel_id=channel_id,
+            fingerprint_hash=fingerprint_hash,
+            addresses=addresses,
+            device_token_hash=device_token_hash,
+        )
+    if cleared:
+        active.append(Ban.id.not_in(cleared))
+        factors.append("cleared_on_appeal")
+        outcomes.append(
+            (Decision.FLAG, "Matches a ban that an approved appeal was about", cleared[0])
+        )
+
     # R2
     # Another community's bans that remember this browser; read with R2, used by R10.
     foreign_remembered: list[Ban] = []
@@ -794,7 +922,10 @@ async def check_known_bad(
             factors.append("chain_blacklist")
             factors.extend(await _network_origin_factors(chain, fingerprint_hash))
             # An own-community fingerprint ban is already decided by R4a/R4b.
-            if not ban_by_fp:
+            if not ban_by_fp and not (
+                cleared
+                and await _only_cleared_chain_entries(session, chain, fingerprint_hash, cleared)
+            ):
                 outcomes.append(
                     (foreign_decision, "Cross-channel network history requires review", None)
                 )

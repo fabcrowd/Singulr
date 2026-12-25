@@ -207,6 +207,7 @@ def truncate_fingerprint_hash(fingerprint_hash: str) -> str:
 _RISK_FACTOR_LABELS: dict[str, str] = {
     "exact_fingerprint_match": "Device fingerprint matches a banned user",
     "exact_device_token_match": "Browser device token matches a banned user",
+    "cleared_on_appeal": "Matches a ban that an approved appeal was about",
     "multi_account_fingerprint": "Another Telegram account already verified on this device",
     "ip_hash_match": "IP address matches an active ban",
     "device_profile_match": "Same kind of device as on a ban with this address",
