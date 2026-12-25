@@ -1103,7 +1103,7 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
             context.application,
             "IDENTITY_CHANGE",
             body=identity_change_body,
-            channel_id=channel_id,
+            channel_id=protected,
             user_id=user.id,
         )
 
