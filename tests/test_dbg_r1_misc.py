@@ -76,3 +76,20 @@ async def test_a_check_while_the_bot_is_down_stays_listed_as_held(
 
     assert body == {"decision": "unavailable"}
     assert await world.waiting() == {JOINER: "held"}
+
+
+# --- TRUSTED_CHANNEL_IDS ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value", ["-1001111111111;-1002222222222", "-1001111111111 -1002222222222", "@room"]
+)
+def test_a_malformed_trusted_list_stops_start_up(value: str) -> None:
+    with pytest.raises(ValidationError, match="TRUSTED_CHANNEL_IDS"):
+        Settings(trusted_channel_ids=value)
+
+
+def test_a_well_formed_trusted_list_is_read() -> None:
+    settings = Settings(trusted_channel_ids=" -100111, -100222, ")
+
+    assert settings.trusted_channel_id_list == [-100111, -100222]
