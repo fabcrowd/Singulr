@@ -12,8 +12,9 @@ from httpx import ASGITransport
 from sqlalchemy import select
 from telegram.error import Forbidden
 
-from singulr.bot.handlers import start_command
+from singulr.bot.handlers import on_verify_channel_callback, start_command
 from singulr.config import get_settings
+from singulr.copy.member import BANNED_DM
 from singulr.db import SessionLocal
 from singulr.main import app as web
 from singulr.models import Ban, ChatRole
@@ -91,6 +92,36 @@ async def test_a_banned_account_gets_no_link(file_db: None, command: str) -> Non
     assert "token=" not in reply
     assert "banned" in reply and "/appeal" in reply
     assert await _tokens() == 1
+
+
+@pytest.mark.parametrize("command", ["start", "verify"])
+async def test_a_banned_account_with_no_earlier_link_is_told(file_db: None, command: str) -> None:
+    await _ban()
+    app = _bot_app()
+    update = _command()
+
+    await start_command(update, SimpleNamespace(application=app, bot=app.bot))
+
+    assert _replies(update) == [BANNED_DM]
+    assert await _tokens() == 0
+
+
+async def test_a_banned_account_tapping_an_old_chat_button_is_told(file_db: None) -> None:
+    await _ban()
+    app = _bot_app()
+    query = SimpleNamespace(
+        data=f"verifych_{CHAT}",
+        from_user=_command().effective_user,
+        message=_command().message,
+        answer=AsyncMock(),
+    )
+
+    await on_verify_channel_callback(
+        SimpleNamespace(callback_query=query), SimpleNamespace(application=app, bot=app.bot)
+    )
+
+    query.message.reply_text.assert_awaited_once_with(BANNED_DM)
+    assert await _tokens() == 0
 
 
 async def test_a_banned_account_asking_to_join_is_told(file_db: None) -> None:

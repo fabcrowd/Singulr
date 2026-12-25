@@ -460,8 +460,14 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await ask_pending_setups(update.message, pending)
     if options:
         own = await _own_verification_chats(update.effective_user.id)
+        protected = [chat_id for chat_id, _ in options]
         options = [option for option in options if option[0] in own]
         if not options:
+            # A ban removes the waiting record, so a banned account can have nothing here.
+            for chat_id in protected:
+                if await _has_active_ban(update.effective_user.id, chat_id):
+                    await update.message.reply_text(BANNED_DM)
+                    return
             if not pending:
                 await update.message.reply_text(NOTHING_WAITING_TEXT)
             return
@@ -532,7 +538,8 @@ async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAU
     if not query.message:
         return
     if channel_id not in await _own_verification_chats(query.from_user.id):
-        await query.message.reply_text(NOTHING_WAITING_TEXT)
+        banned = await _has_active_ban(query.from_user.id, channel_id)
+        await query.message.reply_text(BANNED_DM if banned else NOTHING_WAITING_TEXT)
         return
     await _send_verify_link(context.application, query.message, query.from_user, channel_id)
 
