@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+import unicodedata
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -38,6 +39,18 @@ _CHUNK_RE = re.compile(r"[^\W_]+")
 _BOUNDARY_RE = re.compile(
     r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[^\W\d])(?=\d)|(?<=\d)(?=[^\W\d])"
 )
+_LATIN_RE = re.compile(r"[A-Za-z]")
+# Cyrillic, then Greek, letters that read as the Latin letter below them.
+_LOOK_ALIKES = str.maketrans(
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u043a\u043c\u0442\u0456\u0458\u0455\u0501\u051b\u051d\u04bb\u04cf"
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"
+    "\u03b1\u03bf\u03c1\u03bd\u03b9\u03ba"
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7",
+    "aeopcyxkmtijsdqwhl"
+    "ABEKMHOPCTYXIJS"
+    "aopvik"
+    "ABEZHIKMNOPTYX",
+)
 
 
 class SocialProfileProviderError(Exception):
@@ -66,6 +79,8 @@ class SocialProfileResult:
     soft_signals: list[str] = field(default_factory=list)
     summary: str = ""
     sources: list[str] = field(default_factory=list)
+    # A source could not answer: the rest of the result is partial.
+    source_failed: bool = False
 
 
 def result_to_cache_dict(result: SocialProfileResult) -> dict[str, Any]:
@@ -116,6 +131,7 @@ def merge_social_results(*results: SocialProfileResult) -> SocialProfileResult:
         soft_signals=soft,
         summary="; ".join(summaries),
         sources=sources,
+        source_failed=any(result.source_failed for result in results),
     )
 
 
@@ -126,12 +142,27 @@ class SocialProfileProvider(Protocol):
         """Return social profile scoring for verify decisions."""
 
 
+def _fold_mixed(match: re.Match[str]) -> str:
+    """A word with a Latin letter in it, read as Latin; any other word unchanged."""
+    word = match.group()
+    return word.translate(_LOOK_ALIKES) if _LATIN_RE.search(word) else word
+
+
+def _spellings(text: str) -> set[str]:
+    """The text as written and as it looks to a reader."""
+    compatible = unicodedata.normalize("NFKC", text)
+    visible = "".join(char for char in compatible if unicodedata.category(char) != "Cf")
+    # An invisible character can stand between two words or inside one, so both readings count.
+    return {text, *(_CHUNK_RE.sub(_fold_mixed, form) for form in (compatible, visible))}
+
+
 def _words(value: str | None) -> set[str]:
     """Lowercase whole words, also split on case and digit boundaries."""
     words: set[str] = set()
-    for chunk in _CHUNK_RE.findall(value or ""):
-        words.add(chunk.lower())
-        words.update(part.lower() for part in _BOUNDARY_RE.split(chunk) if part)
+    for text in _spellings(value or ""):
+        for chunk in _CHUNK_RE.findall(text):
+            words.add(chunk.lower())
+            words.update(part.lower() for part in _BOUNDARY_RE.split(chunk) if part)
     return words
 
 
@@ -218,7 +249,7 @@ class CompositeSocialProfileProvider:
         self._providers = providers
 
     async def analyze(self, ctx: SocialProfileContext) -> SocialProfileResult:
-        """Merge all provider results; raise when every provider fails."""
+        """Merge all provider results, marking a partial one; raise when every provider fails."""
         if not self._providers:
             return SocialProfileResult()
         merged = SocialProfileResult()
@@ -233,7 +264,9 @@ class CompositeSocialProfileProvider:
                 errors += 1
         if errors == len(self._providers):
             raise SocialProfileProviderError("all social providers failed")
-        return merged
+        # The profile rules cannot fail, so the all-failed case above never covers a broken
+        # blocklist or service by itself.
+        return replace(merged, source_failed=True) if errors else merged
 
 
 def get_composite_provider(policy: EffectivePolicy | None = None) -> CompositeSocialProfileProvider:
@@ -344,7 +377,7 @@ async def analyze_social_profile(
         )
         if policy.social_api_fail_mode == "fail_closed":
             raise
-        return SocialProfileResult(summary="Social check unavailable")
+        return SocialProfileResult(summary="Social check unavailable", source_failed=True)
 
     duration_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
@@ -354,7 +387,7 @@ async def analyze_social_profile(
         ctx.telegram_user_id,
     )
 
-    if token_row is not None:
+    if token_row is not None and not result.source_failed:
         token_row.social_profile_cache = result_to_cache_dict(result)
         token_row.social_analyzed_at = datetime.now(UTC)
         await session.flush()

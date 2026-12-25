@@ -13,6 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import MessageEntityType
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
@@ -232,24 +233,30 @@ async def _join_setup_reply(
     return _prompt_text(title), role_keyboard(chat_id)
 
 
-def apply_role_to_settings(role: str, chat_id: int) -> None:
-    """Fill the global settings fallback when it is still unset (first tenant)."""
+def apply_role_to_settings(
+    role: str, chat_id: int, attached_channel_id: int | None = None
+) -> bool:
+    """Fill the primary chat's global fallback when it is still unset. True when filled."""
     attr = _ROLE_SETTINGS_ATTR.get(role)
-    if attr and not getattr(get_settings(), attr):
-        setattr(get_settings(), attr, chat_id)
+    settings = get_settings()
+    # The fallback serves the primary chat, so another community's chat must not fill it.
+    # A row attached to nothing predates attachments and belongs to the primary.
+    if attached_channel_id and attached_channel_id != settings.channel_id:
+        return False
+    if not attr or getattr(settings, attr):
+        return False
+    setattr(settings, attr, chat_id)
+    return True
 
 
 async def load_chat_roles_into_settings() -> None:
     """At startup, fill settings gaps from DB role assignments (env vars win)."""
-    settings = get_settings()
     async with SessionLocal() as session:
         rows = (
             await session.scalars(select(ChatRole).where(ChatRole.role != ROLE_PENDING))
         ).all()
     for row in rows:
-        attr = _ROLE_SETTINGS_ATTR.get(row.role)
-        if attr and not getattr(settings, attr):
-            setattr(settings, attr, row.chat_id)
+        if apply_role_to_settings(row.role, row.chat_id, row.attached_channel_id):
             logger.info("Chat role %s -> %s loaded from DB", row.role, row.chat_id)
 
 
@@ -523,19 +530,27 @@ async def _user_administers_chat(bot, chat_id: int, user_id: int) -> bool:
 
 
 async def _bot_is_active_in_chat(bot, chat_id: int) -> bool:
-    """True when the bot is still a member/administrator of the chat."""
+    """False only when Telegram says the bot is no longer in the chat."""
     try:
         me = await bot.get_me()
         member = await bot.get_chat_member(chat_id, me.id)
-    except Exception:  # noqa: BLE001
+    except Forbidden:
         return False
+    except BadRequest as exc:
+        return "chat not found" not in str(exc).lower()
+    except Exception as exc:  # noqa: BLE001 — a passing error must not delete an install
+        logger.info("Could not check my membership of %s: %s", chat_id, exc)
+        return True
     return member.status not in _DEPARTED_STATUSES
 
 
-async def reconcile_stale_installs(bot) -> list[str]:
-    """Remove DB rows for chats the bot no longer belongs to. Returns purged titles."""
+async def reconcile_stale_installs(bot, user_id: int) -> list[str]:
+    """Remove this user's rows for chats the bot no longer belongs to. Returns purged titles."""
+    # Only their own: anyone may send /setup, and the titles are shown to the sender.
     async with SessionLocal() as session:
-        rows = (await session.scalars(select(ChatRole))).all()
+        rows = (
+            await session.scalars(select(ChatRole).where(ChatRole.assigned_by == user_id))
+        ).all()
     purged_titles: list[str] = []
     checked: set[int] = set()
     for row in rows:
@@ -568,7 +583,7 @@ async def user_can_remove_channel_install(
 
 async def setup_rows_for_user(bot, user_id: int) -> tuple[list[ChatRole], list[str]]:
     """ChatRole rows visible in this user's /setup status."""
-    purged_titles = await reconcile_stale_installs(bot)
+    purged_titles = await reconcile_stale_installs(bot, user_id)
     # A membership check can be the call that reveals a group's upgrade to a supergroup.
     # The rows read before it then name a chat id that no longer exists, so read again.
     for _attempt in range(2):
@@ -949,9 +964,21 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         if not row:
+            # Skip dropped the row but left the buttons; rights depend on the chat type.
+            try:
+                chat = await context.bot.get_chat(chat_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not read chat %s: %s", chat_id, exc)
+                if query.message:
+                    await query.message.reply_text(
+                        "I could not read that chat just now. Tap the button again."
+                    )
+                return
             row = ChatRole(
                 chat_id=chat_id,
                 role=ROLE_PENDING,
+                title=chat.title or "",
+                chat_type=chat.type,
                 assigned_by=query.from_user.id if query.from_user else 0,
             )
             session.add(row)
@@ -1001,7 +1028,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
         channel = channels[0]
         await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
-        apply_role_to_settings(role, chat_id)
+        apply_role_to_settings(role, chat_id, channel.chat_id)
         if query.message:
             await query.message.reply_text(_attached_text(role, channel, title))
 
@@ -1045,7 +1072,7 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
         await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
         await session.commit()
-        apply_role_to_settings(role, chat_id)
+        apply_role_to_settings(role, chat_id, channel_id)
         if query.message:
             await query.message.reply_text(_attached_text(role, channel, title))
 

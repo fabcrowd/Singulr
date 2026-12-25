@@ -10,7 +10,7 @@ from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 
@@ -88,6 +88,7 @@ from singulr.services.waiting import (
     NOT_REMOVED,
     UNDECIDED,
     Waiting,
+    end_wait_for_link,
     mark_announced,
     record_waiting,
     remove_waiting,
@@ -101,6 +102,7 @@ from singulr.services.reverification import (
     STATUS_APPROVED,
     STATUS_HELD,
     STATUS_LEFT,
+    STATUS_REVERIFICATION_REQUIRED,
     require_reverification,
 )
 from singulr.services.social_profile import SocialProfileContext, analyze_social_profile
@@ -130,6 +132,9 @@ STALE_ALERT_DELAY_SECONDS = 20
 _STALE_HEADING_ROOM = 500
 NO_RECORD_TEXT = "I have no record of that person in this chat."
 HELD_SHOWN = 10
+BAN_HISTORY_SHOWN = 10
+# Seconds between the membership reads that follow a failed approval.
+ADMIT_CHECK_DELAYS = (1, 3)
 HELD_WRONG_PLACE_TEXT = "Send /held in the alerts chat or in a private chat with me."
 _STALE_KEY = "stale_join_requests"
 _STALE_JOB_KEY = "stale_join_jobs"
@@ -172,7 +177,8 @@ async def _ban_history_for_fingerprint(
 ) -> str | None:
     """Ban history for one community's admin cards.
 
-    Its own bans (and the operator's and trusted chats') are listed in full. Other
+    Its own bans (and the operator's and trusted chats') are listed, the newest
+    BAN_HISTORY_SHOWN of them: one Telegram message cannot hold an unlimited list. Other
     communities' shared bans are only counted, by category.
     """
     if not fingerprint_hash:
@@ -188,7 +194,10 @@ async def _ban_history_for_fingerprint(
         for ban in rows
         if ban.channel_id not in own_ids and ban.shared and ban.status == BAN_STATUS_ACTIVE
     ]
-    lines = [format_ban_history_list(own)] if own else []
+    own.sort(key=lambda ban: (ban.banned_at, ban.id))
+    lines = [format_ban_history_list(own[-BAN_HISTORY_SHOWN:])] if own else []
+    if len(own) > BAN_HISTORY_SHOWN:
+        lines.append(f"and {len(own) - BAN_HISTORY_SHOWN} more")
     if others:
         count = len({ban.channel_id for ban in others})
         categories = ", ".join(sorted({ban.category.replace("_", " ") for ban in others}))
@@ -245,16 +254,42 @@ async def _admit_and_tell(
         logger.info("Could not check before approving %s: %s", user_id, exc)
         present = False
     if present:
-        await grant_access(app, channel_id, user_id)
+        await _grant_and_confirm(app, channel_id, user_id)
         link = {"channel_id": channel_id} if link_in_dm else {}
         await notify_user_result(app, user_id, approved=True, **link)
         return
     await notify_letting_in(app, channel_id, user_id, by_admin=by_admin, with_link=link_in_dm)
     try:
-        await grant_access(app, channel_id, user_id)
+        await _grant_and_confirm(app, channel_id, user_id)
     except TelegramError:
         await notify_admit_failed(app, user_id)
         raise
+
+
+async def _grant_and_confirm(app: Application, channel_id: int, user_id: int) -> None:
+    """Admit the user; a failure counts only when the chat does not show them.
+
+    The approval may have taken effect while its reply, or the read after it, was lost.
+    Recording that person as held would leave a member unlinked and offered for a ban.
+    """
+    try:
+        await grant_access(app, channel_id, user_id)
+    except TelegramError as exc:
+        for delay in (*ADMIT_CHECK_DELAYS, None):
+            try:
+                if await is_in_chat(app, channel_id, user_id):
+                    logger.info("User %s is in %s despite: %s", user_id, channel_id, exc)
+                    return
+                break
+            except BadRequest:  # a subclass of NetworkError that a retry does not help
+                break
+            except NetworkError:
+                if delay is None:
+                    break
+                await asyncio.sleep(delay)
+            except TelegramError:
+                break
+        raise exc
 
 
 async def _approve_held_profiles(channel_id: int, user_id: int) -> None:
@@ -340,19 +375,39 @@ async def _mark_missed_departure(channel_id: int, user_id: int) -> None:
         await session.commit()
 
 
-async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
+async def _join_facts(app: Application, user, channel_id: int) -> dict:
+    """What a link records about the account, for the profile check and the admin cards."""
+    title = await get_channel_title(app, channel_id)
+    display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
+    has_profile_photo: bool | None = None
+    try:
+        photos = await app.bot.get_user_profile_photos(user.id, limit=1)
+        has_profile_photo = photos.total_count > 0
+    except Exception as exc:  # noqa: BLE001 — enrichment must not block joining
+        logger.info("Could not inspect profile photo for %s: %s", user.id, exc)
+    return {
+        "join_username": user.username,
+        "join_display_name": display_name or None,
+        "join_language_code": user.language_code,
+        "join_has_profile_photo": has_profile_photo,
+        "join_channel_title": title,
+    }
+
+
+async def _send_verify_link(app: Application, message, user, channel_id: int) -> None:
     """Create a verification token and reply with the verify URL."""
     settings = get_settings()
+    facts = await _join_facts(app, user, channel_id)
     try:
         async with SessionLocal() as session:
-            token = await create_token(session, user_id, channel_id)
+            token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as exc:
         await message.reply_text(_rate_limit_text(exc.retry_at))
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
     # The link got through, so an earlier "no link" wait is over.
-    await remove_waiting(channel_id, user_id)
+    await end_wait_for_link(channel_id, user.id)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -390,11 +445,13 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             reply_markup=keyboard,
         )
         return
-    await _send_verify_link(update.message, update.effective_user.id, options[0][0])
+    await _send_verify_link(
+        context.application, update.message, update.effective_user, options[0][0]
+    )
 
 
 async def _own_verification_chats(user_id: int) -> set[int]:
-    """Chats where this user asked to join recently or is still held."""
+    """Chats where this user asked to join recently, is still held or is to be checked again."""
     cutoff = datetime.now(UTC) - timedelta(days=VERIFY_RECENT_DAYS)
     async with SessionLocal() as session:
         recent = await session.scalars(
@@ -404,12 +461,13 @@ async def _own_verification_chats(user_id: int) -> set[int]:
             )
         )
         chats = set(recent.all())
-        held = await session.scalars(
+        waiting = await session.scalars(
             select(Profile.channel_id).where(
-                Profile.telegram_user_id == user_id, Profile.status == STATUS_HELD
+                Profile.telegram_user_id == user_id,
+                Profile.status.in_((STATUS_HELD, STATUS_REVERIFICATION_REQUIRED)),
             )
         )
-        chats.update(channel_id or get_settings().channel_id for channel_id in held)
+        chats.update(channel_id or get_settings().channel_id for channel_id in waiting)
     # A record with no chat belongs to none when no primary chat is configured.
     return {chat for chat in chats if chat}
 
@@ -429,7 +487,7 @@ async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAU
     if channel_id not in await _own_verification_chats(query.from_user.id):
         await query.message.reply_text(NOTHING_WAITING_TEXT)
         return
-    await _send_verify_link(query.message, query.from_user.id, channel_id)
+    await _send_verify_link(context.application, query.message, query.from_user, channel_id)
 
 
 def _is_bot_admin(user_id: int) -> bool:
@@ -461,7 +519,7 @@ async def reverify_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     await update.message.reply_text(
         f"User {target_user_id} flagged for reverification. "
-        "They will receive a new verify link on their next join request."
+        "I have not messaged them. Ask them to send me /verify to get a link."
     )
 
 
@@ -782,16 +840,8 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _queue_stale_request(context.application, channel_id, user)
         return
 
-    title = await get_channel_title(context.application, channel_id)
-    display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
-    has_profile_photo: bool | None = None
-    try:
-        photos = await context.application.bot.get_user_profile_photos(
-            user.id, limit=1
-        )
-        has_profile_photo = photos.total_count > 0
-    except Exception as exc:  # noqa: BLE001 — enrichment must not block joining
-        logger.info("Could not inspect profile photo for %s: %s", user.id, exc)
+    facts = await _join_facts(context.application, user, channel_id)
+    title = facts["join_channel_title"]
 
     velocity = record_join_request(channel_id)
     if velocity.burst_started:
@@ -808,16 +858,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     try:
         async with SessionLocal() as session:
-            token = await create_token(
-                session,
-                user.id,
-                channel_id,
-                join_username=user.username,
-                join_display_name=display_name or None,
-                join_language_code=user.language_code,
-                join_has_profile_photo=has_profile_photo,
-                join_channel_title=title,
-            )
+            token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as limit:
         try:
             await context.application.bot.send_message(
@@ -961,7 +1002,7 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         row = await session.get(StylometryProfile, user.id)
         if row:
             vectors = [row.feature_vector, features]
-            row.feature_vector = merge_feature_vectors(vectors)
+            row.feature_vector = merge_feature_vectors(vectors, [row.message_count, 1])
             row.message_count += 1
         else:
             session.add(
@@ -1022,13 +1063,23 @@ async def no_record_text(channel_id: int) -> str:
     return NO_RECORD_TEXT
 
 
+async def _confirm_to_admin(query, text: str) -> None:
+    """Answer the admin; a refused or lost answer does not stop the steps after it."""
+    if not query.message:
+        return
+    try:
+        await query.message.reply_text(text)
+    except TelegramError as exc:
+        logger.warning("Could not answer an admin button: %s", exc)
+
+
 async def _remove_banned(query, app: Application, channel_id: int, user_id: int) -> bool:
     """Remove someone whose ban is recorded; when Telegram refuses, say so to the admin."""
     refused = await _removal_refusal(app, channel_id, user_id, tap_again=True)
     if refused is None:
         await remove_waiting(channel_id, user_id)
-    elif query.message:
-        await query.message.reply_text(refused)
+    else:
+        await _confirm_to_admin(query, refused)
     return refused is None
 
 
@@ -1251,10 +1302,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         if not removed:
             await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
-        elif query.message:
-            await query.message.reply_text(
-                f"User {user_id} denied and banned from the channel."
-            )
+        else:
+            await _confirm_to_admin(query, f"User {user_id} denied and banned from the channel.")
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)
     elif data.startswith("details_"):
@@ -1320,7 +1369,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             social_sources=social_sources,
         )
         if query.message:
-            await query.message.reply_text(body)
+            # Telegram counts UTF-16 units and refuses a longer message outright.
+            units = body.encode("utf-16-le")[: 2 * MAX_MESSAGE_LENGTH]
+            await query.message.reply_text(units.decode("utf-16-le", "ignore"))
     elif data.startswith("ban_sev_"):
         step = parse_severity_step(data)
         if step is None:
@@ -1351,11 +1402,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         await notify_user_result(context.application, user_id, approved=False)
-        if removed and query.message:
+        if removed:
             cat_label = category.value.replace("_", " ").title()
-            await query.message.reply_text(
+            await _confirm_to_admin(
+                query,
                 f"User {user_id} permanently banned.\n"
-                f"Violation: {cat_label} ({severity.value})."
+                f"Violation: {cat_label} ({severity.value}).",
             )
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)

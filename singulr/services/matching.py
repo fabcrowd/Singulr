@@ -735,10 +735,10 @@ async def check_known_bad(
 
     # R10
     if own:
-        identifiers = [
-            Ban.telegram_user_id == telegram_user_id,
-            Ban.fingerprint_hash == fingerprint_hash,
-        ]
+        identifiers = [Ban.telegram_user_id == telegram_user_id]
+        # Many people share the fallback id, so it matches no other community's ban.
+        if not fingerprint_weak:
+            identifiers.append(Ban.fingerprint_hash == fingerprint_hash)
         if device_token_hash:
             identifiers.append(Ban.device_token_hash == device_token_hash)
         foreign_ban = await session.scalar(
@@ -813,12 +813,15 @@ async def check_known_bad(
             # A phone that members here share is common: the attempts decide nothing.
             if fp_member is None:
                 fp_member = await session.scalar(member_with_fp) is not None
-            if fp_member:
-                attempt_count = 0
-            elif (
-                attempt_count >= get_settings().attempt_escalation_threshold
-                and attempt_channels >= 2
+            # Below the R10 threshold they add no score either: other communities
+            # change an outcome here only through R10.
+            if (
+                fp_member
+                or attempt_count < get_settings().attempt_escalation_threshold
+                or attempt_channels < 2
             ):
+                attempt_count = 0
+            else:
                 outcomes.append(
                     (
                         foreign_decision,
@@ -980,6 +983,10 @@ async def check_known_bad(
         outcomes.append((Decision.PENDING, "Social profile check unavailable", None))
 
     if social is not None:
+        if social.source_failed:
+            factors.append("social_provider_error")
+            if effective_policy.social_api_fail_mode == "fail_closed":
+                outcomes.append((Decision.PENDING, "Social profile check unavailable", None))
         # R11
         hard = next(
             (c for c in social.hard_categories if c in effective_policy.instant_ban_categories),

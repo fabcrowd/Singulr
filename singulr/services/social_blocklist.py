@@ -28,17 +28,31 @@ class BlocklistEntry:
 def load_blocklist(path: str | Path) -> dict[int, BlocklistEntry]:
     """Load blocklist JSON into a user-id index."""
     file_path = Path(path)
-    if not file_path.is_file():
-        raise SocialProfileProviderError(f"blocklist file not found: {file_path}")
-    raw = json.loads(file_path.read_text(encoding="utf-8"))
-    entries: dict[int, BlocklistEntry] = {}
-    for item in raw.get("entries", []):
-        user_id = int(item["telegram_user_id"])
-        entries[user_id] = BlocklistEntry(
-            telegram_user_id=user_id,
-            category=str(item.get("category", "other")),
-            reason=str(item.get("reason", "")),
-        )
+    try:
+        if not file_path.is_file():
+            raise FileNotFoundError("file not found")
+        # utf-8-sig: Windows editors and PowerShell 5.1 save with a byte order mark.
+        raw = json.loads(file_path.read_text(encoding="utf-8-sig"))
+        items = raw.get("entries")
+        # A mistyped or missing key must not read as an empty list: that admits everyone listed.
+        if not isinstance(items, list):
+            raise ValueError("expected an object with an 'entries' list")
+        entries: dict[int, BlocklistEntry] = {}
+        for number, item in enumerate(items, 1):
+            try:
+                user_id = int(item["telegram_user_id"])
+                entries[user_id] = BlocklistEntry(
+                    telegram_user_id=user_id,
+                    category=str(item.get("category", "other")),
+                    reason=str(item.get("reason", "")),
+                )
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                logger.error("blocklist %s: entry %s is skipped (%r)", file_path, number, exc)
+        if items and not entries:
+            raise ValueError("no entry can be read")
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        logger.error("blocklist %s cannot be loaded: %s", file_path, exc)
+        raise SocialProfileProviderError(f"blocklist cannot be loaded: {file_path}") from exc
     return entries
 
 
