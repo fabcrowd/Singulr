@@ -647,6 +647,7 @@ _NEEDS_A_PERSON = frozenset(
         "STALE_JOIN_REQUESTS",
         "WATCHER_MATCH",
         "APPEAL",
+        "UNBAN_FAILED",
     }
 )
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
@@ -1162,6 +1163,22 @@ async def log_to_ops_channel(
     )
 
 
+async def alert_failed_unbans(app: Application, failed: dict[int, list[int]]) -> None:
+    """Tell each chat's admins which refused accounts are still banned there."""
+    for channel_id, user_ids in failed.items():
+        who = ", ".join(str(user_id) for user_id in user_ids)
+        await log_to_ops_channel(
+            app,
+            "UNBAN_FAILED",
+            channel_id=channel_id,
+            body=(
+                f"User ID {who}: refused only because of a ban that is now lifted, but I "
+                "could not unban them. Check that I am an admin with the Ban Users right, then "
+                "remove them from this chat's Removed users list."
+            ),
+        )
+
+
 def build_alert_card(
     event_type: str,
     *,
@@ -1190,6 +1207,7 @@ def build_alert_card(
         "STALE_JOIN_REQUESTS": "⏳ JOIN REQUESTS WAITING — action required",
         "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
         "APPEAL": "✋ APPEAL — action required",
+        "UNBAN_FAILED": "⚠️ STILL BANNED — action required",
     }.get(event_type, event_type)
     message_body = _build_log_body(
         event_type,

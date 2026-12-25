@@ -40,6 +40,7 @@ from singulr.services.reinstatement import (
     predates,
 )
 from singulr.services.telegram_actions import (
+    alert_failed_unbans,
     build_alert_card,
     get_channel_title,
     log_to_ops_channel,
@@ -356,9 +357,10 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
         await session.commit()
         await _lift_refusals(app, session, chain, user_id, channel_id)
-        await lift_derived_refusals(
+        failed = await lift_derived_refusals(
             session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]]
         )
+    await alert_failed_unbans(app, failed)
     await _tell(
         app,
         user_id,

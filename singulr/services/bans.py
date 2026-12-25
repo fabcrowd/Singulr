@@ -480,9 +480,10 @@ async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
 
 async def lift_derived_refusals(
     session: AsyncSession, chain: ChainClient, bot, ban_ids: list[int]
-) -> list[int]:
-    """Lift the refusals that only the bans just lifted caused; returns the chats that failed.
+) -> dict[int, list[int]]:
+    """Lift the refusals that only the bans just lifted caused.
 
+    Returns the accounts it could not unban, by chat.
     ``ban_ids`` may name records that were not lifted: those are passed over. Without a bot
     (it is not running), or when Telegram refuses the unban, a record stays.
     """
@@ -492,7 +493,7 @@ async def lift_derived_refusals(
             select(Ban).where(Ban.id.in_(ban_ids), Ban.status == BAN_STATUS_OVERTURNED)
         )
     )
-    failed: set[int] = set()
+    failed: dict[int, list[int]] = {}
     done: set[tuple[int, int]] = set()
     # A lifted refusal can itself have caused another, so it joins the list.
     for source in lifted:
@@ -519,7 +520,7 @@ async def lift_derived_refusals(
             # No connection is held while Telegram is called.
             await session.commit()
             if bot is None:
-                failed.add(channel_id)
+                failed.setdefault(channel_id, []).append(user_id)
                 continue
             try:
                 await bot.unban_chat_member(
@@ -527,7 +528,7 @@ async def lift_derived_refusals(
                 )
             except TelegramError as exc:
                 logger.warning("Could not unban %s in %s: %s", user_id, channel_id, exc)
-                failed.add(channel_id)
+                failed.setdefault(channel_id, []).append(user_id)
                 continue
             own = list(
                 await session.scalars(
@@ -545,5 +546,5 @@ async def lift_derived_refusals(
             await session.commit()
             lifted.extend(own)
     await session.commit()
-    return sorted(failed)
+    return failed
 

@@ -304,6 +304,27 @@ async def test_a_refusal_stays_when_telegram_refuses_the_unban(file_db, bot, mon
     assert await _bans() == [(ALICE, "overturned"), (BROTHER, "active")]
 
 
+@pytest.mark.parametrize("unban", [_unban_in_telegram, _unban_on_appeal_card])
+async def test_admins_are_told_when_the_refusal_could_not_be_lifted(
+    file_db, bot, monkeypatch, unban  # noqa: F811
+) -> None:
+    async def refuse(chat_id, user_id, **kwargs):
+        if user_id == BROTHER:
+            raise TelegramError("not enough rights")
+
+    bot.bot.unban_chat_member = AsyncMock(side_effect=refuse)
+    alerts = AsyncMock()
+    async with _client() as client:
+        await _relative_tried_during_the_ban(client)
+    monkeypatch.setattr("singulr.services.telegram_actions.log_to_ops_channel", alerts)
+
+    await unban(bot, monkeypatch)
+
+    told = [c for c in alerts.await_args_list if c.args[1] == "UNBAN_FAILED"]
+    assert [c.kwargs["channel_id"] for c in told] == [CHAT]
+    assert str(BROTHER) in told[0].kwargs["body"]
+
+
 # role-rival-admin:1
 
 GONE = -1002000000002

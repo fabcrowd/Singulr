@@ -72,6 +72,7 @@ from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.retention import RETENTION_INTERVAL_SECONDS, run_close_old_requests_job
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
+    alert_failed_unbans,
     ban_member,
     build_alert_card,
     forget_held_digest,
@@ -1766,7 +1767,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             chain = ChainClient()
             for ban_id in ban_ids:
                 await local_unban(session, chain, ban_id=ban_id, by_chat_admin=True)
-            await lift_derived_refusals(session, chain, context.bot, list(ban_ids))
+            failed = await lift_derived_refusals(session, chain, context.bot, list(ban_ids))
+            await alert_failed_unbans(context.application, failed)
     # Let in through Telegram itself: a member, unless this community still bans them.
     if joined and not await _has_active_ban(user_id, channel_id):
         await _approve_held_profiles(channel_id, user_id)
