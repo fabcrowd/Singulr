@@ -96,6 +96,11 @@ async def _apply_schema_patches(conn) -> None:
             # profiles: drop old single-user unique constraint. Dropping takes an exclusive
             # lock even when there is nothing to drop, so the catalog is asked first.
             _drop_profiles_constraint("profiles_telegram_user_id_key"),
+            # The first schema's key was a unique index, not a constraint. It is made again
+            # below, not unique.
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = "
+            "to_regclass('ix_profiles_telegram_user_id') AND indisunique) THEN "
+            "DROP INDEX ix_profiles_telegram_user_id; END IF; END $$",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS held_at TIMESTAMPTZ",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS announced_at TIMESTAMPTZ",
@@ -168,6 +173,7 @@ async def _apply_schema_patches(conn) -> None:
         for statement in statements:
             await conn.execute(text(statement))
         await _create_cleanup_indexes(conn)
+        await _create_model_indexes(conn)
         return
 
     if dialect != "sqlite":
@@ -346,6 +352,14 @@ async def _apply_schema_patches(conn) -> None:
 
     # --- Indexes for the daily clean-up (services/retention.py) ------------------
     await _create_cleanup_indexes(conn)
+    await _create_model_indexes(conn)
+
+
+async def _create_model_indexes(conn) -> None:
+    """Make the indexes a table from an older version lacks; create_all skips existing tables."""
+    for table in Base.metadata.sorted_tables:
+        for index in sorted(table.indexes, key=lambda index: index.name):
+            await conn.execute(CreateIndex(index, if_not_exists=True))
 
 
 _CLEANUP_INDEXES = (

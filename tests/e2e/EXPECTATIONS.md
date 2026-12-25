@@ -118,6 +118,7 @@ Further rules:
 - A member whose name or username changed is reported to the log chat of their community the next time they write, in the protected chat or in its linked discussion group, once for each change.
 - Removing old messages keeps the newest one of each person in each chat, so the watcher still knows where a writer wrote.
 - A discussion group that is linked to a protected channel, or replaced, while the bot runs is watched within 5 minutes, without a restart.
+- After an update the database has the same unique keys and indexes as a new install's, on SQLite and on Postgres, and no stored row is lost. A database made by the first version then takes a second record for a person, for another device type or another chat.
 - An edit of a message is not another message: the watcher neither counts nor profiles it.
 - A confirmation to the admin that Telegram refuses or loses after Deny & Ban or Ban does not stop what follows: a person who could not be removed stays listed, and the linked accounts are still listed.
 - An approval that reports a failure is checked against the chat: the membership is read again, with a retry when the network fails or Telegram asks to wait (a flood wait of up to 5 seconds is waited out before the next read). If Telegram shows the person in the chat, they are admitted (only the reply was lost). The membership read made before an approval waits out a flood wait of up to 5 seconds too, at most twice, so the approval is still made.
