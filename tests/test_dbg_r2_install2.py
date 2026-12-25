@@ -201,3 +201,27 @@ async def test_protect_makes_the_tapping_admin_the_installer(app_db, chats) -> N
 
     row = await _get(CHAT_A)
     assert (row.role, row.assigned_by) == ("channel", ADMIN)
+
+
+# --- an anonymous administrator who mentions the bot ----------------------------
+
+
+async def test_an_anonymous_admins_mention_is_answered(app_db, monkeypatch) -> None:
+    app, calls = await fake.built_app(monkeypatch)
+    group = {"id": fake.GROUP, "type": "supergroup", "title": "t"}
+    message = {
+        "message_id": 9,
+        "date": int(time.time()),
+        "chat": group,
+        "from": {"id": 1087968824, "is_bot": True, "first_name": "Group"},
+        "sender_chat": group,
+        "text": "@bot setup",
+        "entities": [{"type": "mention", "offset": 0, "length": 4}],
+    }
+    calls.clear()
+
+    await app.process_update(Update.de_json({"update_id": 90, "message": message}, app.bot))
+    await app.shutdown()
+
+    assert calls.to(fake.GROUP) == ["sendMessage"]
+    assert await _get(fake.GROUP) is None

@@ -171,3 +171,4 @@ Further rules:
 | X26 | `/reset` cannot remove one of the admin's installs (the admin check fails at that moment) | only the removed chats are listed as reset; each other chat is named as not removed, with "send /reset again", and keeps its setup |
 | X27 | An admin taps Alerts group and then Log chat for the same chat, or the other way round | the chat takes the new role, and the reply says it no longer does the old job; for alerts that now have no chat, that they come to the admin in private |
 | X28 | A person who is not an administrator added the bot, and an administrator taps Protect this chat | the administrator who tapped is the installer: the removal notice and the missing-rights messages go to them |
+| X29 | An administrator writing anonymously mentions the bot in a group | the bot cannot message them, so it says so in the group and asks them to turn off "Remain anonymous" and mention it again |

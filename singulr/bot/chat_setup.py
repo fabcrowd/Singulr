@@ -757,6 +757,17 @@ async def on_setup_mention(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not message_mentions_bot(message, bot_id=bot.id, bot_username=bot.username):
         return
 
+    # An anonymous administrator writes as the chat itself, so there is nobody to message.
+    if message.sender_chat and message.sender_chat.id == chat.id:
+        try:
+            await message.reply_text(
+                "You are writing anonymously, so I cannot message you. Turn off "
+                '"Remain anonymous" in your administrator settings here and mention me again.'
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not answer an anonymous admin in chat %s: %s", chat.id, exc)
+        return
+
     if not await _user_administers_chat(context.bot, chat.id, user.id):
         return
 
