@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from sqlalchemy import update as sql_update
 from telegram import Chat, Message, Update, User
 
 from singulr.bot import handlers
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.models import Ban, ChatRole, MessageLog, StylometryProfile
+from singulr.services.retention import purge_old_data
 from singulr.services.stylometry import extract_features, merge_feature_vectors
 from singulr.services.watcher import find_watcher_matches
 
@@ -147,3 +149,21 @@ async def test_an_edited_message_is_not_counted_again(
     async with SessionLocal() as session:
         assert (await session.get(StylometryProfile, WRITER)).message_count == 1
         assert await session.scalar(select(func.count()).select_from(MessageLog)) == 1
+
+
+async def test_a_writer_is_still_judged_where_they_wrote_after_old_messages_are_removed(
+    two_chats,
+) -> None:
+    context = _context()
+    for text in _TEXTS:
+        await handlers.on_channel_message(_update(CHANNEL_B, text), context)
+    async with SessionLocal() as session:
+        old = datetime.now(UTC) - timedelta(days=31)
+        await session.execute(sql_update(MessageLog).values(timestamp=old))
+        await session.commit()
+    await _ban_and_pool(CHANNEL_A)
+
+    removed = await purge_old_data()
+
+    assert removed["messages"] == len(_TEXTS) - 1
+    assert await _matches() == []
