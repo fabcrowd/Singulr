@@ -18,7 +18,7 @@ The bot messages a person before it approves their join request, because Telegra
 once the request is processed. That message therefore says they passed and are being let in; it never says they are in.
 An admin's install needs one chat: the protected one. An alerts group, a log chat and `/security` are optional, and
 the invite link is handed over as soon as the protected chat is registered.
-The default policy (no `/security` run) behaves as the balanced preset.
+The default policy (no `/security` run) behaves as the balanced preset. `DEFAULT_SECURITY_PRESET` changes that preset: its name is read without regard to case, blank means balanced, and any other name stops the start with an error that names the variable.
 
 ## What each signal is worth
 
@@ -62,7 +62,7 @@ API with invented values, a new account and a new address is not covered, and th
 Score for R5 and for supporting evidence (existing lines: note at 40, hold at 70):
 IP of a ban not older than 30 days 35; the device profile of that same ban 35 (R5b; counts only together with
 its IP); fingerprint of a ban shared with members (R4b) 40; typing links the joiner to that
-ban (see "Typing rhythm" under Further rules) 35; earlier blocked attempts up to 20; second person on the IP 10;
+ban (see "Typing rhythm" under Further rules) 35; earlier blocked attempts in other communities up to 20 (only when they meet R10's threshold, three or more in at least two communities, and no admitted member of this community shares that fingerprint); second person on the IP 10;
 no username 7; no photo 8.
 
 Further rules:
@@ -74,7 +74,7 @@ Further rules:
 - A person who reloads the page with the fingerprint script now blocked is not held for the changed id: the id from the first request stays the one that is checked, together with the new one.
 - A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome. One accepted exception: typing rhythm is compared only between samples of the same device type and capture method, so a client that lies about them loses the supporting points. The same goes for key hold times: a client that leaves them out is compared on gaps alone.
 - "A ban of this community" means a ban made in this chat, a ban made by the operator (no chat), or a ban made in a chat the operator listed in `TRUSTED_CHANNEL_IDS`. Each community that bans someone gets its own ban record, also when another community banned the same account or device first.
-- The fallback id (`fb_...`, used before the fingerprint script has loaded and by people who block it) is a hash of browser version, language, screen and time zone, so many people share it. It is a weak fingerprint: R3 with it gives HOLD instead of DENY, R4a is treated as R4b, and a ban recorded at the first precheck does not store it.
+- The fallback id (`fb_...`, used before the fingerprint script has loaded and by people who block it) is a hash of browser version, language, screen and time zone, so many people share it. It is a weak fingerprint: R3 with it gives HOLD instead of DENY, R4a is treated as R4b, a ban recorded at the first precheck does not store it, and R10 does not match a ban of another community by it (the account and the device token still do).
 - A ban covers the banned account and that account's own devices. Other accounts are never banned automatically because they share a fingerprint or a browser with it; they are listed for the admins (last rule below).
 - Precheck and submit decide the same way. A DENY at precheck declines the join request and produces the one record.
 - If the visitor id at submit differs from the one at precheck, both are checked against bans.
