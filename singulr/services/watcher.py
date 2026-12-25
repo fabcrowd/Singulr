@@ -27,6 +27,7 @@ from singulr.services.matching import (
     RHYTHM_MAX_MEMBERS,
     RHYTHM_MIN_MEMBERS,
     _ban_visibility,
+    _is_own,
 )
 from singulr.services.stylometry import stylometry_similarity
 
@@ -287,7 +288,8 @@ async def find_watcher_matches(
 
     for member in members:
         for member_channel, chat in member_chats[member.telegram_user_id]:
-            for ban in bans:
+            # This chat's own bans first: only those may be named to its admins.
+            for ban in sorted(bans, key=lambda b: not _is_own(b, chat)):
                 if ban.id not in visible[chat]:
                     continue
                 writer = await _ban_writer(session, ban)
@@ -305,6 +307,7 @@ async def find_watcher_matches(
                         session, member.telegram_user_id, _alert_key(ban), member_channel
                     ):
                         continue
+                    own = _is_own(ban, chat)
                     matches.append(
                         {
                             "user_id": member.telegram_user_id,
@@ -313,8 +316,8 @@ async def find_watcher_matches(
                             "score": score,
                             "reason": "stylometry_match",
                             "alert_key": _alert_key(ban),
-                            "banned_username": ban.username_snapshot,
-                            "banned_display_name": ban.display_name_snapshot,
+                            "banned_username": ban.username_snapshot if own else None,
+                            "banned_display_name": ban.display_name_snapshot if own else None,
                         }
                     )
                     break
