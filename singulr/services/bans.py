@@ -197,6 +197,11 @@ async def _mirror_to_chain(session: AsyncSession, ban: Ban, policy: EffectivePol
     if result:
         ban.chain_tx, ban.chain_ban_index = result
         await session.commit()
+        await session.refresh(ban)
+        if ban.status != BAN_STATUS_ACTIVE and ban.chain_tx == result[0]:
+            # Lifted during the write, so nothing was overturned: owed to the sweep.
+            ban.chain_overturn_pending = True
+            await session.commit()
 
 
 async def _categorise_telegram_bans(

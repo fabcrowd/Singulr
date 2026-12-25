@@ -1,4 +1,4 @@
-"""Round 3 deep debugging: an approved appeal must last."""
+"""Round 3 deep debugging: an approved appeal must last, and two follow-ups on lifting bans."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import Ban
 from singulr.services import bans
+from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.matching import Decision, check_known_bad
 from singulr.services.reinstatement import create_appeal, local_unban
 
@@ -174,3 +175,25 @@ async def test_the_clearance_ends_when_the_account_is_banned_again(app_db):
         await local_unban(session, _chain(), telegram_user_id=USER)
 
     assert (await _join(OWN_TOKEN)).decision == Decision.BLOCK
+
+
+@pytest.mark.asyncio
+async def test_ban_lifted_during_its_first_chain_write_is_overturned(app_db, monkeypatch):
+    chain = _chain()
+    chain.writes_available = True
+    chain.overturn_ban = AsyncMock(return_value="0xbeef")
+
+    async def record(*args, **kwargs):
+        async with db.SessionLocal() as other:
+            await local_unban(other, chain, telegram_user_id=USER)
+        return "0xdead", 0
+
+    chain.record_ban = AsyncMock(side_effect=record)
+    monkeypatch.setattr(bans, "_chain", chain)
+    monkeypatch.setattr(bans, "should_contribute_to_network", lambda *args: True)
+
+    await _ban(USER, OWN_TOKEN)
+
+    async with db.SessionLocal() as session:
+        await reconcile_chain_writes(session, chain)
+    chain.overturn_ban.assert_awaited_once_with(FP, 0, CHAT)
