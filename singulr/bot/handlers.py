@@ -552,6 +552,9 @@ async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineK
     if person.kind != NOT_REMOVED:
         let_in = InlineKeyboardButton("Let in without a check", callback_data=f"letin_{target}")
         rows.insert(0, [let_in])
+    elif not await _has_active_ban(person.user_id, person.channel_id):
+        # The denial's ban could not be stored: offer it again, so the decision is not lost.
+        rows.insert(0, [InlineKeyboardButton("Ban", callback_data=f"deny_{target}")])
     return text, InlineKeyboardMarkup(rows)
 
 

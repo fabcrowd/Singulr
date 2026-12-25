@@ -682,6 +682,208 @@ def short_copy_pairs(job: tuple) -> dict:
     }
 
 
+# --- short samples: the stricter similarity (R9d below FULL_GAPS gaps) --------
+
+STRICT_LENGTHS = (10, 15, 20, 25, 30, 39)
+STRICT_PAIRS = 1_000_000
+# Random change of each gap in a replayed short sample.
+SHORT_NOISE = (0.005, 0.01, 0.02, 0.03, 0.05, 0.10)
+
+
+def _short_patterns(people: list[Person], device: str, gaps: int, per_word: bool) -> list:
+    """(person, events, pattern) of samples that share no recorded repetition."""
+    out = []
+    reps = math.ceil((gaps + 1) / 10) if not per_word else REPS_PER_SENTENCE
+    for person in people:
+        for session in range(1, 9):
+            for offset in range(0, REPS_PER_SESSION - reps + 1, reps):
+                if per_word:
+                    shifted = Person(person.name, person.reps[offset:] + person.reps[:offset])
+                    events = input_events(shifted, session, VERIFICATION_SENTENCE, per_word=True)
+                else:
+                    events = sample_events(person, session, offset, device)
+                events = events[: gaps + 1]
+                out.append((person.name, events, copy_match.pattern_from_events(events)))
+    return out
+
+
+def _list_similarity(first: bytes, second: bytes) -> float:
+    present = [(x, y) for x, y in zip(first, second, strict=False) if x and y]
+    score = copy_match._similarity([x for x, _ in present], [y for _, y in present])
+    return 0.0 if score is None else score
+
+
+def short_human_pairs(job: tuple) -> dict:
+    """The highest similarity of two different people's short samples, over random pairs."""
+    people, device, length, per_word, pairs = job
+    samples = _short_patterns(people, device, length, per_word)
+    rng = random.Random(f"{SEED} strict {device} {length} {per_word}")
+    highest, flagged, done = 0.0, 0, 0
+    while done < pairs:
+        first, second = rng.sample(samples, 2)
+        if first[0] == second[0]:
+            continue
+        done += 1
+        a, b = first[2], second[2]
+        score = max(_list_similarity(a.down, b.down), _list_similarity(a.client, b.client))
+        highest = max(highest, score)
+        flagged += copy_match.is_copy(a, b)
+    return {
+        "capture": CAPTURES[device],
+        "input": "word per event" if per_word else "per character",
+        "gaps": min(length, len(samples[0][1]) - 1),
+        "pairs": done,
+        "max_similarity": highest,
+        "flagged": flagged,
+    }
+
+
+def short_replays(job: tuple) -> dict:
+    """Replayed short samples that are still found, exact, rescaled and randomly changed."""
+    people, device, length, per_word = job
+    rng = random.Random(f"{SEED} replay {device} {length} {per_word}")
+    samples = _short_patterns(people, device, length, per_word)
+    kinds = [("exact", 1.0, 0.0), ("x0.8", 0.8, 0.0), ("x1.25", 1.25, 0.0)]
+    kinds += [(f"noise {noise:.1%}", 1.0, noise) for noise in SHORT_NOISE]
+    found = {}
+    for label, scale, noise in kinds:
+        found[label] = sum(
+            copy_match.is_copy(
+                copy_match.pattern_from_events(copied_events(events, scale, noise, 0.0, rng)),
+                original,
+            )
+            for _, events, original in samples
+        ) / len(samples)
+    return {
+        "capture": CAPTURES[device],
+        "input": "word per event" if per_word else "per character",
+        "gaps": min(length, len(samples[0][1]) - 1),
+        "samples": len(samples),
+        "found": found,
+    }
+
+
+HONEST_VARIATION = (0.01, 0.02, 0.03, 0.05, 0.10, 0.20, 0.30, 0.40)
+HONEST_PAIRS = 5000
+# (label, sample): two made-up people who share only what the sentence gives everyone.
+HONEST_SAMPLES = (
+    ("per character, long pauses between words, long sample", "characters", None),
+    ("per character, long pauses between words, 30 gaps", "characters", 30),
+    ("word at a time, time by word length", "words", None),
+)
+
+
+def honest_events(kind: str, variation: float, gaps: int | None, rng: random.Random) -> list:
+    """One honest typist: the sentence's shared shape, each gap changed by the person."""
+    if kind == "words":
+        base = [120.0 * len(word) for word in VERIFICATION_SENTENCE.split()[1:]]
+    else:
+        base = [
+            700.0 if before == " " or after == " " else 150.0
+            for before, after in zip(VERIFICATION_SENTENCE, VERIFICATION_SENTENCE[1:])
+        ]
+    down, events = 0.0, []
+    for gap in [0.0, *base[:gaps]]:
+        down += gap * rng.lognormvariate(0, variation)
+        stamp = round(down, 1)
+        events.append({"key": "input", "down": stamp, "up": stamp})
+    for event, flight in zip(events, _derived_flights(events), strict=True):
+        event["flight"] = round(flight, 1)
+    return events
+
+
+def honest_pairs(job: tuple) -> dict:
+    """Share of pairs of honest typists the rule flags, with the old and the new threshold."""
+    label, kind, gaps, variation, pairs = job
+    rng = random.Random(f"{SEED} honest {label} {variation}")
+    drawn = [
+        tuple(
+            copy_match.pattern_from_events(honest_events(kind, variation, gaps, rng))
+            for _ in range(2)
+        )
+        for _ in range(pairs)
+    ]
+    new = sum(copy_match.is_copy(a, b) for a, b in drawn)
+    saved = copy_match.SHORT_COPY_SIMILARITY
+    try:
+        # Patched in this process only.
+        copy_match.SHORT_COPY_SIMILARITY = copy_match.COPY_SIMILARITY
+        old = sum(copy_match.is_copy(a, b) for a, b in drawn)
+    finally:
+        copy_match.SHORT_COPY_SIMILARITY = saved
+    return {
+        "sample": label,
+        "gaps": len(drawn[0][0].down) - 1,
+        "variation": variation,
+        "old": old / pairs,
+        "new": new / pairs,
+    }
+
+
+def strict_analysis(people: list[Person], executor=None) -> dict:
+    """The numbers behind ``SHORT_COPY_SIMILARITY``, and what it means for honest typists."""
+    human_jobs = [
+        (people, device, length, False, STRICT_PAIRS)
+        for device in CAPTURES
+        for length in STRICT_LENGTHS
+    ]
+    human_jobs += [(people, "phone", length, True, STRICT_PAIRS) for length in (20, 24)]
+    replay_jobs = [
+        (people, device, length, False)
+        for device in CAPTURES
+        for length in STRICT_LENGTHS
+        if length >= MIN_RHYTHM_POSITIONS
+    ]
+    replay_jobs.append((people, "phone", 24, True))
+    honest_jobs = [
+        (label, kind, gaps, variation, HONEST_PAIRS)
+        for label, kind, gaps in HONEST_SAMPLES
+        for variation in HONEST_VARIATION
+    ]
+    run = executor.map if executor else map
+    humans = run(short_human_pairs, human_jobs)
+    replays = run(short_replays, replay_jobs)
+    honest = run(honest_pairs, honest_jobs)
+    return {"humans": list(humans), "replays": list(replays), "honest": list(honest)}
+
+
+def render_strict(report: dict) -> list[str]:
+    strict = report["short_strict"]
+    lines = [
+        "",
+        f"## Short samples: the stricter similarity ({copy_match.SHORT_COPY_SIMILARITY}, "
+        f"below {copy_match.FULL_GAPS} gaps)",
+        "",
+        "| capture | input | gaps | different-person pairs | highest similarity | flagged |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in strict["humans"]:
+        lines.append(
+            f"| {r['capture']} | {r['input']} | {r['gaps']} | {r['pairs']} "
+            f"| {r['max_similarity']:.5f} | {r['flagged']} |"
+        )
+    lines += ["", "Replayed short samples still found:", ""]
+    for r in strict["replays"]:
+        shares = ", ".join(f"{label} {share:.1%}" for label, share in r["found"].items())
+        lines.append(
+            f"- {r['capture']}, {r['input']}, {r['gaps']} gaps ({r['samples']} samples): {shares}"
+        )
+    lines += [
+        "",
+        "Two honest synthetic typists who share the sentence's shape, share of pairs flagged",
+        "(for the documentation, not a rule):",
+        "",
+        "| sample | gaps | per-person variation | old threshold | new threshold |",
+        "|---|---|---|---|---|",
+    ]
+    for r in strict["honest"]:
+        lines.append(
+            f"| {r['sample']} | {r['gaps']} | {r['variation']:.0%} "
+            f"| {r['old']:.2%} | {r['new']:.2%} |"
+        )
+    return lines
+
+
 def merged_edit_rows(jobs: list[dict]) -> list[dict]:
     totals: dict[tuple, list[int]] = {}
     for job in jobs:
@@ -931,10 +1133,12 @@ def run_evaluation(
             shipping = executor.map(shipped, shipped_jobs)
             editing = executor.map(edit_copies, edit_jobs)
             shortening = executor.map(short_copy_pairs, short_jobs)
+            strict = strict_analysis(people, executor)
             results, copies = list(running), list(copying)
             shipped_rows = list(shipping)
             edits, short_pairs = list(editing), list(shortening)
     else:
+        strict = strict_analysis(people)
         results = [evaluate(job) for job in jobs]
         copies = [copy_analysis(job) for job in copy_jobs]
         shipped_rows = [shipped(job) for job in shipped_jobs]
@@ -960,6 +1164,7 @@ def run_evaluation(
         "copies": copies,
         "edited_copies": merged_edit_rows(edits),
         "short_copy_pairs": short_pairs,
+        "short_strict": strict,
         "copy_setting": {
             "max_edits": copy_match.MAX_EDITS,
             "min_aligned_gaps": copy_match.MIN_ALIGNED_GAPS,
@@ -1001,7 +1206,7 @@ def render_edited(report: dict) -> list[str]:
         lines.append(
             f"| {r['capture']} | {r['gaps']} | {r['pairs']} | {r['in_place']} | {r['lined_up']} |"
         )
-    return lines
+    return lines + render_strict(report)
 
 
 def render(report: dict) -> str:

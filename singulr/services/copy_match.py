@@ -20,6 +20,11 @@ from singulr.services.keystroke import MIN_RHYTHM_POSITIONS, down_gap_vector, rh
 from singulr.services.keystroke_validation import MAX_KEYSTROKES
 
 COPY_SIMILARITY = 0.98
+# Below this many gaps a sample says little about the person (whole words at a time: the word
+# lengths shape it for everyone), so only a nearly identical one is a copy. The value is set
+# by scripts/rhythm_eval.py ("Short samples").
+FULL_GAPS = 40
+SHORT_COPY_SIMILARITY = 0.998
 # Key events added to or removed from either sample that do not hide a copy.
 MAX_EDITS = 3
 # Gaps both samples need before they are lined up with edits. With fewer, the freedom to leave
@@ -100,7 +105,9 @@ class Pattern:
 
     @cached_property
     def screens(self) -> tuple[list[set[int]], list[set[int]]]:
-        return _screen(self.down), _screen(self.client)
+        down = _screen(self.down)
+        # A phone's two lists are usually the same, and so is their screen.
+        return down, down if self.client == self.down else _screen(self.client)
 
     @cached_property
     def thinned(self) -> Pattern:
@@ -138,11 +145,11 @@ def _similarity(first: list[float], second: list[float]) -> float | None:
     return covariance / math.sqrt(spread_a * spread_b)
 
 
-def _alike(pairs: list[tuple[float, float]]) -> bool:
+def _alike(pairs: list[tuple[float, float]], at_least: float = COPY_SIMILARITY) -> bool:
     """True when the pairs that have a gap on both sides correlate like a copy."""
     present = [(x, y) for x, y in pairs if x and y]
     score = _similarity([x for x, _ in present], [y for _, y in present])
-    return score is not None and score >= COPY_SIMILARITY
+    return score is not None and score >= at_least
 
 
 def _merged(values: bytes, start: int, count: int) -> float:
@@ -244,6 +251,8 @@ def _same_list(screen: list[set[int]], first: bytes, second: bytes, *, edits: bo
     """One gap list against the other sample's, position by position and then lined up."""
     if len(second) < MIN_RHYTHM_POSITIONS or not _near(screen, second):
         return False
+    if min(len(first) - first.count(0), len(second) - second.count(0)) < FULL_GAPS:
+        return _alike(list(zip(first, second, strict=False)), SHORT_COPY_SIMILARITY)
     if _alike(list(zip(first, second, strict=False))):
         return True
     # At most SAMPLED_POSITIONS of them, spread over the whole sample: noise large enough to

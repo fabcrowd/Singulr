@@ -22,7 +22,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
@@ -445,6 +445,71 @@ async def test_a_failed_write_loses_no_request(
 
     assert body == {"decision": answer}
     assert await world.waiting() == {JOINER: kind}
+
+
+async def _refuse_writes(write: str) -> None:
+    """Make the database itself refuse this write, so the session really rolls back."""
+    async with SessionLocal() as session:
+        await session.execute(
+            text(
+                f"CREATE TRIGGER refused BEFORE {write} "
+                "BEGIN SELECT RAISE(ABORT, 'write refused'); END"
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize("decision", [Decision.APPROVE, Decision.PENDING])
+async def test_a_refused_profile_write_still_lists_the_request(
+    world, monkeypatch, decision
+) -> None:
+    await _refuse_writes("INSERT ON profiles")
+
+    body = await _checked(world, monkeypatch, decision)
+
+    assert body == {"decision": "pending"}
+    assert await world.waiting() == {JOINER: UNDECIDED}
+
+
+async def test_a_refused_withdrawal_still_lists_the_request(world, monkeypatch) -> None:
+    await _refuse_writes("UPDATE OF status ON profiles")
+    world.bot.fails["approve_chat_join_request"] = BadRequest("Not enough rights")
+
+    body = await _checked(world, monkeypatch, Decision.APPROVE)
+
+    assert body == {"decision": "pending"}
+    await world.settle()
+    assert await world.waiting() == {JOINER: UNDECIDED}
+
+
+@pytest.mark.parametrize("step", ["precheck", "submit"])
+async def test_a_refused_ban_write_keeps_the_request_and_offers_the_ban(
+    world, monkeypatch, step
+) -> None:
+    await _refuse_writes("INSERT ON bans")
+
+    if step == "precheck":
+        _engine_says(monkeypatch, Decision.BLOCK)
+        body = await world.precheck(await world.link())
+        assert body == {"allowed": False, "reason": "unavailable"}
+    else:
+        body = await _checked(world, monkeypatch, Decision.BLOCK)
+        assert body == {"decision": "block"}
+    assert await world.waiting() == {JOINER: NOT_REMOVED}
+
+    async with SessionLocal() as session:
+        await session.execute(text("DROP TRIGGER refused"))
+        await session.commit()
+        [person] = await waiting_people(session, [CHAT])
+    _, keyboard = await handlers._waiting_card(world.app, person)
+    buttons = {b.text: b.callback_data for row in keyboard.inline_keyboard for b in row}
+    await world.tap(buttons["Ban"])
+
+    await world.settle()
+    async with SessionLocal() as session:
+        assert await session.scalar(select(Ban.telegram_user_id)) == JOINER
+    assert "ban_chat_member" in world.bot.calls
+    assert await world.waiting() == {}
 
 
 async def test_a_flood_wait_on_removal_keeps_the_request(world, monkeypatch) -> None:

@@ -35,6 +35,9 @@ def test_reports_every_method(monkeypatch) -> None:
     monkeypatch.setattr(rhythm_eval, "EDIT_COUNTS", (1,))
     monkeypatch.setattr(rhythm_eval, "SHORT_LENGTHS", (25,))
     monkeypatch.setattr(rhythm_eval, "SHORT_PAIRS", 50)
+    monkeypatch.setattr(rhythm_eval, "STRICT_LENGTHS", (25,))
+    monkeypatch.setattr(rhythm_eval, "STRICT_PAIRS", 50)
+    monkeypatch.setattr(rhythm_eval, "HONEST_PAIRS", 5)
     people = [_typist(f"t{i}", i) for i in range(8)]
     names = [p.name for p in people]
 
@@ -77,6 +80,11 @@ def test_reports_every_method(monkeypatch) -> None:
     edited = report["edited_copies"]
     assert edited and all(row["found"] == row["copies"] for row in edited)
     assert all(row["pairs"] == 50 for row in report["short_copy_pairs"])
+    strict = report["short_strict"]
+    assert all(row["pairs"] == 50 for row in strict["humans"])
+    assert all(row["found"]["exact"] == 1 for row in strict["replays"])
+    honest = len(rhythm_eval.HONEST_SAMPLES) * len(rhythm_eval.HONEST_VARIATION)
+    assert len(strict["honest"]) == honest
     constant = report["scripted"]["rows"][0]
     assert constant["sample"] == "constant" and constant["synthetic"] == 1
 

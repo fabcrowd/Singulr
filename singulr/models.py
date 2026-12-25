@@ -268,6 +268,8 @@ class TypingPattern(Base):
         Index("ix_typing_patterns_chat", "channel_id", "created_at"),
         # The daily clean-up reads the oldest ones.
         Index("ix_typing_patterns_created_at", "created_at"),
+        # Each attempt drops the account's patterns between its first and its newest.
+        Index("ix_typing_patterns_account", "channel_id", "telegram_user_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

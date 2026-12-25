@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -37,7 +38,7 @@ from singulr.services.admission import record_admission
 from singulr.services.copy_match import pattern_from_events
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.matching import Decision, MatchResult, check_known_bad
-from singulr.services.pattern_store import pattern_row
+from singulr.services.pattern_store import keep_pattern
 from singulr.services.reverification import (
     MEMBER_STATUSES,
     STATUS_APPROVED,
@@ -404,6 +405,20 @@ async def _hand_off(payload: dict[str, Any], token_row: Any) -> str:
         return await _keep_request(token_row, payload["decision"])
 
 
+def _request_facts(token_row: Any) -> SimpleNamespace:
+    """What keeping a request needs, as plain values.
+
+    Read them before a write: a refused one rolls the session back, and the link's row
+    can then no longer be read.
+    """
+    return SimpleNamespace(
+        channel_id=token_row.channel_id,
+        telegram_user_id=token_row.telegram_user_id,
+        join_display_name=token_row.join_display_name,
+        join_username=token_row.join_username,
+    )
+
+
 async def _keep_request(token_row: Any, decision: str) -> str:
     """List a spent link's request for the admins unless Telegram shows it was decided."""
     return await keep_for_admins(
@@ -505,6 +520,7 @@ async def _deny(
 ) -> None:
     """Persist the ban for a BLOCK result and tell the bot."""
     category, severity, ban_reason = block_ban_taxonomy(result)
+    request = _request_facts(token_row)
     try:
         await persist_ban(
             session,
@@ -524,9 +540,9 @@ async def _deny(
         )
         await session.commit()
     except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
-        logger.exception("Could not record the ban of user %s", token_row.telegram_user_id)
+        logger.exception("Could not record the ban of user %s", request.telegram_user_id)
         await session.close()
-        await _keep_request(token_row, "block")
+        await _keep_request(request, "block")
         return
     payload = _decision_payload(
         decision="block",
@@ -862,12 +878,11 @@ async def submit(
         )
     )
     # Kept for every decision, so a sample first sent by a denied account is still known.
-    session.add(
-        pattern_row(
-            typing_pattern,
-            telegram_user_id=token_row.telegram_user_id,
-            channel_id=token_row.channel_id,
-        )
+    await keep_pattern(
+        session,
+        typing_pattern,
+        telegram_user_id=token_row.telegram_user_id,
+        channel_id=token_row.channel_id,
     )
     await session.commit()
 
@@ -894,6 +909,7 @@ async def submit(
         return {"decision": "block"}
 
     held = result.decision == Decision.PENDING
+    kept = _request_facts(token_row)
     try:
         previous = await get_profile(
             session,
@@ -918,10 +934,10 @@ async def submit(
         # The bot action opens its own connections: this one is given back first.
         await session.commit()
     except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
-        logger.exception("Could not store the check of user %s", token_row.telegram_user_id)
+        logger.exception("Could not store the check of user %s", kept.telegram_user_id)
         await session.close()
         # Nothing was stored, so nobody is admitted: an admin decides.
-        return {"decision": await _keep_request(token_row, "pending")}
+        return {"decision": await _keep_request(kept, "pending")}
     payload = _decision_payload(
         decision=decision_name,
         telegram_user_id=token_row.telegram_user_id,
@@ -945,9 +961,9 @@ async def submit(
                 previous_status=previous_status if effective_decision == "pending" else None,
             )
         except Exception:  # noqa: BLE001 — not admitted: the request must stay visible
-            logger.exception("Could not withdraw user %s", token_row.telegram_user_id)
+            logger.exception("Could not withdraw user %s", kept.telegram_user_id)
             await session.close()
-            await _keep_request(token_row, "pending")
+            await _keep_request(kept, "pending")
         return {"decision": effective_decision}
 
     await record_admission(
