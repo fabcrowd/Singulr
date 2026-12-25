@@ -400,7 +400,8 @@ async def _hand_off(payload: dict[str, Any], token_row: Any) -> str:
     """
     try:
         outcome = await _notify_bot(payload)
-        if outcome == "unavailable":
+        # With the bot running, this answer means it left the chat: nothing to list there.
+        if outcome == "unavailable" and not get_application():
             # Nothing was done in Telegram, as after an error; the answer to the page stays.
             await _keep_request(token_row, payload["decision"])
         return outcome

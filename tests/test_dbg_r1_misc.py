@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,8 +14,9 @@ from telegram.error import BadRequest, Forbidden
 
 from singulr import db as db_module
 from singulr.config import Settings, get_settings
+from singulr.db import SessionLocal
 from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
-from singulr.models import Ban, Profile
+from singulr.models import Ban, Profile, WaitingPerson
 from singulr.services import retention, waiting
 from singulr.services.bans import record_ban
 from singulr.services.matching import Decision, active_account_ban
@@ -77,6 +79,29 @@ async def test_a_check_while_the_bot_is_down_stays_listed_as_held(
 
     assert body == {"decision": "unavailable"}
     assert await world.waiting() == {JOINER: "held"}
+
+
+@pytest.mark.parametrize("banned", [True, False], ids=["denial", "approve"])
+async def test_a_chat_without_the_bot_gets_no_listed_request(
+    world, monkeypatch, banned
+) -> None:
+    def gone(user_id: int):
+        raise Forbidden("bot was kicked")
+
+    if banned:
+        await world.add(_ban(JOINER))
+        link = await world.link()
+        world.bot._member = gone
+        body = await world.precheck(link)
+        assert body == {"allowed": False, "reason": "unavailable"}
+    else:
+        world.bot._member = gone
+        body = await _checked(world, monkeypatch, Decision.APPROVE)
+        assert body == {"decision": "unavailable"}
+
+    # A check that admits leaves its held profile, stored before the hand-off; no row is added.
+    async with SessionLocal() as session:
+        assert (await session.scalars(select(WaitingPerson))).all() == []
 
 
 # --- TRUSTED_CHANNEL_IDS ----------------------------------------------------------
