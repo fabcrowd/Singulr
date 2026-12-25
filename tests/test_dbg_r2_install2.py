@@ -81,9 +81,10 @@ def _bot_that_stops_confirming(failing: set[int]) -> MagicMock:
     return bot
 
 
-async def _confirm_reset(bot) -> str:
+async def _confirm_reset(bot, user_data: dict | None = None) -> str:
     update = _query("reset_confirm", bot)
-    await tenant_reset.on_reset_callback(update, MagicMock(bot=bot))
+    context = MagicMock(bot=bot, user_data={} if user_data is None else user_data)
+    await tenant_reset.on_reset_callback(update, context)
     return update.callback_query.edit_message_text.await_args.args[0]
 
 
@@ -106,6 +107,50 @@ async def test_reset_that_removed_nothing_does_not_say_complete(app_db) -> None:
     assert "reset complete" not in text and "already cleared" not in text, text
     assert "I could not remove" in text and "Alpha" in text
     assert await _get(CHAT_A) is not None
+
+
+def _bot_that_cannot_check(failing: set[int]) -> MagicMock:
+    """Every admin check of the chats in `failing` times out, the first one too."""
+    bot = _admin_bot()
+
+    async def member(chat_id, _user_id):
+        if chat_id in failing:
+            raise TimedOut()
+        return MagicMock(status="creator")
+
+    bot.get_chat_member = member
+    bot.get_chat_administrators = AsyncMock(side_effect=TimedOut())
+    return bot
+
+
+@pytest.mark.parametrize("failing", [{CHAT_B}, {CHAT_A, CHAT_B}])
+async def test_reset_names_a_listed_chat_it_cannot_check_at_confirm(app_db, failing) -> None:
+    # Bravo was installed by someone else, so only the warning shows it is this admin's.
+    await _add(_row(CHAT_A, "channel", "Alpha"), _row(CHAT_B, "channel", "Bravo", by=ADDER))
+    message = MagicMock()
+    message.reply_text = AsyncMock()
+    update = MagicMock(message=message)
+    update.effective_chat.type = "private"
+    update.effective_user.id = ADMIN
+    user_data: dict = {}
+    await tenant_reset.reset_command(update, MagicMock(bot=_admin_bot(), user_data=user_data))
+
+    text = await _confirm_reset(_bot_that_cannot_check(failing), user_data)
+
+    removed, _, failed = text.partition("I could not remove")
+    assert "Bravo" in failed and "/reset again" in failed, text
+    assert "Bravo" not in removed and "already cleared" not in text, text
+    assert ("Alpha" in failed.partition("I left these")[0]) == (CHAT_A in failing), text
+    assert await _get(CHAT_B) is not None
+
+
+async def test_reset_after_a_restart_names_the_installers_unchecked_chat(app_db) -> None:
+    await _add(_row(CHAT_A, "channel", "Alpha"), _row(CHAT_B, "channel", "Bravo", by=ADDER))
+
+    text = await _confirm_reset(_bot_that_cannot_check({CHAT_A, CHAT_B}))
+
+    assert "I could not remove" in text and "Alpha" in text, text
+    assert "Bravo" not in text, text
 
 
 # --- moving a chat from one job to the other ------------------------------------

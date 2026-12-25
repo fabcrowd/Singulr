@@ -16,6 +16,9 @@ from singulr.models import ChannelSecuritySettings, ChatRole
 
 logger = logging.getLogger(__name__)
 
+# user_data key: the protected chats the last /reset warning named.
+_LISTED_KEY = "reset_listed"
+
 
 def _confirm_keyboard() -> InlineKeyboardMarkup:
     """Yes / cancel buttons for tenant reset."""
@@ -140,6 +143,7 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
+    context.user_data[_LISTED_KEY] = [ch.chat_id for ch in channels]
     await message.reply_text(
         _reset_warning_text(channels),
         reply_markup=_confirm_keyboard(),
@@ -188,6 +192,7 @@ async def clear_single_tenant(
 async def clear_user_tenants(
     bot,
     user_id: int,
+    listed: list[int] | None = None,
 ) -> tuple[list[ChatRole], list[str], list[str], list[ChatRole]]:
     """Delete tenant rows and attempt to leave linked chats.
 
@@ -206,6 +211,17 @@ async def clear_user_tenants(
         removed.append(channel)
         all_left.extend(left)
         all_manual.extend(manual)
+    # An admin check that fails leaves a chat out of the loop above, and it must still be
+    # named. Without the warning's list (after a restart), the user's own installs are named.
+    handled = {ch.chat_id for ch in (*removed, *failed)}
+    async with SessionLocal() as session:
+        rows = (
+            await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))
+        ).all()
+    for row in rows:
+        expected = row.assigned_by == user_id if listed is None else row.chat_id in listed
+        if expected and row.chat_id not in handled:
+            failed.append(row)
     return removed, all_left, all_manual, failed
 
 
@@ -225,7 +241,9 @@ async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if query.data != "reset_confirm":
         return
 
-    channels, left, manual, failed = await clear_user_tenants(context.bot, query.from_user.id)
+    channels, left, manual, failed = await clear_user_tenants(
+        context.bot, query.from_user.id, context.user_data.get(_LISTED_KEY)
+    )
     if not channels and not failed:
         await query.edit_message_text("Nothing to reset — your installs were already cleared.")
         return
