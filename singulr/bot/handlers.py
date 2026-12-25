@@ -31,6 +31,7 @@ from singulr.bot.callbacks import answer_callback
 from singulr.bot.group_gate import build_group_gate
 from singulr.bot.install_help import INVITE_RIGHT
 from singulr.bot.chat_migration import MigrationBot, on_chat_migrate
+from singulr.bot.update_order import PerChatUpdateProcessor
 from singulr.bot.tenant_reset import help_command, on_reset_callback, reset_command
 from singulr.bot.security_wizard import (
     build_security_wizard_handler,
@@ -1827,7 +1828,13 @@ def build_bot_application() -> Application:
         get_updates_request=HTTPXRequest(connection_pool_size=1),
         **({"base_url": base_url} if base_url else {}),
     )
-    app = Application.builder().bot(bot).application_class(_BotApplication).build()
+    app = (
+        Application.builder()
+        .bot(bot)
+        .application_class(_BotApplication)
+        .concurrent_updates(PerChatUpdateProcessor())
+        .build()
+    )
     bot.follow_for(app)
     app.add_handler(build_group_gate(), group=-1)
     app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_chat_migrate))
