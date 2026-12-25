@@ -164,10 +164,13 @@ before, 35 ms after (the copy check reads and compares up to 100 recent samples)
 - **Every submit is about 8 ms slower**, the price of the copied-sample check.
 - **A replayed typing sample is only recognized against samples this community stored in the last 7 days.**
   A denied attempt stores no sample, so a replay of a denied attempt's sample is not recognized. Nor is a copy
-  with larger random changes. The rule stops the lazy replay, not a careful one.
+  with one event added or removed, or with larger random changes. The rule stops the lazy replay, not a
+  careful one: a script that edits its sample gets past it.
 - **A person who gets banned on purpose from a shared network leaves that network's identical machines held
   for 30 days in that one community** (R5b). Before, they were noted for 7 days. A banned account cannot add
-  a device profile to its ban afterwards, so it cannot extend this to other networks.
+  a device profile to its ban afterwards, so it cannot extend this to other networks. For the same reason a
+  ban made in Telegram's own interface, which the bot only learns about, carries no device values: another
+  browser on that person's machine is then noted for 7 days as before, not held.
 - **A scripted client that invents all its telemetry, with a new account and a new network, is not covered**
   (rung E11). Every signal the page sends comes from the client.
 

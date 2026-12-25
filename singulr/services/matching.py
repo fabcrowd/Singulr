@@ -399,18 +399,18 @@ async def _rhythm_ranks_ban_first(
 
     Only call this for a ban already linked to the joiner by IP or fingerprint.
     """
-    # A sample left in another community says nothing here. An operator's or trusted chat's
-    # ban also reads the chat it was made in (none for an operator's: rows with no chat).
-    if channel_id is None:
+    # A sample left in another community says nothing here. A trusted chat's ban also reads
+    # the chat it was made in. An operator's ban (no chat) covers every community, so its
+    # samples are read from all of them.
+    if channel_id is None or not ban.channel_id:
         community = []
     else:
-        made_in = (
-            Profile.channel_id == ban.channel_id
-            if ban.channel_id
-            else or_(Profile.channel_id.is_(None), Profile.channel_id == 0)
-        )
         own_chat = of_this_chat(Profile.channel_id, channel_id)
-        community = [own_chat if ban.channel_id == channel_id else or_(own_chat, made_in)]
+        community = [
+            own_chat
+            if ban.channel_id == channel_id
+            else or_(own_chat, of_this_chat(Profile.channel_id, ban.channel_id))
+        ]
     if ban.telegram_user_id is None:
         filters = [
             and_(Profile.fingerprint_hash == ban.fingerprint_hash, Profile.status == "banned")

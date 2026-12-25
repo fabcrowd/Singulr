@@ -169,6 +169,84 @@ async def test_a_sample_without_a_chat_belongs_to_the_primary_chat(
     assert (LINK in result.risk_factors) is linked
 
 
+async def _banned_elsewhere(
+    session, *, ban_chat: int | None, sample_chat: int | None, here: int, way: str = "threshold"
+) -> None:
+    """A ban with its only sample in ``sample_chat``; the members to compare with are ``here``."""
+    members, holds = _WAYS[way]
+    old = _days_ago(10)
+    await _add(
+        session,
+        _ban(channel_id=ban_chat, banned_at=old),
+        _member(
+            BANNED_USER,
+            channel_id=sample_chat,
+            fingerprint_hash=FP,
+            keystroke_profile=_profile(BANNED_HABIT, 3, holds=holds),
+            status="banned",
+            created_at=old,
+        ),
+        *[
+            _member(
+                2000 + i,
+                channel_id=here,
+                keystroke_profile=_profile(_habit(100 + i), 200 + i, holds=holds),
+                created_at=old,
+            )
+            for i in range(members)
+        ],
+    )
+
+
+@pytest.mark.parametrize("ban_chat", [0, None], ids=["operator_no_chat", "operator_null"])
+@pytest.mark.parametrize("way", list(_WAYS))
+async def test_an_operator_ban_links_from_another_communitys_sample(
+    db_session, way, ban_chat
+) -> None:
+    await _banned_elsewhere(
+        db_session, ban_chat=ban_chat, sample_chat=THIRD_CHANNEL, here=OTHER_CHANNEL, way=way
+    )
+
+    result = await _check(
+        db_session,
+        ip_hash=IP,
+        keystroke_profile=_returning(_WAYS[way][1]),
+        channel_id=OTHER_CHANNEL,
+    )
+
+    assert LINK in result.risk_factors
+    assert result.decision == HOLD
+
+
+async def test_a_communitys_own_ban_does_not_link_in_another(db_session, monkeypatch) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", "")
+    get_settings.cache_clear()
+    await _banned_elsewhere(
+        db_session, ban_chat=THIRD_CHANNEL, sample_chat=THIRD_CHANNEL, here=OTHER_CHANNEL
+    )
+
+    result = await _check(
+        db_session, ip_hash=IP, keystroke_profile=_returning(), channel_id=OTHER_CHANNEL
+    )
+
+    assert LINK not in result.risk_factors
+
+
+async def test_a_primary_chats_ban_reads_its_sample_without_a_chat(
+    db_session, monkeypatch
+) -> None:
+    monkeypatch.setenv("CHANNEL_ID", str(CHANNEL))
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL))
+    get_settings.cache_clear()
+    await _banned_elsewhere(db_session, ban_chat=CHANNEL, sample_chat=None, here=OTHER_CHANNEL)
+
+    result = await _check(
+        db_session, ip_hash=IP, keystroke_profile=_returning(), channel_id=OTHER_CHANNEL
+    )
+
+    assert LINK in result.risk_factors
+
+
 # --- R9d compares the gaps between key-down times ------------------------------
 
 
