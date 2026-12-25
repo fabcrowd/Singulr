@@ -115,6 +115,7 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_overturn_pending BOOLEAN DEFAULT FALSE",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(66)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
@@ -198,6 +199,10 @@ async def _apply_schema_patches(conn) -> None:
     ban_cols = await _sqlite_columns("bans")
     if "chain_ban_index" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN chain_ban_index INTEGER DEFAULT 0"))
+    if ban_cols and "chain_overturn_pending" not in ban_cols:
+        await conn.execute(
+            text("ALTER TABLE bans ADD COLUMN chain_overturn_pending BOOLEAN DEFAULT 0")
+        )
     if ban_cols and "device_token_hash" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN device_token_hash VARCHAR(66)"))
     if "channel_id" not in ban_cols:

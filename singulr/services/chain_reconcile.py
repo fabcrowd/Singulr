@@ -26,16 +26,40 @@ _chain = ChainClient()
 RECONCILE_BATCH_LIMIT = 20
 
 
+async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit: int) -> None:
+    owed = (
+        await session.scalars(
+            select(Ban).where(Ban.chain_overturn_pending.is_(True)).order_by(Ban.id).limit(limit)
+        )
+    ).all()
+    sent = 0
+    for ban in owed:
+        # One that keeps failing must not stop the others.
+        tx = await client.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+        if tx:
+            ban.chain_tx, ban.chain_overturn_pending = tx, False
+            sent += 1
+    if sent:
+        # Before the pushes below, so no write is held while they wait for the chain.
+        await session.commit()
+        logger.info("Chain reconciliation sent %d owed overturn(s)", sent)
+
+
 async def reconcile_chain_writes(
     session: AsyncSession,
     chain: ChainClient | None = None,
     *,
     limit: int = RECONCILE_BATCH_LIMIT,
 ) -> int:
-    """Push shared active bans missing a chain_tx; returns how many landed."""
+    """Push shared active bans missing a chain_tx; returns how many landed.
+
+    Overturns that could not be sent when the ban was lifted are sent first.
+    """
     client = chain if chain is not None else _chain
     if not client.writes_available:
         return 0
+
+    await _send_owed_overturns(session, client, limit)
 
     # The chain holds one entry per fingerprint and community.
     other = aliased(Ban)

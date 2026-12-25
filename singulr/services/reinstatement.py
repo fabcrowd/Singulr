@@ -123,6 +123,8 @@ async def local_unban(
                 tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
                 if tx:
                     ban.chain_tx = tx
+                else:
+                    ban.chain_overturn_pending = True
 
     for ban in bans:
         await _mark_left(session, ban)
