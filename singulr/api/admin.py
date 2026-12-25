@@ -106,10 +106,22 @@ async def _chats_of_active_bans(session: AsyncSession, body: UnbanBody) -> set[i
         if body.ban_id is not None
         else Ban.telegram_user_id == body.telegram_user_id
     )
-    rows = await session.scalars(
-        select(Ban.channel_id).where(target, Ban.status == BAN_STATUS_ACTIVE)
+    rows = list(
+        await session.scalars(
+            select(Ban.channel_id).where(target, Ban.status == BAN_STATUS_ACTIVE)
+        )
     )
     primary = get_settings().channel_id
+    if body.ban_id is not None and set(rows) & {None, 0}:
+        # The operator's records are lifted together, also the one with no chat.
+        named = await session.get(Ban, body.ban_id)
+        rows += await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.telegram_user_id == named.telegram_user_id,
+                Ban.status == BAN_STATUS_ACTIVE,
+                Ban.channel_id.is_(None),
+            )
+        )
     # No chat is a record from before chats were stored; 0 is the operator, who has none.
     return {chat for row in rows if (chat := primary if row is None else row)}
 

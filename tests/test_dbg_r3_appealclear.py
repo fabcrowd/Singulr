@@ -9,6 +9,8 @@ import pytest
 from sqlalchemy import select
 
 from singulr import db
+from singulr.api import admin
+from singulr.bot import runtime
 from singulr.bot.appeals import on_appeal_callback
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
@@ -197,3 +199,31 @@ async def test_ban_lifted_during_its_first_chain_write_is_overturned(app_db, mon
     async with db.SessionLocal() as session:
         await reconcile_chain_writes(session, chain)
     chain.overturn_ban.assert_awaited_once_with(FP, 0, CHAT)
+
+
+async def _operator_rows() -> list[int]:
+    """The operator's ban of one account: a row with chat id 0 and one with no chat."""
+    async with db.SessionLocal() as session:
+        rows = [
+            Ban(telegram_user_id=USER, channel_id=chat, fingerprint_hash="0x" + d * 64, reason="x")
+            for chat, d in ((0, "1"), (None, "2"))
+        ]
+        session.add_all(rows)
+        await session.commit()
+        return [row.id for row in rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", [0, 1])
+async def test_unban_by_id_lifts_both_forms_of_the_operators_ban(app_db, monkeypatch, by):
+    ids = await _operator_rows()
+    monkeypatch.setattr(runtime, "_application", None)
+
+    async with db.SessionLocal() as session:
+        body = await admin.unban_user(admin.UnbanBody(ban_id=ids[by]), None, session)
+
+    async with db.SessionLocal() as session:
+        statuses = set(await session.scalars(select(Ban.status)))
+    assert statuses == {"overturned"}
+    # The record with no chat stands for the primary chat, whichever id was named.
+    assert body["telegram_unban_failed"] == [CHAT]
