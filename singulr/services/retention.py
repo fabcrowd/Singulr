@@ -26,7 +26,7 @@ from singulr.models import (
     WaitingPerson,
 )
 from singulr.services.chat_scope import of_this_chat
-from singulr.services.markers import ALERT_MARK
+from singulr.services.markers import ALERT_MARK, is_logged_message
 from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
 from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
@@ -39,7 +39,8 @@ TOKEN_RETENTION_DAYS = 8
 # The longest window a rule reads: ATTEMPT_INTEL_WINDOW_DAYS (30 by default, kept longer
 # when set higher). The second-account-on-one-IP rule reads 24 hours.
 IP_SESSION_MIN_RETENTION_DAYS = 30
-# The watcher reads stored writing-style totals, not logged messages.
+# The watcher reads stored writing-style totals. From logged messages it only needs the
+# chats a writer wrote in, so the newest one per person and chat stays.
 MESSAGE_LOG_RETENTION_DAYS = 30
 # Small batches, each its own transaction, so a busy table is never locked for long.
 RETENTION_BATCH_SIZE = 500
@@ -75,6 +76,17 @@ def _expired_rules() -> list[tuple]:
         )
         .exists()
     )
+    newer = aliased(MessageLog)
+    newer_message = (
+        select(newer.id)
+        .where(
+            newer.telegram_user_id == MessageLog.telegram_user_id,
+            newer.channel_id.is_not_distinct_from(MessageLog.channel_id),
+            is_logged_message(newer),
+            newer.id > MessageLog.id,
+        )
+        .exists()
+    )
     return [
         (
             TypingPattern,
@@ -99,6 +111,7 @@ def _expired_rules() -> list[tuple]:
             [
                 MessageLog.timestamp < now - timedelta(days=MESSAGE_LOG_RETENTION_DAYS),
                 MessageLog.message_features[ALERT_MARK].as_string().is_(None),
+                or_(~is_logged_message(), newer_message),
             ],
         ),
     ]
