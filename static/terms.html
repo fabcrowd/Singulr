@@ -23,12 +23,14 @@
 <ul>
   <li><strong>Device fingerprint</strong> — a hash derived from your browser's characteristics. Only the hash is stored, never the raw signals.</li>
   <li><strong>Device values</strong> — screen size, pixel ratio, color depth, time zone, platform and touch points. Only one combined hash is stored.</li>
-  <li><strong>Typing rhythm</strong> — key timing statistics while you type the verification sentence, stored as a numeric profile. To recognize the same sample sent by another account, we also keep for 7 days at most two timing patterns for your account in each community, from your first and your newest attempt that reached a decision, whatever the outcome: two lists of gaps between your key presses with your typing speed taken out, no keys and no text.</li>
+  <li><strong>Typing rhythm</strong> — key timing statistics while you type the verification sentence, stored as a numeric profile. To recognize the same sample sent by another account, we also keep at most two timing patterns for your account in each community for 7 days, from your first and your newest attempt that reached a decision, whatever the outcome: two lists of gaps between your key presses with your typing speed taken out, no keys and no text. A daily clean-up removes them after the 7 days, so they are kept for about 8 days at most.</li>
   <li><strong>Writing style</strong> — statistical summaries of messages you post in participating communities. Raw messages are not stored.</li>
   <li><strong>IP address hash</strong> — a one-way hash; the raw IP is never stored.</li>
   <li><strong>Telegram account details</strong> — user ID, username, and display name as provided by Telegram.</li>
   <li><strong>Verification attempts</strong> — the outcome (approved, held, denied) of each verification you make, including in other participating communities.</li>
+  <li><strong>Browser identifier</strong> — a random identifier that the verification page keeps in your browser's storage and sends with each check. Only its hash is stored on the server. It is used to recognise a banned device that returns and a second account in the same browser. It stays on your device until you clear the site's data; on the server the hash is kept with your profile and any ban record, which are not deleted automatically.</li>
 </ul>
+<p>Logged messages (writing-style summaries, never the text) are removed after 30 days, except the newest logged message of each person in each chat, which is kept longer with the username and display name of that time. When an admin approves your appeal, the record that clears your account of those bans is kept until your account is banned again. A request to join whose link you never use is closed after 14 days.</p>
 
 <h2>3. One profile across communities</h2>
 <p>Your verification profile is shared across all communities protected by this Singulr deployment. Verifying in one community builds the same profile consulted by others. Accounts and devices that demonstrably belong to the same person are <strong>linked</strong> internally — banning one linked account may restrict all of them.</p>
@@ -36,6 +38,7 @@
 <h2>4. Ban sharing and the public registry</h2>
 <p>Communities share ban intelligence by default: a ban issued in one participating community can prevent you from joining others. Community administrators may opt their community out of contributing.</p>
 <p><strong>Blockchain permanence:</strong> ban records — consisting only of a device fingerprint hash, a category, a severity, and a community identifier — may be published to a public blockchain registry shared with communities run by other operators. Blockchain records cannot be deleted; overturned bans are marked overturned but the original entry remains permanently visible. No usernames, messages, IP data, or personal details are published on-chain.</p>
+<p><strong>Members are published too:</strong> when you are let into a community that shares its bans, the hash of your device fingerprint and that community's identifier (its Telegram chat ID) may be published to the same registry, also if you were never banned. It is public and cannot be deleted. Nothing is published about the members of a community that keeps its bans private.</p>
 
 <h2>5. Appeals</h2>
 <p>If you believe you were wrongly denied or banned, contact the administrators of the community you tried to join. Administrators can reinstate you; reinstatement marks the corresponding registry records as overturned.</p>

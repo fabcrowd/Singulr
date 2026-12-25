@@ -248,7 +248,8 @@ live joiner-side run needs real phone numbers.
   two of three cases). An account that sends a second and a third different sample leaves its second one forgotten. A script
   that types differently each time is not a replay and is not covered by this rule.
 - **A timing pattern of every decided attempt is kept for 7 days**, also of people who were held or denied:
-  two lists of gaps with the speed taken out, no keys and no text.
+  two lists of gaps with the speed taken out, no keys and no text. The daily clean-up deletes it after that, so
+  it can be stored for about 8 days at most.
 - **A join request can still be lost in two cases**: the app process is killed, or the database is down, at the
   moment a decision is being carried out or recovered. The next start does not find such a request; the person
   can ask to join again.

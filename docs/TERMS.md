@@ -14,7 +14,17 @@
    timing patterns per account and community are also kept for 7 days, from the
    first and the newest attempt that reached a decision, whatever the outcome:
    two lists of gaps between key presses with the typing speed taken out, no
-   keys and no text.
+   keys and no text. A daily clean-up removes these patterns after the 7 days,
+   so they are kept for about 8 days at most. Also the random identifier that the verify page keeps in
+   the browser's storage: only its hash is stored on the server, to recognise a
+   banned device that returns and a second account in the same browser. It stays
+   on the device until you clear the site's data; on the server the hash is kept
+   with your profile and any ban record, which are not deleted automatically.
+   Logged messages are removed after 30 days, except the newest logged message
+   of each person in each chat, which is kept longer with the username and
+   display name of that time. The record that an approved appeal cleared an
+   account of some bans is kept until your account is banned again. A request to
+   join whose link you never use is closed after 14 days.
 2. **One profile across communities** — the verification profile is
    deployment-wide; accounts/devices proven to belong to the same person are
    linked internally, and banning one linked account may restrict all.
@@ -23,7 +33,11 @@
 4. **Blockchain permanence** — ban records (fingerprint hash + category +
    severity + community id only, no PII) may be published to a public chain
    registry shared across operators; entries cannot be deleted, only marked
-   overturned.
+   overturned. When a person is let into a community that shares its bans, the
+   hash of their device fingerprint and that community's id (its Telegram chat
+   ID) may be published to the same registry, also if they were never banned.
+   It is public and cannot be deleted. Nothing is published about the members of
+   a community that keeps its bans private.
 5. **Appeals & deletion** — appeal via the community's admins (reinstatement
    marks registry records overturned); local data deletion on request;
    on-chain records excluded.

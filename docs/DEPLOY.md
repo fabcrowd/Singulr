@@ -62,7 +62,7 @@ Log lines behind a bot or configuration failure:
 - `PUBLIC_BASE_URL must be the public https:// address`: verification links would not open.
 - `ADMIN_API_KEY is empty` or `a well-known placeholder`: set a long random value. A placeholder lets anyone use the operator API.
 
-Logs never contain the bot token or verification-link tokens, and web access lines carry no client address. `LOG_LEVEL` sets the detail (default `INFO`). Once a day the app deletes links 8 days after they expire, IP session rows older than 30 days (or `ATTEMPT_INTEL_WINDOW_DAYS` when that is longer, keeping each member's last admission), and logged message features older than 30 days (keeping each person's newest message in each chat). Bans, profiles and chat registrations are never deleted.
+Logs never contain the bot token or verification-link tokens, and web access lines carry no client address. `LOG_LEVEL` sets the detail (default `INFO`). Once a day the app deletes links 8 days after they expire, IP session rows older than 30 days (or `ATTEMPT_INTEL_WINDOW_DAYS` when that is longer, keeping each member's last admission), and logged message features older than 30 days (keeping each person's newest message in each chat). With the chain on, a link used with the fallback id (a blocked fingerprint script) is not deleted: at the same 8 days it is stripped of the account id, names, language, photo flag, chat title, profile analysis and challenge secret, so that only the fallback id, the chat id, the dates and the dead link string stay for the watcher. Bans, profiles and chat registrations are never deleted.
 
 ## Smoke test
 
