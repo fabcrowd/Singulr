@@ -123,6 +123,10 @@ async def reconcile_chain_writes(
         key = (ban.fingerprint_hash, ban.channel_id or 0)
         if key in written:
             continue
+        # An unban may have come while earlier ones waited for the chain.
+        await session.refresh(ban)
+        if ban.status != "active":
+            continue
         result = await client.record_ban(
             ban.fingerprint_hash,
             ban.stylometry_hash,
@@ -137,8 +141,15 @@ async def reconcile_chain_writes(
         ban.chain_tx, ban.chain_ban_index = result
         written.add(key)
         pushed += 1
+        # At once: an unban from here on sees the record and overturns it itself.
+        await session.commit()
+        await session.refresh(ban)
+        if ban.status != "active" and ban.chain_tx == result[0]:
+            # Lifted during the write, so nothing was overturned. The record is not
+            # mined yet: it is owed, and a later sweep sends the overturn.
+            ban.chain_overturn_pending = True
+            await session.commit()
 
     if pushed:
-        await session.commit()
         logger.info("Chain reconciliation pushed %d ban(s)", pushed)
     return pushed
