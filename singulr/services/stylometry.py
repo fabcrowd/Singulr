@@ -81,15 +81,22 @@ def extract_features(text: str) -> dict[str, float]:
     }
 
 
-def merge_feature_vectors(vectors: list[dict[str, float]]) -> dict[str, float]:
-    """Average feature vectors across messages."""
+def merge_feature_vectors(
+    vectors: list[dict[str, float]], weights: list[int] | None = None
+) -> dict[str, float]:
+    """Average feature vectors across messages.
+
+    A vector that is already an average is weighted by the number of messages in it.
+    """
     if not vectors:
         return {}
+    weights = weights or [1] * len(vectors)
     keys = vectors[0].keys()
     merged: dict[str, float] = {}
     for key in keys:
-        values = [v[key] for v in vectors if key in v]
-        merged[key] = sum(values) / len(values) if values else 0.0
+        values = [(v[key], w) for v, w in zip(vectors, weights, strict=True) if key in v]
+        total = sum(w for _, w in values)
+        merged[key] = sum(value * w for value, w in values) / total if total else 0.0
     return merged
 
 
