@@ -106,7 +106,12 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     message = update.message
     chat = update.effective_chat
-    if not message or not chat or chat.type != ChatType.PRIVATE:
+    if not message or not chat:
+        return
+    if chat.type != ChatType.PRIVATE:
+        # The group gate has already stopped everyone who does not administer this group.
+        if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            await message.reply_text("Open a private chat with me and send /help.")
         return
     bot = await context.bot.get_me()
     guide = admin_install_guide_text(bot_username=bot.username)

@@ -1458,7 +1458,12 @@ async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     message = update.message
     chat = update.effective_chat
     user = update.effective_user
-    if not message or not chat or not user or chat.type != "private":
+    if not message or not chat or not user:
+        return
+    if chat.type != "private":
+        # The group gate has already stopped everyone who does not administer this group.
+        if chat.type in ("group", "supergroup"):
+            await message.reply_text("Open a private chat with me and send /setup.")
         return
     rows, purged_titles = await setup_rows_for_user(context.bot, user.id)
     if purged_titles:
