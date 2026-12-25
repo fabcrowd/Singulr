@@ -146,12 +146,15 @@ def rhythm_links_ban(probe: dict, banned: list[dict], members: list[dict]) -> bo
 
 
 def _cleaned(profile: dict) -> dict:
-    """The profile with unusable gaps zeroed in place, which the app's similarity skips."""
+    """Only the gaps, with unusable ones zeroed in place, which the app's similarity skips.
+
+    The device type and capture method are left out: the client declares them, so a replay
+    could name another kind each time and never be compared.
+    """
     rhythm = profile.get("rhythm")
     if not isinstance(rhythm, (list, tuple)):
         rhythm = []
     return {
-        **profile,
         "rhythm": [v if isinstance(v, (int, float)) and 0 < v < math.inf else 0.0 for v in rhythm],
     }
 

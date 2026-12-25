@@ -224,7 +224,7 @@ async def test_a_closer_typist_of_another_chat_is_not_in_the_pool(
 async def test_members_of_another_chat_do_not_fill_the_pool(db_session: AsyncSession) -> None:
     banned, rng = await _rhythm_world(
         db_session,
-        members=10,
+        members=4,
         ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)},
     )
     await _add(

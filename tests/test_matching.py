@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -228,6 +228,8 @@ async def test_high_keystroke_similarity_alone_admits(db_session: AsyncSession) 
             fingerprint_hash=fingerprint,
             keystroke_profile=banned_profile,
             device_type="desktop",
+            # Older than the seven days in which R9d looks for copied samples.
+            created_at=datetime.now(UTC) - timedelta(days=10),
         )
     )
     await db_session.commit()

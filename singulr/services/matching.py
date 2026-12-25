@@ -34,6 +34,7 @@ from singulr.services.network_reputation import (
 )
 from singulr.services.reinstatement import is_ban_blocking
 from singulr.services.reverification import MEMBER_STATUSES
+from singulr.services.rhythm_match import MIN_POOL_MEMBERS, copied_sample, rhythm_links_ban
 from singulr.services.social_profile import (
     ROLE_WORD_SCORE,
     SocialProfileContext,
@@ -50,10 +51,14 @@ CHAIN_UNAVAILABLE_FACTOR = "chain_unavailable"
 IP_BAN_SCORE_MAX_AGE_DAYS = 30
 RECENT_IP_BAN_MAX_AGE_DAYS = 7
 # Members needed, and compared at most, before typing rhythm can rank a ban first.
+# Below the minimum, and for samples with hold times, `rhythm_links_ban` decides instead.
 RHYTHM_MIN_MEMBERS = 20
 RHYTHM_MAX_MEMBERS = 40
 # Newest rows read to fill the pool: some cannot be compared, or repeat a person.
 RHYTHM_CANDIDATE_ROWS = 4 * RHYTHM_MAX_MEMBERS
+# R9d: how far back, and how many stored samples, a new one is compared with.
+COPIED_SAMPLE_WINDOW_DAYS = 7
+COPIED_SAMPLE_ROWS = 100
 
 
 async def _prior_rejections(
@@ -302,6 +307,11 @@ async def _rhythm_member_pool(
     ]
 
 
+def _has_holds(profile: dict) -> bool:
+    """True when the sample carries enough key hold times to be compared by them."""
+    return sum(hold > 0 for hold in profile.get("holds") or []) >= MIN_RHYTHM_POSITIONS
+
+
 async def _rhythm_ranks_ban_first(
     session: AsyncSession,
     *,
@@ -310,7 +320,11 @@ async def _rhythm_ranks_ban_first(
     telegram_user_id: int,
     channel_id: int | None = None,
 ) -> bool:
-    """True when the joiner types more like the banned identity than like any member.
+    """True when the joiner's typing links them to the banned identity.
+
+    With hold times on both sides, or 5 to 19 comparable members, the joiner must be close to
+    the ban's newest sample for this pool (`rhythm_links_ban`). Otherwise, from 20 members on,
+    the ban must rank first among them.
 
     Only call this for a ban already linked to the joiner by IP or fingerprint.
     """
@@ -330,9 +344,16 @@ async def _rhythm_ranks_ban_first(
         filters = [Profile.telegram_user_id == ban.telegram_user_id]
         if identity_ids:
             filters.append(Profile.identity_id.in_(identity_ids))
-    banned = (await session.scalars(select(Profile).where(or_(*filters)))).all()
+    banned = (
+        await session.scalars(
+            select(Profile)
+            .where(or_(*filters))
+            .order_by(Profile.created_at.desc(), Profile.id.desc())
+        )
+    ).all()
+    # Newest first, so the first entry is the ban's newest comparable sample.
     ban_scores = [
-        score
+        (score, profile.keystroke_profile)
         for profile in banned
         if (
             score := comparable_rhythm_similarity(
@@ -343,7 +364,8 @@ async def _rhythm_ranks_ban_first(
     ]
     if not ban_scores:
         return False
-    best_ban_score = max(ban_scores)
+    best_ban_score = max(score for score, _ in ban_scores)
+    newest_ban_sample = ban_scores[0][1]
 
     excluded = {profile.telegram_user_id for profile in banned} | {telegram_user_id}
     if ban.telegram_user_id is not None:
@@ -355,15 +377,49 @@ async def _rhythm_ranks_ban_first(
         excluded=excluded,
         channel_id=channel_id,
     )
-    compared = 0
-    for member in members:
-        score = comparable_rhythm_similarity(keystroke_profile, member.keystroke_profile or {})
-        if score is None:
-            continue
-        if score >= best_ban_score:
-            return False
-        compared += 1
-    return compared >= RHYTHM_MIN_MEMBERS
+    member_scores = [
+        score
+        for member in members
+        if (
+            score := comparable_rhythm_similarity(
+                keystroke_profile, member.keystroke_profile or {}
+            )
+        )
+        is not None
+    ]
+    if len(member_scores) < MIN_POOL_MEMBERS:
+        return False
+    both_have_holds = _has_holds(keystroke_profile) and _has_holds(newest_ban_sample)
+    if both_have_holds or len(member_scores) < RHYTHM_MIN_MEMBERS:
+        return rhythm_links_ban(
+            keystroke_profile,
+            [newest_ban_sample],
+            [member.keystroke_profile or {} for member in members],
+        )
+    return max(member_scores) < best_ban_score
+
+
+async def _sample_was_copied(
+    session: AsyncSession,
+    *,
+    keystroke_profile: dict,
+    telegram_user_id: int,
+    channel_id: int | None,
+) -> bool:
+    """R9d: this sample is a near-copy of one another account sent here lately."""
+    # A held write rewrites the sample and sets held_at; no column dates other rewrites.
+    written_at = func.coalesce(Profile.held_at, Profile.created_at)
+    others = await session.scalars(
+        select(Profile.keystroke_profile)
+        .where(
+            *_in_community(Profile.channel_id, channel_id),
+            Profile.telegram_user_id != telegram_user_id,
+            written_at >= datetime.now(UTC) - timedelta(days=COPIED_SAMPLE_WINDOW_DAYS),
+        )
+        .order_by(written_at.desc(), Profile.id.desc())
+        .limit(COPIED_SAMPLE_ROWS)
+    )
+    return copied_sample(keystroke_profile, list(others)) is not None
 
 
 async def check_ip_velocity(
@@ -716,6 +772,16 @@ async def check_known_bad(
     if automation_outcome is not None:
         decision = Decision.BLOCK if automation_outcome.action == "block" else Decision.PENDING
         outcomes.append((decision, automation_outcome.reason, None))
+
+    # R9d: a replayed sample holds at every preset and never denies.
+    if keystroke_profile and await _sample_was_copied(
+        session,
+        keystroke_profile=keystroke_profile,
+        telegram_user_id=telegram_user_id,
+        channel_id=channel_id,
+    ):
+        factors.append("copied_typing_sample")
+        outcomes.append((Decision.PENDING, "Typing sample copied from another account", None))
 
     # Typing rhythm is supporting evidence only, for bans already linked by IP or
     # fingerprint. An R4a ban already holds, so there it is recorded and not scored.

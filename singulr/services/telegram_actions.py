@@ -203,6 +203,7 @@ _RISK_FACTOR_LABELS: dict[str, str] = {
     "device_profile_match": "Same kind of device as on a ban with this address",
     "shared_fingerprint_with_member": "Same device model as an admitted member",
     "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
+    "copied_typing_sample": "Typing sample copied from another account",
     **{
         f"other_community_ban:{category.value}": (
             f"Banned by another community: {category.value.replace('_', ' ')}"

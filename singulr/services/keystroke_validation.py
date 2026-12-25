@@ -10,6 +10,10 @@ MAX_KEYSTROKES = 500
 MAX_SUBMIT_BODY_BYTES = 65_536
 MIN_TYPING_DURATION_MS = 3_000
 MIN_FLIGHT_CV = 0.08
+# Samples with this many gaps or more are held to the higher floor. A few gaps of a real person
+# can look alike by chance, so shorter samples keep the lower one.
+MIN_FLIGHT_CV_FULL = 0.12
+FULL_SAMPLE_MIN_GAPS = 10
 
 
 def extract_flight_times(keystrokes: list[dict[str, Any]]) -> list[float]:
@@ -59,13 +63,18 @@ def typing_duration_ms(keystrokes: list[dict[str, Any]]) -> float | None:
     return max(timestamps) - min(timestamps)
 
 
+def _too_uniform(cv: float | None, gaps: int) -> bool:
+    """True when the variation is below the floor for a sample of ``gaps`` gaps."""
+    floor = MIN_FLIGHT_CV_FULL if gaps >= FULL_SAMPLE_MIN_GAPS else MIN_FLIGHT_CV
+    return cv is not None and cv < floor
+
+
 def is_synthetic_keystroke_rhythm(keystrokes: list[dict[str, Any]]) -> bool:
     """True when inter-key flight times or key-down gaps are unnaturally uniform."""
     flights = gap_flights(extract_flight_times(keystrokes))
-    variations = [flight_coefficient_of_variation(flights) if len(flights) >= 4 else None]
-    if len(keystrokes) >= 4:
-        variations.append(down_gap_cv(keystrokes))
-    return any(cv is not None and cv < MIN_FLIGHT_CV for cv in variations)
+    if len(flights) >= 4 and _too_uniform(flight_coefficient_of_variation(flights), len(flights)):
+        return True
+    return len(keystrokes) >= 4 and _too_uniform(down_gap_cv(keystrokes), len(keystrokes) - 1)
 
 
 def is_too_fast_typing(keystrokes: list[dict[str, Any]]) -> bool:
@@ -92,7 +101,8 @@ def keystroke_risk_factors_from_profile(profile: dict[str, Any]) -> list[str]:
     # The capture method is the client's claim, so it skips no check.
     if profile.get("keystroke_count", 0) >= 4:
         variations = (profile.get("flight_cv"), profile.get("down_gap_cv"))
-        if any(cv is not None and cv < MIN_FLIGHT_CV for cv in variations):
+        gaps = profile["keystroke_count"] - 1
+        if any(_too_uniform(cv, gaps) for cv in variations):
             factors.append("synthetic_keystroke")
     duration = profile.get("duration_ms")
     if profile.get("keystroke_count", 0) >= 3 and duration is not None and duration < MIN_TYPING_DURATION_MS:

@@ -126,7 +126,8 @@ def test_other_device_or_capture_method_is_not_comparable() -> None:
     assert not rhythm_links_ban(probe, [mobile], _pool(20))
     assert not rhythm_links_ban(probe, banned, _pool(20, device="mobile"))
     assert not rhythm_links_ban(probe, [{**banned[0], "capture_method": "input_timing"}], _pool(20))
-    assert copied_sample(probe, [{**probe, "device_type": "mobile"}]) is None
+    # A copy is the exception: the client declares these, so they do not hide a replay.
+    assert copied_sample(probe, [{**probe, "device_type": "mobile"}]) is not None
 
 
 def test_exact_rescaled_and_noisy_copies_are_found() -> None:

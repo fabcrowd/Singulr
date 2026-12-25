@@ -25,26 +25,26 @@ Audit of this goal before the start (independent reviewer): REVISE; its points a
 
 ## Goal 2 findings (kept as they come in)
 
-- [ ] IPv6 hashed whole: `singulr/services/hashing.py:29`, used by `singulr/api/verify.py:530,650`.
-- [ ] One-event sample passes submit: `singulr/api/verify.py:623`; script checks skipped: `singulr/services/keystroke_validation.py:85-90`; omitted or all-zero `flight` skips the variation check.
-- [ ] No server-side time since precheck: `singulr/api/verify.py:592-594`.
-- [ ] R4b counts a member of any community: `singulr/services/matching.py:440-449`.
-- [ ] R6 counts a member of any community: `singulr/services/matching.py:460-470`.
-- [ ] Fallback id discarded when the real id arrives, so blocking the script changes the id: `singulr/api/verify.py:273-275`.
-- [ ] R3 compares only the ban's own address: `singulr/services/matching.py:415-420`. Decision: not changed. Addresses added after the ban would let a banned account put a shared network (a campus, a carrier address) on its own ban and get strangers held or denied; the case is still held by R4a. Before the ban an account normally has one verify session, so there is little earlier data to draw on.
+- [x] IPv6 hashed whole: `singulr/services/hashing.py:29`, used by `singulr/api/verify.py:530,650`. Fixed in b36bcd7.
+- [x] One-event sample passes submit: `singulr/api/verify.py:623`; script checks skipped: `singulr/services/keystroke_validation.py:85-90`; omitted or all-zero `flight` skips the variation check. Fixed in b36bcd7.
+- [x] No server-side time since precheck: `singulr/api/verify.py:592-594`. Fixed in b36bcd7.
+- [x] R4b counts a member of any community: `singulr/services/matching.py:440-449`. Fixed in a0b114c.
+- [x] R6 counts a member of any community: `singulr/services/matching.py:460-470`. Fixed in a0b114c.
+- [x] Fallback id discarded when the real id arrives, so blocking the script changes the id: `singulr/api/verify.py:273-275`. Fixed in b36bcd7 (reload) and 4a9fda5 (R5b holds the banned person).
+- [x] R3 compares only the ban's own address: `singulr/services/matching.py:415-420`. Decision: not changed. Addresses added after the ban would let a banned account put a shared network (a campus, a carrier address) on its own ban and get strangers held or denied; the case is still held by R4a. Before the ban an account normally has one verify session, so there is little earlier data to draw on.
 
 From the cold bug hunt (probes in the session scratch folder `hunt1`; each was run):
-- [ ] High: R4a/R4b counts a member of any chat (`matching.py:440`): a second account in another community turns HOLD into ADMIT+NOTE here.
-- [ ] High: a repeat denial never stores a second device token on an existing ban row (`services/bans.py:92`): a later new account in that browser on another address gets ADMIT, expected DENY (R2).
-- [ ] High: a banned person with the fingerprint script blocked, same address, ban 8 days old, gets ADMIT+NOTE (`api/verify.py:556`): the `fb_` id cannot match the stored real fingerprint.
-- [ ] Medium: R6 is not chat-scoped (`matching.py:460`).
-- [ ] Medium: unshared operator and trusted-chat bans are dropped by the visibility filter (`matching.py:118`, `bans.py:59`): the banned account gets ADMIT, expected DENY (R1).
-- [ ] Medium: repeat denials never refresh the ban's address (`bans.py:92`). Decision: not changed, same reason as the R3 line above.
-- [ ] Medium: three holds of strangers with the same phone fingerprint in two other chats HOLD an identical-phone joiner (`matching.py:56`). Rule R10 now says: not when a member of this community shares the fingerprint.
-- [ ] Low: `ip_velocity` counts people of other chats (`matching.py:324`), which pushed an L13 joiner to a note.
-- [ ] Low: an innocent person who reloads with the fingerprint script now blocked is HELD for a visitor mismatch (`api/verify.py:638`).
-- [ ] Low, direct API only: constant key-down spacing with no `flight` or a negative `flight`, and two keys 1 ms apart, are admitted (`services/keystroke_validation.py:81`).
-- [ ] Read only: the rhythm pool is not chat-scoped (`matching.py:295-312`); it is also the slowest query (66% of database time in the benchmark).
+- [x] High: R4a/R4b counts a member of any chat (`matching.py:440`): a second account in another community turns HOLD into ADMIT+NOTE here. Fixed in a0b114c.
+- [x] High: a repeat denial never stores a second device token on an existing ban row (`services/bans.py:92`): a later new account in that browser on another address gets ADMIT, expected DENY (R2). Fixed in 4a9fda5.
+- [x] High: a banned person with the fingerprint script blocked, same address, ban 8 days old, gets ADMIT+NOTE (`api/verify.py:556`): the `fb_` id cannot match the stored real fingerprint. Fixed in 4a9fda5 (R5b: held).
+- [x] Medium: R6 is not chat-scoped (`matching.py:460`). Fixed in a0b114c.
+- [x] Medium: unshared operator and trusted-chat bans are dropped by the visibility filter (`matching.py:118`, `bans.py:59`): the banned account gets ADMIT, expected DENY (R1). Fixed in a0b114c, watcher and linked list in b36bcd7.
+- [x] Medium: repeat denials never refresh the ban's address (`bans.py:92`). Decision: not changed, same reason as the R3 line above.
+- [x] Medium: three holds of strangers with the same phone fingerprint in two other chats HOLD an identical-phone joiner (`matching.py:56`). Rule R10 now says: not when a member of this community shares the fingerprint. Fixed in a0b114c.
+- [x] Low: `ip_velocity` counts people of other chats (`matching.py:324`), which pushed an L13 joiner to a note. Fixed in a0b114c.
+- [x] Low: an innocent person who reloads with the fingerprint script now blocked is HELD for a visitor mismatch (`api/verify.py:638`). Fixed in b36bcd7.
+- [x] Low, direct API only: constant key-down spacing with no `flight` or a negative `flight`, and two keys 1 ms apart, are admitted (`services/keystroke_validation.py:81`). Fixed in b36bcd7.
+- [x] Read only: the rhythm pool is not chat-scoped (`matching.py:295-312`); it is also the slowest query (66% of database time in the benchmark). Fixed in a0b114c, index in b36bcd7.
 - Not checked by the hunt: two submits at the same moment, Postgres-only behavior, a submit after the join request was decided, the blocklist, on-chain paths, appeals.
 
 Speed baseline (Postgres 16, 50,000 profiles, 5,000 bans, 200,000 sessions; `cache/bench/baseline.json`): decision median / 95th percentile in ms: clean newcomer 11.7 / 18.9; shared fingerprint of a ban 11.7 / 12.6; banned address with typing 98.8 / 127.3; member's device token 10.3 / 10.8. HTTP precheck 17.7 / 19.0, submit 25.6 / 27.4. Target: the banned-address kind at 64 ms or less at the 95th percentile.

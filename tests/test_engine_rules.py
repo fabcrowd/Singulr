@@ -658,8 +658,21 @@ def _jitter(flights: list[float], rng: random.Random, spread: float) -> list[flo
     return [f * rng.uniform(1 - spread, 1 + spread) for f in flights]
 
 
+def _no_holds(profile: dict) -> dict:
+    """The sample as a phone keyboard stores it, with no key hold times."""
+    return {key: value for key, value in profile.items() if key != "holds"}
+
+
+def _days_ago(days: int) -> datetime:
+    return datetime.now(UTC) - timedelta(days=days)
+
+
 async def _rhythm_world(
-    session: AsyncSession, *, members: int = 25, ban_overrides: dict | None = None
+    session: AsyncSession,
+    *,
+    members: int = 25,
+    ban_overrides: dict | None = None,
+    holds: bool = True,
 ) -> tuple[list[float], random.Random]:
     """One ban with a stored rhythm plus ``members`` members with random rhythms."""
     rng = random.Random(20261224)
@@ -670,14 +683,18 @@ async def _rhythm_world(
         _member(
             BANNED_USER,
             fingerprint_hash=FP,
-            keystroke_profile=_typing(banned),
+            keystroke_profile=_typing(banned) if holds else _no_holds(_typing(banned)),
             status="banned",
+            # Older than the seven days in which R9d looks for copied samples.
+            created_at=_days_ago(10),
         ),
         *[
             _member(
                 MEMBER + index,
                 fingerprint_hash=f"0x{index:064x}",
-                keystroke_profile=_typing(_flights(rng)),
+                keystroke_profile=_typing(_flights(rng))
+                if holds
+                else _no_holds(_typing(_flights(rng))),
             )
             for index in range(members)
         ],
@@ -724,11 +741,11 @@ async def test_rhythm_adds_35_when_linked_and_ranked_first(
     assert "evasion_score:70" in result.risk_factors
 
 
-async def test_rhythm_no_points_with_fewer_than_twenty_members(db_session: AsyncSession) -> None:
+async def test_rhythm_no_points_with_fewer_than_five_members(db_session: AsyncSession) -> None:
     # 10 days old, so that the ban's IP address alone adds no note.
     banned, _ = await _rhythm_world(
         db_session,
-        members=19,
+        members=4,
         ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)},
     )
     result = await _check(db_session, ip_hash=IP, keystroke_profile=_typing(banned))
@@ -737,11 +754,15 @@ async def test_rhythm_no_points_with_fewer_than_twenty_members(db_session: Async
 
 
 async def test_rhythm_no_points_when_a_member_is_as_close(db_session: AsyncSession) -> None:
+    # Without hold times, where ranking first still decides.
     banned, _ = await _rhythm_world(
-        db_session, ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)}
+        db_session,
+        ban_overrides={"banned_at": datetime.now(UTC) - timedelta(days=10)},
+        holds=False,
     )
-    await _add(db_session, _member(4000, keystroke_profile=_typing(banned)))
-    result = await _check(db_session, ip_hash=IP, keystroke_profile=_typing(banned))
+    sample = _no_holds(_typing(banned))
+    await _add(db_session, _member(4000, keystroke_profile=sample, created_at=_days_ago(10)))
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=sample)
     assert result.decision == ADMIT
     assert not any("rhythm" in factor for factor in result.risk_factors)
 
