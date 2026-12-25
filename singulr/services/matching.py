@@ -289,6 +289,13 @@ async def _cleared_matches(
     device_token_hash: str | None,
 ) -> list[int]:
     """The cleared bans that R2 or R3 would match on this attempt."""
+    # Nearly every account has none: the bans and their browsers are then not read again.
+    cleared = (
+        AppealClearance.telegram_user_id == telegram_user_id,
+        AppealClearance.channel_id == channel_id,
+    )
+    if await session.scalar(select(AppealClearance.id).where(*cleared).limit(1)) is None:
+        return []
     matches = [and_(Ban.fingerprint_hash == fingerprint_hash, Ban.ip_hash.in_(addresses))]
     if device_token_hash:
         remembering = select(BanDeviceToken.ban_id).where(
@@ -299,8 +306,7 @@ async def _cleared_matches(
         select(Ban.id)
         .join(AppealClearance, AppealClearance.ban_id == Ban.id)
         .where(
-            AppealClearance.telegram_user_id == telegram_user_id,
-            AppealClearance.channel_id == channel_id,
+            *cleared,
             # Banned again since the admins decided: a new ban, which they have not seen.
             Ban.banned_at <= AppealClearance.created_at,
             Ban.status == "active",
