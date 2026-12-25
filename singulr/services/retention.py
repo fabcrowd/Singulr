@@ -330,6 +330,10 @@ async def _close_one(
             await _count_again(session_factory, channel_id, user_id)
             return False
         logger.info("No join request declined for %s in %s: %s", user_id, channel_id, exc)
+        if link_only:
+            # Withdrawn, or declined by an admin: nothing of theirs timed out.
+            await _end_wait(session_factory, channel_id, user_id)
+            return True
     # Only once the request is closed: a decline that keeps failing is retried every day.
     try:
         await app.bot.send_message(

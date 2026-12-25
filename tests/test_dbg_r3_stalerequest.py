@@ -11,7 +11,7 @@ import pytest
 from httpx import ASGITransport
 from sqlalchemy import delete, select, update
 from telegram.constants import ChatMemberStatus
-from telegram.error import RetryAfter
+from telegram.error import BadRequest, RetryAfter
 
 from singulr.bot import handlers
 from singulr.config import VERIFICATION_SENTENCE
@@ -157,6 +157,23 @@ async def test_a_sent_link_of_an_unprotected_chat_is_deleted_without_telegram(
 
     assert await _waits() == 0
     assert app.bot.mock_calls == []
+
+
+async def test_a_gone_request_of_an_unused_link_is_closed_without_a_message(
+    file_db: None,
+) -> None:
+    """Withdrawn, or declined by an admin in Telegram: nothing of theirs timed out."""
+    await _protect()
+    app = _bot_app()
+    await _ask_to_join(app, CHAT)
+    app.bot.decline_chat_join_request = AsyncMock(side_effect=BadRequest("Hide_requester_missing"))
+    app.bot.send_message.reset_mock()
+    await _age(15)
+
+    assert await retention.close_old_requests(app) == 1
+
+    assert await _waits() == 0
+    assert [chat for chat, _ in _sent(app)] == []
 
 
 # --- dead-link texts (texts:0) ---------------------------------------------------
