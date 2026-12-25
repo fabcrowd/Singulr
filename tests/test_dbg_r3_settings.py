@@ -88,6 +88,26 @@ async def test_a_non_ascii_admin_key_sent_as_utf_8_is_accepted(
     assert response.status_code == 200
 
 
+def test_the_blocklist_is_read_again_only_when_it_changes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "blocklist.json"
+    path.write_text('{"entries": [{"telegram_user_id": 1}, {}]}', encoding="utf-8")
+    settings = Settings(bot_token="", social_blocklist_path=str(path))
+
+    def skipped() -> int:
+        return sum("is skipped" in record.getMessage() for record in caplog.records)
+
+    assert config_problems(settings) == config_problems(settings) == []
+    assert skipped() == 1
+
+    path.write_text("not json", encoding="utf-8")
+
+    assert len(config_problems(settings)) == 1
+    assert len(config_problems(settings)) == 1
+    assert sum("cannot be loaded" in record.getMessage() for record in caplog.records) == 1
+
+
 @pytest.mark.parametrize("content", [None, "not json", '{"entires": []}'])
 def test_a_blocklist_that_cannot_be_read_is_reported_at_start(
     tmp_path: Path, content: str | None

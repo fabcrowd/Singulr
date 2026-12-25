@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from singulr.config import Settings
@@ -42,6 +44,25 @@ def is_placeholder_admin_key(value: str) -> bool:
     return key in PLACEHOLDER_ADMIN_KEYS or (key.startswith("<") and key.endswith(">"))
 
 
+def _file_stamp(path: str) -> tuple[int, int, int] | None:
+    """What changes when the file is written, replaced or has its permissions changed."""
+    try:
+        status = Path(path).stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_ctime_ns, status.st_size
+
+
+# /health is open to anyone, so an unchanged file is not read and logged again for each call.
+@lru_cache(maxsize=1)
+def _blocklist_readable(path: str, stamp: tuple[int, int, int] | None) -> bool:
+    try:
+        load_blocklist(path)
+    except SocialProfileProviderError:
+        return False
+    return True
+
+
 def config_problems(settings: Settings) -> list[str]:
     """One plain line per problem, naming the variable and what to do."""
     problems: list[str] = []
@@ -61,13 +82,11 @@ def config_problems(settings: Settings) -> list[str]:
             "ADMIN_API_KEY is empty, so the operator API is off. Set a long random value "
             "and restart."
         )
-    if settings.social_blocklist_path.strip():
-        try:
-            load_blocklist(settings.social_blocklist_path)
-        except SocialProfileProviderError:
-            problems.append(
-                f"SOCIAL_BLOCKLIST_PATH is set to {settings.social_blocklist_path} but the blocklist there "
-                "cannot be read, so nobody is checked against it. In Docker the file must be in the data/ "
-                "folder and the value data/<file name>."
-            )
+    path = settings.social_blocklist_path
+    if path.strip() and not _blocklist_readable(path, _file_stamp(path)):
+        problems.append(
+            f"SOCIAL_BLOCKLIST_PATH is set to {path} but the blocklist there "
+            "cannot be read, so nobody is checked against it. In Docker the file must be in the data/ "
+            "folder and the value data/<file name>."
+        )
     return problems
