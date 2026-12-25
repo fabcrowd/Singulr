@@ -173,3 +173,52 @@ async def test_start_over_keeps_the_same_question_live(bot: _Bot) -> None:
         await bot.tap(data, question)
 
     assert (await _row(ALPHA)).security_preset == "strict"
+
+
+# memory-state:2
+
+
+async def _finish(bot: _Bot, question: int, answers: tuple[str, ...], user_id: int) -> None:
+    for data in (*answers, "sec_soc_done", "sec_auto_pending", "sec_confirm_yes"):
+        await bot.tap(data, question, user_id)
+
+
+@pytest.mark.asyncio
+async def test_an_open_wizard_does_not_undo_a_newer_save(bot: _Bot) -> None:
+    first = await bot.security(ALPHA)
+    second = await bot.security(ALPHA, OTHER_ADMIN)
+    await _finish(bot, second, ("sec_preset_balanced", "sec_net_read"), OTHER_ADMIN)
+    assert (await _row(ALPHA)).share_bans_to_network is False
+
+    await _finish(bot, first, ("sec_preset_strict", "sec_net_read_write"), ADMIN)
+
+    row = await _row(ALPHA)
+    assert row.share_bans_to_network is False
+    assert row.security_preset == "balanced"
+    assert "Nothing was saved" in bot.edited[-1][1]
+
+
+@pytest.mark.asyncio
+async def test_a_setup_change_left_open_does_not_undo_a_newer_save(bot: _Bot) -> None:
+    level = await bot.change_from_setup(1, ALPHA)
+    second = await bot.security(ALPHA, OTHER_ADMIN)
+    await _finish(bot, second, ("sec_preset_balanced", "sec_net_read"), OTHER_ADMIN)
+
+    await bot.tap("sec_preset_strict", level)
+    await bot.tap("sec_confirm_yes", level)
+
+    row = await _row(ALPHA)
+    assert row.share_bans_to_network is False
+    assert row.security_preset == "balanced"
+
+
+@pytest.mark.asyncio
+async def test_a_wizard_left_open_does_not_recreate_removed_settings(bot: _Bot) -> None:
+    question = await bot.security(ALPHA)
+    async with SessionLocal() as session:
+        await session.delete(await session.get(ChannelSecuritySettings, ALPHA))
+        await session.commit()
+
+    await _finish(bot, question, ("sec_preset_strict", "sec_net_read"), ADMIN)
+
+    assert await _row(ALPHA) is None

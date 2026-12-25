@@ -48,6 +48,7 @@ WIZARD_AI_THRESHOLD_KEY = "security_wizard_ai_threshold"
 WIZARD_FROM_SETUP_KEY = "security_wizard_from_setup"
 WIZARD_MESSAGE_KEY = "security_wizard_message_id"
 WIZARD_TITLE_KEY = "security_wizard_title"
+WIZARD_SAVED_AT_KEY = "security_wizard_saved_at"
 
 SETUP_POLICY_STEP_LABELS: dict[int, str] = {
     1: "Level",
@@ -144,6 +145,11 @@ def _chat_title(role: ChatRole | None) -> str:
     if role is None:
         return "your channel"
     return role.title or str(role.chat_id)
+
+
+def _saved_at(row: ChannelSecuritySettings | None):
+    """When the chat's policy was last saved; None when it has none."""
+    return row.wizard_completed_at if row is not None else None
 
 
 def _preset_keyboard() -> InlineKeyboardMarkup:
@@ -283,6 +289,7 @@ def _wizard_user_data_keys() -> tuple[str, ...]:
         WIZARD_FROM_SETUP_KEY,
         WIZARD_MESSAGE_KEY,
         WIZARD_TITLE_KEY,
+        WIZARD_SAVED_AT_KEY,
     )
 
 
@@ -355,6 +362,7 @@ async def _begin_wizard(send, context: ContextTypes.DEFAULT_TYPE, channel_id: in
         _load_wizard_user_data_from_row(context, existing)
     context.user_data[WIZARD_CHANNEL_KEY] = channel_id
     context.user_data[WIZARD_TITLE_KEY] = _chat_title(role)
+    context.user_data[WIZARD_SAVED_AT_KEY] = _saved_at(existing)
 
     await _send_question(send, context, _preset_question_text(), _preset_keyboard())
     return WizardState.PRESET
@@ -579,6 +587,7 @@ async def begin_policy_edit_from_setup(
     _load_wizard_user_data_from_row(context, row)
     context.user_data[WIZARD_FROM_SETUP_KEY] = True
     context.user_data[WIZARD_TITLE_KEY] = _chat_title(role)
+    context.user_data[WIZARD_SAVED_AT_KEY] = _saved_at(row)
 
     label = SETUP_POLICY_STEP_LABELS[step]
     await _send_question(
@@ -762,7 +771,12 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         # The same message asks the first question again, about the same chat.
         kept = {
             key: context.user_data[key]
-            for key in (WIZARD_CHANNEL_KEY, WIZARD_MESSAGE_KEY, WIZARD_TITLE_KEY)
+            for key in (
+                WIZARD_CHANNEL_KEY,
+                WIZARD_MESSAGE_KEY,
+                WIZARD_TITLE_KEY,
+                WIZARD_SAVED_AT_KEY,
+            )
             if key in context.user_data
         }
         _clear_wizard_user_data(context)
@@ -798,6 +812,16 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     async with SessionLocal() as session:
         existing = await session.get(ChannelSecuritySettings, channel_id)
+        # The answers include a copy of the settings as they were when the question was asked.
+        if WIZARD_SAVED_AT_KEY in context.user_data and (
+            _saved_at(existing) != context.user_data[WIZARD_SAVED_AT_KEY]
+        ):
+            await query.edit_message_text(
+                "These settings were changed while this was open. Nothing was saved. "
+                "Send /setup to see them, then change them again."
+            )
+            _clear_wizard_user_data(context)
+            return ConversationHandler.END
         first_time = existing is None or existing.wizard_completed_at is None
         row = await upsert_channel_security_settings(
             session,
