@@ -185,6 +185,8 @@ async def _start_replies(*banned_in: int) -> list[str]:
         for chat_id in banned_in:
             await record_ban(session, telegram_user_id=USER, channel_id=chat_id)
     app = _bot_app()
+    titles = {CHAT: "Harbor", OTHER: "Lagoon"}
+    app.bot.get_chat.side_effect = lambda chat_id: SimpleNamespace(title=titles[chat_id])
     message = MagicMock()
     message.reply_text = AsyncMock()
     user = SimpleNamespace(
