@@ -136,6 +136,7 @@ def test_second_press_says_already_done(button, app, fake):
     data = f"{button}_{community.protected}_{held}"
     first = "Approved" if button == "permit" else "denied and banned"
     a.press_and_wait(fake, community.admin, data, first, chat_id=community.alerts)
+    a.settle(fake)  # Deny also sends "Linked accounts" a moment later
     member = fake.member(community.protected, held)
     before = len(fake.messages(community.alerts))
     fake.press(community.admin, data, chat_id=community.alerts)

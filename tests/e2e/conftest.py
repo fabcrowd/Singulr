@@ -47,6 +47,9 @@ def pytest_configure(config) -> None:
     import report
 
     _config = config
+    shard = config.getoption("shard")
+    if shard:  # parallel shards may not share one Postgres database
+        os.environ["E2E_SHARD_WORKER"] = f"shard{shard.split('/')[0]}"
     report.CACHE.mkdir(parents=True, exist_ok=True)
     _results_path().write_text("", encoding="utf-8")
     if not config.getoption("shard"):
@@ -213,7 +216,7 @@ class App:
                 seen.pop(check)
         assert all(seen.values()), f"app settings differ from the harness environment: {seen}"
         if not env["DATABASE_URL"].startswith("sqlite"):
-            if os.environ.get("PYTEST_XDIST_WORKER"):
+            if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("E2E_SHARD_WORKER"):
                 harness.create_worker_database(self.tmp_path, env)
             harness.reset_external_database(self.tmp_path, env)
 

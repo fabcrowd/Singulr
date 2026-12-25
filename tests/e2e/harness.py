@@ -122,7 +122,7 @@ def database_url(workdir: Path) -> str:
     if not external:
         return f"sqlite+aiosqlite:///{(workdir / 'e2e.db').as_posix()}"
     # Parallel workers may not share one schema: each gets its own database.
-    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    worker = os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("E2E_SHARD_WORKER")
     return f"{external}_{worker}" if worker else external
 
 
