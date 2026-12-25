@@ -9,8 +9,10 @@ from sqlalchemy import select
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from singulr.bot import chat_setup
+from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
+from singulr.services.telegram_actions import resolve_admin_ops_chat_id, resolve_log_chat_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -131,3 +133,67 @@ async def test_setup_removes_and_names_only_the_callers_own_install(app_db) -> N
 
     assert "c-200" in told[0] and "c-100" not in told[0]
     assert await _chat_ids() == {CHAT_A, OPS_A}
+
+
+# --- another community's chat never becomes the primary chat's fallback ---------
+
+
+@pytest.fixture
+def primary(monkeypatch):
+    """Community A is the configured primary chat, with no alerts or log chat of its own."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "channel_id", CHAT_A)
+    monkeypatch.setattr(settings, "admin_ops_chat_id", 0)
+    monkeypatch.setattr(settings, "log_channel_id", 0)
+
+
+async def _tap(data: str, user_id: int, bot) -> list[str]:
+    """Press a setup button in private and return the replies."""
+    query = MagicMock(data=data)
+    query.answer = AsyncMock()
+    query.from_user.id = user_id
+    query.get_bot.return_value = bot
+    query.message.chat.type = "private"
+    query.message.reply_text = AsyncMock()
+    await chat_setup.on_chat_setup_callback(MagicMock(callback_query=query), MagicMock(bot=bot))
+    return [call.args[0] for call in query.message.reply_text.await_args_list]
+
+
+def _admin_bot() -> MagicMock:
+    return _bot(return_value=MagicMock(status="administrator"))
+
+
+_RESOLVERS = {"ops": resolve_admin_ops_chat_id, "log": resolve_log_chat_id}
+
+
+@pytest.mark.parametrize("role", ["ops", "log"])
+async def test_a_replaced_chat_of_another_community_never_serves_the_primary(
+    app_db, primary, role
+) -> None:
+    await _add(_row(CHAT_A, "channel", INSTALLER_A), _row(CHAT_B, "channel", INSTALLER_B))
+    await _add(_row(-201, "pending", INSTALLER_B), _row(-202, "pending", INSTALLER_B))
+    bot = _admin_bot()
+
+    await _tap(f"chatsetup_{role}_-201", INSTALLER_B, bot)
+    await _tap(f"chatsetup_{role}_-202", INSTALLER_B, bot)
+
+    assert not await _RESOLVERS[role](CHAT_A)
+    assert await _RESOLVERS[role](CHAT_B) == -202
+
+
+@pytest.mark.parametrize("role", ["ops", "log"])
+async def test_startup_does_not_give_the_primary_another_communitys_chat(
+    app_db, primary, role
+) -> None:
+    await _add(
+        _row(CHAT_A, "channel", INSTALLER_A),
+        _row(CHAT_B, "channel", INSTALLER_B),
+        _row(-201, role, INSTALLER_B, CHAT_B),
+    )
+
+    await chat_setup.load_chat_roles_into_settings()
+    async with SessionLocal() as session:
+        await session.delete(await session.get(ChatRole, -201))
+        await session.commit()
+
+    assert not await _RESOLVERS[role](CHAT_A)

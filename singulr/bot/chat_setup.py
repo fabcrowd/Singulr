@@ -233,24 +233,30 @@ async def _join_setup_reply(
     return _prompt_text(title), role_keyboard(chat_id)
 
 
-def apply_role_to_settings(role: str, chat_id: int) -> None:
-    """Fill the global settings fallback when it is still unset (first tenant)."""
+def apply_role_to_settings(
+    role: str, chat_id: int, attached_channel_id: int | None = None
+) -> bool:
+    """Fill the primary chat's global fallback when it is still unset. True when filled."""
     attr = _ROLE_SETTINGS_ATTR.get(role)
-    if attr and not getattr(get_settings(), attr):
-        setattr(get_settings(), attr, chat_id)
+    settings = get_settings()
+    # The fallback serves the primary chat, so another community's chat must not fill it.
+    # A row attached to nothing predates attachments and belongs to the primary.
+    if attached_channel_id and attached_channel_id != settings.channel_id:
+        return False
+    if not attr or getattr(settings, attr):
+        return False
+    setattr(settings, attr, chat_id)
+    return True
 
 
 async def load_chat_roles_into_settings() -> None:
     """At startup, fill settings gaps from DB role assignments (env vars win)."""
-    settings = get_settings()
     async with SessionLocal() as session:
         rows = (
             await session.scalars(select(ChatRole).where(ChatRole.role != ROLE_PENDING))
         ).all()
     for row in rows:
-        attr = _ROLE_SETTINGS_ATTR.get(row.role)
-        if attr and not getattr(settings, attr):
-            setattr(settings, attr, row.chat_id)
+        if apply_role_to_settings(row.role, row.chat_id, row.attached_channel_id):
             logger.info("Chat role %s -> %s loaded from DB", row.role, row.chat_id)
 
 
@@ -1010,7 +1016,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
         channel = channels[0]
         await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
-        apply_role_to_settings(role, chat_id)
+        apply_role_to_settings(role, chat_id, channel.chat_id)
         if query.message:
             await query.message.reply_text(_attached_text(role, channel, title))
 
@@ -1054,7 +1060,7 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
         await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
         await session.commit()
-        apply_role_to_settings(role, chat_id)
+        apply_role_to_settings(role, chat_id, channel_id)
         if query.message:
             await query.message.reply_text(_attached_text(role, channel, title))
 
