@@ -138,3 +138,28 @@ async def test_a_request_for_a_protected_chat_gets_a_link(
     get_settings.cache_clear()
 
     assert [chat for chat, text in _sent(app) if "/verify?token=" in text] == [USER]
+
+
+# --- an admission ends the other held records ------------------------------------
+
+
+async def test_an_admission_ends_the_held_record_of_another_device(file_db: None) -> None:
+    await _add(
+        _held(CHAT, "desktop", "held"),
+        _held(CHAT, "mobile", "approved"),
+        _held(OTHER, "desktop", "held"),
+    )
+
+    result = await apply_verification_decision(
+        _bot_app(), decision="approve", telegram_user_id=USER, channel_id=CHAT
+    )
+    await drain_alerts()
+
+    assert result == "approve"
+    assert await _waiting() == []
+    # The held check is not turned into a member's, and another chat's is untouched.
+    assert await _statuses() == [
+        ("desktop", "left"),
+        ("mobile", "approved"),
+        ("desktop", "held"),
+    ]

@@ -89,6 +89,7 @@ Further rules:
 - The typing sample starts again when the box is emptied, and the page sends at most its last 500 events, which is the most the server takes. A person who retypes many times is never refused for it.
 - A join burst produces one notice for the chat, not one per joiner.
 - A join request is handled only for a protected chat: one registered as protected, or the configured primary chat (`CHANNEL_ID`). A request for any other chat (an alerts or log chat, a chat where Skip was tapped, an install that was removed) is left alone: no link, no approval, no decline.
+- When a submitted check ends in an admission, the person's other held checks in that chat are closed: they are no longer listed as held. What those checks recorded does not become a member's.
 - A link asked for with `/verify` or `/start` carries the account's name, username, language, photo and the chat title, as the join request's own link does, so both are judged alike.
 - `/reverify` flags a member to be checked again. The member gets a link by sending `/verify`, also when they have not asked to join recently; the bot does not message them itself, and the operator is told so.
 - The writing profile the watcher compares is the average over all of an account's messages, each counted once.

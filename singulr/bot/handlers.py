@@ -1898,6 +1898,12 @@ async def apply_verification_decision(
                 app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
             )
             return "pending"
+        # A check held earlier (another device type) must not stay listed, or a Deny on it
+        # would ban a member. Not marked approved: nobody approved what it recorded.
+        try:
+            await _mark_no_longer_waiting(channel_id, telegram_user_id)
+        except SQLAlchemyError:
+            logger.exception("Could not close the held check of user %s", telegram_user_id)
         body = f"User {telegram_user_id} verified successfully."
         if risk_factors and "chain_unavailable" in risk_factors:
             body += (
