@@ -50,6 +50,7 @@ from singulr.services.telegram_actions import (
     log_to_ops_channel,
 )
 from singulr.services.waiting import APPEAL, Waiting, forget_appeal, record_waiting, utc
+from singulr.services.watcher import fallback_hashes
 
 logger = logging.getLogger(__name__)
 
@@ -382,7 +383,11 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]]
         )
         other = await ban_beyond_this_chat(
-            session, telegram_user_id=user_id, channel_id=channel_id, lifted=lifted or [ban]
+            session,
+            telegram_user_id=user_id,
+            channel_id=channel_id,
+            lifted=lifted or [ban],
+            fallback=await fallback_hashes(session),
         )
         still = await _who_still_bans(session, other) if other else None
         await session.commit()

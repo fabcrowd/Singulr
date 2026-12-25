@@ -15,23 +15,27 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from singulr import db
 from singulr.bot import appeals
 from singulr.config import get_settings
-from singulr.models import Ban, TypingPattern, VerificationToken
+from singulr.models import Ban, Profile, TypingPattern, VerificationToken
 from singulr.services import admission, retention
 from singulr.services.channel_policy import (
     get_effective_channel_policy,
     upsert_channel_security_settings,
 )
-from singulr.services.matching import Decision
+from singulr.services.hashing import hash_fingerprint
+from singulr.services.matching import Decision, check_known_bad
 from singulr.services.reinstatement import create_appeal
 from tests.test_dbg_r3_appealclear import (
     ADMIN,
     CHAT,
+    FP,
+    IP,
     OWN_TOKEN,
     TRUSTED,
     USER,
     VILLAIN,
     VILLAIN_TOKEN,
     _ban,
+    _chain,
     _join,
 )
 
@@ -241,3 +245,81 @@ async def test_unban_says_when_another_ban_still_refuses_the_person(
         assert who in text
         assert "record" in text and "removed" in text
         assert "Ask to join again" not in text
+
+
+@pytest.mark.parametrize(
+    ("preset", "weak", "decision"),
+    [
+        # R3b: a member has the fingerprint.
+        ("balanced", False, Decision.PENDING),
+        ("open", False, Decision.PENDING),
+        ("strict", False, Decision.BLOCK),
+        # The fallback id that many people share never denies on its own.
+        ("balanced", True, Decision.PENDING),
+        ("strict", True, Decision.PENDING),
+    ],
+)
+async def test_unban_says_refused_only_when_the_other_ban_still_denies(
+    app_db, monkeypatch: pytest.MonkeyPatch, preset: str, weak: bool, decision: Decision
+) -> None:
+    monkeypatch.setattr(get_settings(), "channel_id", CHAT)
+    monkeypatch.setattr(appeals, "get_registered_channel_ids", AsyncMock(return_value=[]))
+    visitor = "fb_shared"
+    fingerprint = hash_fingerprint(visitor) if weak else FP
+    async with db.SessionLocal() as session:
+        await upsert_channel_security_settings(
+            session,
+            channel_id=CHAT,
+            preset=preset,
+            evasion_mode="high_only",
+            admin_ops_chat_id=None,
+            network_registry_mode="off",
+        )
+        if weak:
+            session.add(
+                VerificationToken(
+                    token="t",
+                    telegram_user_id=USER,
+                    channel_id=CHAT,
+                    expires_at=datetime.now(UTC),
+                    bound_visitor_id=visitor,
+                )
+            )
+        else:
+            session.add(
+                Profile(
+                    telegram_user_id=4242,
+                    channel_id=CHAT,
+                    fingerprint_hash=fingerprint,
+                    keystroke_profile={},
+                    device_type="mobile",
+                    status="approved",
+                )
+            )
+        await session.commit()
+    await _ban(VILLAIN, VILLAIN_TOKEN, chat=0, fingerprint=fingerprint)
+    await _ban(USER, OWN_TOKEN, fingerprint=fingerprint)  # this chat's Deny & Ban
+
+    app, query = await _tap_unban()
+
+    async with db.SessionLocal() as session:
+        result = await check_known_bad(
+            session,
+            _chain(),
+            telegram_user_id=USER,
+            fingerprint_hash=fingerprint,
+            ip_hash=IP,
+            device_token_hash=OWN_TOKEN,
+            channel_id=CHAT,
+            fingerprint_weak=weak,
+        )
+    assert result.decision == decision
+    card = query.edit_message_text.await_args.args[0]
+    told = app.bot.send_message.await_args.kwargs["text"]
+    replies = [call.args[0] for call in query.message.reply_text.await_args_list]
+    if decision == Decision.BLOCK:
+        assert "still applies" in card and "would be refused" in told and replies
+    else:
+        assert "Ask to join again" in told
+        assert not any("still applies" in text or "refused" in text for text in (card, told))
+        assert not replies
