@@ -35,7 +35,9 @@ async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit
     sent = 0
     for ban in owed:
         # One that keeps failing must not stop the others.
-        tx = await client.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+        tx = await client.overturn_ban(
+            ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
+        )
         if tx:
             ban.chain_tx, ban.chain_overturn_pending = tx, False
             sent += 1

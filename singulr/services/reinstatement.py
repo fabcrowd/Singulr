@@ -120,7 +120,9 @@ async def local_unban(
                 sibling.chain_tx, sibling.chain_ban_index = ban.chain_tx, ban.chain_ban_index
                 ban.chain_tx = None
             else:
-                tx = await chain.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index)
+                tx = await chain.overturn_ban(
+                    ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
+                )
                 if tx:
                     ban.chain_tx = tx
                 else:

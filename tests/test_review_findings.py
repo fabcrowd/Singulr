@@ -278,7 +278,7 @@ async def test_one_chain_write_per_fingerprint_and_community(
     [second] = await _bans(db, Ban.telegram_user_id == 2)
     assert second.chain_tx == "0xaa"
     await local_unban(db, chain, ban_id=second.id)
-    chain.overturn_ban.assert_awaited_once_with(FP, 0)
+    chain.overturn_ban.assert_awaited_once_with(FP, 0, CHANNEL_A)
 
 
 @pytest.mark.parametrize(
