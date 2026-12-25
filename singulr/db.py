@@ -115,6 +115,9 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS category VARCHAR(32) DEFAULT 'other'",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS severity VARCHAR(16) DEFAULT 'medium'",
+            "ALTER TABLE channel_security_settings ADD COLUMN IF NOT EXISTS wizard_completed_at TIMESTAMPTZ",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(66)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
@@ -196,6 +199,10 @@ async def _apply_schema_patches(conn) -> None:
         await _rebuild_sqlite_profiles(conn)
 
     ban_cols = await _sqlite_columns("bans")
+    if ban_cols and "category" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN category VARCHAR(32) DEFAULT 'other'"))
+    if ban_cols and "severity" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN severity VARCHAR(16) DEFAULT 'medium'"))
     if "chain_ban_index" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN chain_ban_index INTEGER DEFAULT 0"))
     if ban_cols and "device_token_hash" not in ban_cols:
@@ -241,6 +248,10 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE messages ADD COLUMN display_name_snapshot VARCHAR(256)"))
 
     settings_cols = await _sqlite_columns("channel_security_settings")
+    if settings_cols and "wizard_completed_at" not in settings_cols:
+        await conn.execute(
+            text("ALTER TABLE channel_security_settings ADD COLUMN wizard_completed_at DATETIME")
+        )
     if settings_cols and "share_bans_to_network" not in settings_cols:
         await conn.execute(
             text("ALTER TABLE channel_security_settings ADD COLUMN share_bans_to_network BOOLEAN DEFAULT 0")

@@ -113,3 +113,32 @@ async def test_old_requests_of_a_chat_without_the_bot_are_closed(db: AsyncSessio
     assert await waiting.waiting_people(db, [CHANNEL_A]) == []
     app.bot.decline_chat_join_request.assert_not_awaited()
     assert _sent(app) == []
+
+
+# --- upgrading the oldest databases -----------------------------------------------
+
+
+async def test_the_first_schema_versions_gain_every_column(tmp_path, monkeypatch) -> None:
+    current = db_module.engine
+    old = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'old.db').as_posix()}")
+    dropped = {
+        "bans": ["category", "severity"],
+        "channel_security_settings": ["wizard_completed_at"],
+    }
+    async with old.begin() as conn:
+        await conn.run_sync(db_module.Base.metadata.create_all)
+        for table, columns in dropped.items():
+            for column in columns:
+                await conn.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+    monkeypatch.setattr(db_module, "engine", old)
+    db_module.SessionLocal.configure(bind=old)
+    try:
+        await db_module.init_db()
+        await db_module.init_db()
+        async with old.connect() as conn:
+            for table, columns in dropped.items():
+                rows = (await conn.execute(text(f"PRAGMA table_info({table})"))).fetchall()
+                assert set(columns) <= {row[1] for row in rows}
+    finally:
+        db_module.SessionLocal.configure(bind=current)
+        await old.dispose()
