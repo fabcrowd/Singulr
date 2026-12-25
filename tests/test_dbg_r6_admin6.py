@@ -214,3 +214,21 @@ async def test_start_after_an_operator_ban_names_no_chat(file_db: None, two_chat
     assert "this chat" not in reply and APPEAL_HINT in reply, reply
     assert "Harbor" not in reply and "Lagoon" not in reply, reply
     assert "invite link" not in reply, reply
+
+
+@pytest.mark.parametrize(
+    "banned_in", [(OTHER,), (0, CHAT)], ids=["trusted", "operator+own"]
+)
+async def test_start_promises_no_other_chat_for_a_ban_that_reaches_them(
+    file_db: None,
+    two_chats: None,
+    monkeypatch: pytest.MonkeyPatch,
+    banned_in: tuple[int, ...],
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(OTHER))
+    get_settings.cache_clear()
+
+    (reply,) = await _start_replies(*banned_in)
+
+    assert APPEAL_HINT in reply and "invite link" not in reply, reply
+    assert "Harbor" not in reply and "Lagoon" not in reply, reply

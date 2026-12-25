@@ -445,22 +445,21 @@ async def _send_verify_link(app: Application, message, user, channel_id: int) ->
 
 
 async def _banned_from_text(app: Application, user_id: int, protected: list[int]) -> str:
-    """Name the protected chats whose own bans are on the account."""
+    """Name the protected chats that banned the account, when the others would take it."""
     async with SessionLocal() as session:
         banning = (
             await session.scalars(
                 select(Ban.channel_id)
-                .where(
-                    Ban.telegram_user_id == user_id,
-                    Ban.status == BAN_STATUS_ACTIVE,
-                    Ban.channel_id.in_(protected),
-                )
+                .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
                 .distinct()
             )
         ).all()
-    if not banning:
+    named = [chat_id for chat_id in banning if chat_id in protected]
+    # The operator's ban and a trusted chat's are refused elsewhere too: offer no other chat.
+    reach = {None, 0, *get_settings().trusted_channel_id_list}
+    if not named or reach.intersection(banning):
         return BANNED_NO_CHAT_DM
-    names = [await get_channel_title(app, chat_id) for chat_id in banning]
+    names = [await get_channel_title(app, chat_id) for chat_id in named]
     return BANNED_IN_DM.format(chats=" and ".join(names))
 
 
