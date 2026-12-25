@@ -102,6 +102,7 @@ Further rules:
 - `/reverify` flags a member to be checked again. The member gets a link by sending `/verify`, also when they have not asked to join recently; the bot does not message them itself, and the operator is told so.
 - The writing profile the watcher compares is the average over all of an account's messages, each counted once.
 - The watcher judges a writer who has no record in any chat in the chats they wrote in: they are compared only with the bans those chats can see, and a match is told to that chat's admins. A message in a linked discussion group counts for its channel, also one stored under the group's id before; in a group that is a protected chat itself, it counts for the group.
+- A member whose name or username changed is reported to the log chat of their community the next time they write, in the protected chat or in its linked discussion group, once for each change.
 - Removing old messages keeps the newest one of each person in each chat, so the watcher still knows where a writer wrote.
 - A discussion group that is linked to a protected channel, or replaced, while the bot runs is watched within 5 minutes, without a restart.
 - An edit of a message is not another message: the watcher neither counts nor profiles it.
