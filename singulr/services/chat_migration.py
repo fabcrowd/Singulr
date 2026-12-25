@@ -175,7 +175,7 @@ async def _drop_duplicate_profiles(session: AsyncSession, old_id: int, new_id: i
 async def _move_remembered_tokens(session: AsyncSession, goes: int, stays: int) -> None:
     """Hand a dropped ban's browsers to the one that stays; no row outlives its ban.
 
-    A later ban can get the dropped id. The browsers of a lifted ban are not handed to an
+    The dropped ban's own token comes first. A later ban can get the dropped id. The browsers of a lifted ban are not handed to an
     active one, which would make them block again.
     """
     going, staying = await session.get(Ban, goes), await session.get(Ban, stays)
@@ -185,7 +185,8 @@ async def _move_remembered_tokens(session: AsyncSession, goes: int, stays: int) 
             .where(BanDeviceToken.ban_id == goes)
             .order_by(BanDeviceToken.id)
         )
-        for token in tokens.all():
+        own = [going.device_token_hash] if going.device_token_hash else []
+        for token in [*own, *tokens.all()]:
             await remember_token(session, staying, token)
     await session.execute(delete(BanDeviceToken).where(BanDeviceToken.ban_id == goes))
 

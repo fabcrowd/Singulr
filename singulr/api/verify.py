@@ -490,6 +490,7 @@ async def _deny(
         device_profile_hash=device_profile_hash,
         username_snapshot=token_row.join_username,
         display_name_snapshot=token_row.join_display_name,
+        further="exact_user_id_match" in result.risk_factors,
     )
     payload = _decision_payload(
         decision="block",
