@@ -370,19 +370,21 @@ async def test_deny_still_bans_a_member_whose_newest_check_was_held(
 # --- a flood wait on the read before an approval (extra:6) -----------------------
 
 
-@pytest.mark.parametrize("floods", [1, 2])
+@pytest.mark.parametrize("flooded", [{1}, {1, 2}, {2}], ids=["first", "twice", "second"])
 async def test_a_short_flood_wait_before_approving_is_waited_out(
-    file_db: None, monkeypatch: pytest.MonkeyPatch, floods: int
+    file_db: None, monkeypatch: pytest.MonkeyPatch, flooded: set[int]
 ) -> None:
     await _protect()
     app = _bot_app()
     answer = app.bot.get_chat_member.side_effect
-    left = [floods]
+    reads = [0]
 
+    # The second read is grant_access's own: floods on the first never reach it.
     def member(chat_id, user_id):
-        if user_id == USER and left[0]:
-            left[0] -= 1
-            raise RetryAfter(1)
+        if user_id == USER:
+            reads[0] += 1
+            if reads[0] in flooded:
+                raise RetryAfter(1)
         return answer(chat_id, user_id)
 
     app.bot.get_chat_member.side_effect = member
