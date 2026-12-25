@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,11 +17,13 @@ from singulr.models import AppealClearance, Ban, IPSession
 from singulr.services import social_external
 from singulr.services.channel_policy import upsert_channel_security_settings
 from singulr.services.hashing import hash_fingerprint, hash_ip
+from singulr.services.reinstatement import local_unban
 from singulr.services.social_profile import SocialProfileProviderError, SocialProfileResult
 from singulr.services.tokens import create_token
 from tests.test_dbg_r1_chain import _WritingChain, _submit, file_db  # noqa: F401
 
 CHAT = -1001
+FP = "0x" + "5a" * 32
 
 
 @pytest.mark.asyncio
@@ -132,3 +135,54 @@ async def test_cleared_appellant_submit_reads_the_chain_without_holding_the_data
     assert body == {"decision": "approve"}
     async with file_db() as session:
         assert "flag" in set(await session.scalars(select(IPSession.action)))
+
+
+def _chain_ban(**kwargs) -> Ban:
+    values = {
+        "telegram_user_id": 7,
+        "channel_id": CHAT,
+        "fingerprint_hash": FP,
+        "reason": "admin_ban",
+        "category": "other",
+        "severity": "medium",
+        "status": "active",
+        "chain_tx": "0xrecord",
+        "shared": True,
+    }
+    return Ban(**{**values, **kwargs})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["0xoverturn", None], ids=["sent", "not_sent"])
+async def test_unban_sends_the_overturn_after_saving_and_without_the_write_lock(
+    file_db,  # noqa: F811
+    sent: str | None,
+) -> None:
+    async with file_db() as session:
+        session.add_all([_chain_ban(), _chain_ban(fingerprint_hash="0x" + "5b" * 32)])
+        await session.commit()
+    other = _WritingChain(file_db)
+    stored = []
+
+    async def overturn(fingerprint_hash, ban_index, channel_id=None):
+        await other._other_write()
+        async with file_db() as reader:
+            row = await reader.get(Ban, len(stored) + 1)
+            stored.append((row.status, row.chain_overturn_pending))
+        return sent
+
+    chain = AsyncMock()
+    chain.overturn_ban = AsyncMock(side_effect=overturn)
+
+    async with file_db() as session:
+        lifted = await local_unban(session, chain, telegram_user_id=7)
+
+    assert (other.reads, other.locked) == (2, 0)
+    assert stored == [("overturned", True), ("overturned", True)]
+    assert lifted is not None and lifted.status == "overturned"
+    async with file_db() as session:
+        first = await session.get(Ban, 1)
+    # A failed overturn stays owed to the sweep.
+    assert (first.chain_tx, first.chain_overturn_pending) == (
+        (sent, False) if sent else ("0xrecord", True)
+    )

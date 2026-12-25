@@ -29,6 +29,26 @@ RECONCILE_BATCH_LIMIT = 20
 _owed_cursor = 0
 
 
+async def send_overturn(session: AsyncSession, client: ChainClient, ban: Ban) -> bool:
+    """Send one owed overturn and save it; False leaves it owed.
+
+    The caller has no write pending, so none is held while the chain answers.
+    """
+    tx = await client.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id)
+    await session.refresh(ban)
+    if not tx:
+        return False
+    if ban.status == "active":
+        # Banned again during the send: that record is going, so push anew.
+        ban.chain_tx, ban.chain_ban_index = None, 0
+    else:
+        ban.chain_tx = tx
+    ban.chain_overturn_pending = False
+    # Before the next chain call, so no write is held while it waits.
+    await session.commit()
+    return True
+
+
 async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit: int) -> None:
     global _owed_cursor
     owed = (
@@ -60,18 +80,8 @@ async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit
             if not standing:
                 ban.chain_tx, ban.chain_ban_index = None, 0
         else:
-            tx = await client.overturn_ban(
-                ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
-            )
-            await session.refresh(ban)
-            if not tx:
-                continue
-            sent += 1
-            if ban.status == "active":
-                # Banned again during the send: that record is going, so push anew.
-                ban.chain_tx, ban.chain_ban_index = None, 0
-            else:
-                ban.chain_tx = tx
+            sent += await send_overturn(session, client, ban)
+            continue
         ban.chain_overturn_pending = False
         # Before the next chain call, so no write is held while it waits.
         await session.commit()
