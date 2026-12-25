@@ -240,11 +240,19 @@ function readDeviceValue(read, max = 100000) {
   }
 }
 
+/** Width and height of the screen, upright on a phone or tablet. */
+function screenSides() {
+  // Some phones swap width and height when turned, so there the sides are read upright.
+  const sides = [screen.width, screen.height];
+  if (window.matchMedia("(pointer: coarse)").matches) sides.sort((a, b) => a - b);
+  return sides;
+}
+
 /** Values every browser on one device reports alike. */
 function collectDeviceProfile() {
   return {
-    screen_w: readDeviceValue(() => screen.width),
-    screen_h: readDeviceValue(() => screen.height),
+    screen_w: readDeviceValue(() => screenSides()[0]),
+    screen_h: readDeviceValue(() => screenSides()[1]),
     pixel_ratio: readDeviceValue(() => window.devicePixelRatio, 16),
     color_depth: readDeviceValue(() => screen.colorDepth),
     time_zone: readDeviceValue(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
@@ -257,17 +265,13 @@ function collectDeviceProfile() {
 
 function fallbackVisitorId() {
 
-  // Some phones swap width and height when turned, so there the sides are read upright.
-  const sides = [screen.width, screen.height];
-  if (window.matchMedia("(pointer: coarse)").matches) sides.sort((a, b) => a - b);
-
   const parts = [
 
     navigator.userAgent,
 
     navigator.language,
 
-    ...sides,
+    ...screenSides(),
 
     screen.colorDepth,
 

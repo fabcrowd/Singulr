@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from singulr.config import VERIFICATION_SENTENCE
+from singulr.services.hashing import hash_device_profile
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.keystroke_validation import (
     down_gap_cv,
@@ -182,3 +183,38 @@ def test_a_desktop_keeps_its_fallback_id(browser) -> None:  # noqa: F811
     sent, today = _fallback_id(browser, 1920, 1080, phone=False)
 
     assert sent == today
+
+
+# The profile exactly as the page has always read it, with the sides as the browser names them.
+PROFILE_AS_NAMED = """() => ({
+  screen_w: screen.width, screen_h: screen.height, pixel_ratio: window.devicePixelRatio,
+  color_depth: screen.colorDepth, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  platform: navigator.platform, touch_points: navigator.maxTouchPoints })"""
+
+
+def _profile(chromium, width: int, height: int, *, phone: bool) -> tuple[dict, dict]:
+    """The device profile the page sends, and the one with the sides as the browser names them."""
+    from tests.test_dbg_r1_page import Page
+
+    size = {"width": width, "height": height}
+    device = _Device(chromium, screen=size, viewport=size, has_touch=phone, is_mobile=phone)
+    tab = Page(device)
+    try:
+        tab.wait_for_form()
+        return tab.prechecks[0]["device_profile"], tab.page.evaluate(PROFILE_AS_NAMED)
+    finally:
+        tab.context.close()
+
+
+def test_turning_a_phone_keeps_its_device_profile(browser) -> None:  # noqa: F811
+    upright, today = _profile(browser, 412, 915, phone=True)
+    turned, _ = _profile(browser, 915, 412, phone=True)
+
+    assert hash_device_profile(upright) == hash_device_profile(today)
+    assert hash_device_profile(turned) == hash_device_profile(upright)
+
+
+def test_a_desktop_keeps_its_device_profile(browser) -> None:  # noqa: F811
+    sent, today = _profile(browser, 1920, 1080, phone=False)
+
+    assert hash_device_profile(sent) == hash_device_profile(today)
