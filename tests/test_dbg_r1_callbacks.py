@@ -6,12 +6,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram.error import TimedOut
 
 from singulr import db
 from singulr.bot import handlers
 from singulr.config import get_settings
+from singulr.copy.member import ADMIT_FAILED_DM
 from singulr.models import Profile
 from singulr.services.bans import record_ban
+from singulr.services.outbound import sender
 
 CHAT = -1001234567890
 ADMIN = 1
@@ -110,3 +113,74 @@ async def test_view_profile_cuts_a_reply_that_is_still_too_long(app_db, monkeypa
 
     body = query.message.reply_text.await_args.args[0]
     assert len(body.encode("utf-16-le")) // 2 <= 4096
+
+
+def _approving_app(read_failures: int, approve_error: Exception | None = None):
+    """The approval takes effect; the next ``read_failures`` membership reads time out."""
+    app = _app()
+    state = {"in": False, "failures": read_failures}
+
+    async def member(*args, **kwargs):
+        user_id = kwargs.get("user_id", args[1] if len(args) > 1 else None)
+        if user_id == app.bot.id:
+            return _member("administrator")
+        if state["in"] and state["failures"]:
+            state["failures"] -= 1
+            raise TimedOut()
+        return _member("member" if state["in"] else "left")
+
+    async def approve(**_kwargs):
+        state["in"] = True
+        if approve_error:
+            raise approve_error
+
+    app.bot.get_chat_member.side_effect = member
+    app.bot.approve_chat_join_request.side_effect = approve
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("read_failures", "approve_error"),
+    [(1, None), (2, None), (0, TimedOut())],
+    ids=["confirming-read-times-out", "retry-needed", "approve-reply-lost"],
+)
+async def test_timeout_after_the_approval_still_admits(
+    app_db, monkeypatch, read_failures, approve_error
+):
+    monkeypatch.setattr(handlers, "ADMIT_CHECK_DELAYS", (0, 0), raising=False)
+    await _add_profile(77, "approved", "a" * 64)
+    app = _approving_app(read_failures, approve_error)
+
+    decision = await handlers.apply_verification_decision(
+        app, decision="approve", telegram_user_id=77, channel_id=CHAT
+    )
+    await sender.drain()
+
+    assert decision == "approve"
+    sent = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
+    assert ADMIT_FAILED_DM not in sent
+    assert not any("could not let them in" in text for text in sent)
+
+
+@pytest.mark.asyncio
+async def test_approval_that_did_not_happen_still_fails(app_db, monkeypatch):
+    monkeypatch.setattr(handlers, "ADMIT_CHECK_DELAYS", (0, 0), raising=False)
+    await _add_profile(77, "approved", "a" * 64)
+    app = _app()
+
+    async def member(*args, **kwargs):
+        user_id = kwargs.get("user_id", args[1] if len(args) > 1 else None)
+        return _member("administrator" if user_id == app.bot.id else "left")
+
+    app.bot.get_chat_member.side_effect = member
+    app.bot.approve_chat_join_request.side_effect = TimedOut()
+
+    decision = await handlers.apply_verification_decision(
+        app, decision="approve", telegram_user_id=77, channel_id=CHAT
+    )
+    await sender.drain()
+
+    assert decision == "pending"
+    sent = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
+    assert ADMIT_FAILED_DM in sent

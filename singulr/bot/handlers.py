@@ -10,7 +10,7 @@ from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatMemberStatus, ChatType
-from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 
@@ -131,6 +131,8 @@ _STALE_HEADING_ROOM = 500
 NO_RECORD_TEXT = "I have no record of that person in this chat."
 HELD_SHOWN = 10
 BAN_HISTORY_SHOWN = 10
+# Seconds between the membership reads that follow a failed approval.
+ADMIT_CHECK_DELAYS = (1, 3)
 HELD_WRONG_PLACE_TEXT = "Send /held in the alerts chat or in a private chat with me."
 _STALE_KEY = "stale_join_requests"
 _STALE_JOB_KEY = "stale_join_jobs"
@@ -250,16 +252,42 @@ async def _admit_and_tell(
         logger.info("Could not check before approving %s: %s", user_id, exc)
         present = False
     if present:
-        await grant_access(app, channel_id, user_id)
+        await _grant_and_confirm(app, channel_id, user_id)
         link = {"channel_id": channel_id} if link_in_dm else {}
         await notify_user_result(app, user_id, approved=True, **link)
         return
     await notify_letting_in(app, channel_id, user_id, by_admin=by_admin, with_link=link_in_dm)
     try:
-        await grant_access(app, channel_id, user_id)
+        await _grant_and_confirm(app, channel_id, user_id)
     except TelegramError:
         await notify_admit_failed(app, user_id)
         raise
+
+
+async def _grant_and_confirm(app: Application, channel_id: int, user_id: int) -> None:
+    """Admit the user; a failure counts only when the chat does not show them.
+
+    The approval may have taken effect while its reply, or the read after it, was lost.
+    Recording that person as held would leave a member unlinked and offered for a ban.
+    """
+    try:
+        await grant_access(app, channel_id, user_id)
+    except TelegramError as exc:
+        for delay in (*ADMIT_CHECK_DELAYS, None):
+            try:
+                if await is_in_chat(app, channel_id, user_id):
+                    logger.info("User %s is in %s despite: %s", user_id, channel_id, exc)
+                    return
+                break
+            except BadRequest:  # a subclass of NetworkError that a retry does not help
+                break
+            except NetworkError:
+                if delay is None:
+                    break
+                await asyncio.sleep(delay)
+            except TelegramError:
+                break
+        raise exc
 
 
 async def _approve_held_profiles(channel_id: int, user_id: int) -> None:
