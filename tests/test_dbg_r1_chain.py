@@ -19,7 +19,7 @@ from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import Ban, IPSession
 from singulr.services import bans as bans_mod
 from singulr.services.blockchain import ChainClient, ChainUnavailableError
-from singulr.services.chain_reconcile import reconcile_chain_writes
+from singulr.services.chain_reconcile import RECONCILE_BATCH_LIMIT, reconcile_chain_writes
 from singulr.services.reinstatement import local_unban
 from singulr.services.tokens import create_token, lookup_token
 from singulr.services.verify_session import compute_challenge_proof
@@ -174,6 +174,170 @@ async def test_unban_before_the_record_is_mined_is_finished_later(
     registry.mine()
 
     assert registry.status_of(CHAT_A) == [OVERTURNED]
+
+
+def _share_bans_through(client: ChainClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    policy = MagicMock(share_bans_to_network=True)
+    monkeypatch.setattr(bans_mod, "_chain", client)
+    monkeypatch.setattr(bans_mod, "should_contribute_to_network", lambda *a: True)
+    monkeypatch.setattr(bans_mod, "get_effective_channel_policy", AsyncMock(return_value=policy))
+
+
+async def _ban_again(session: AsyncSession) -> None:
+    await bans_mod.record_ban(
+        session, telegram_user_id=5, channel_id=CHAT_A, fingerprint_hash=FP, reason="again"
+    )
+
+
+@pytest.mark.asyncio
+async def test_overturns_that_cannot_be_sent_do_not_hold_back_the_others(
+    db_session: AsyncSession,
+) -> None:
+    class _PerDevice(_Registry):
+        """Only FP has records: the other owed rows find none, however often they are tried."""
+
+        def banHistoryLength(self, fp):
+            return _Call(len(self.records) if fp == bytes.fromhex(FP[2:]) else 0)
+
+    registry = _PerDevice()
+    client = _client(registry)
+    for n in range(RECONCILE_BATCH_LIMIT):
+        db_session.add(
+            Ban(
+                telegram_user_id=100 + n,
+                fingerprint_hash=f"0x{n + 1:064x}",
+                channel_id=CHAT_A,
+                shared=True,
+                status="overturned",
+                chain_tx="0xdead",
+                chain_overturn_pending=True,
+            )
+        )
+    await db_session.commit()
+    ban = (await _shared_bans(db_session, CHAT_A))[-1]
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+    registry.down = True
+    await local_unban(db_session, client, ban_id=ban.id)
+    registry.down = False
+
+    for _ in range(2):
+        await reconcile_chain_writes(db_session, client)
+        registry.mine()
+
+    assert registry.status_of(CHAT_A) == [OVERTURNED]
+
+
+@pytest.mark.asyncio
+async def test_ban_again_after_an_overturn_that_only_seemed_to_fail_is_recorded_again(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The node took the transaction, then the reply was lost."""
+    registry = _Registry()
+    client = _client(registry)
+    _share_bans_through(client, monkeypatch)
+    (ban,) = await _shared_bans(db_session, CHAT_A)
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+
+    def send_then_time_out(fn) -> str:
+        registry.send(fn)
+        raise TimeoutError("no reply")
+
+    client._send_transaction_sync = send_then_time_out
+    await local_unban(db_session, client, ban_id=ban.id)
+    registry.mine()
+    client._send_transaction_sync = registry.send
+
+    await _ban_again(db_session)
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+
+    assert registry.status_of(CHAT_A) == [OVERTURNED, ACTIVE]
+
+
+@pytest.mark.asyncio
+async def test_ban_again_is_not_settled_while_the_registry_cannot_be_read(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable registry is not an empty one: no second record for a standing one."""
+    registry = _Registry()
+    client = _client(registry)
+    _share_bans_through(client, monkeypatch)
+    (ban,) = await _shared_bans(db_session, CHAT_A)
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+    registry.down = True
+    await local_unban(db_session, client, ban_id=ban.id)
+    registry.down = False
+    await _ban_again(db_session)
+
+    readable = registry.banHistoryLength
+    registry.banHistoryLength = MagicMock(side_effect=ConnectionError("rpc down"))
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+    registry.banHistoryLength = readable
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+
+    assert registry.status_of(CHAT_A) == [ACTIVE]
+
+
+@pytest.mark.asyncio
+async def test_unban_after_ban_again_leaves_nothing_owed(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = _Registry()
+    client = _client(registry)
+    _share_bans_through(client, monkeypatch)
+    (ban,) = await _shared_bans(db_session, CHAT_A)
+    await reconcile_chain_writes(db_session, client)
+    registry.mine()
+    registry.down = True
+    await local_unban(db_session, client, ban_id=ban.id)
+    registry.down = False
+    await _ban_again(db_session)
+
+    await local_unban(db_session, client, ban_id=ban.id)
+    registry.mine()
+
+    assert registry.status_of(CHAT_A) == [OVERTURNED]
+    assert not (await db_session.get(Ban, ban.id)).chain_overturn_pending
+
+
+@pytest.mark.asyncio
+async def test_ban_again_while_the_sweep_sends_the_overturn_is_recorded_again(
+    file_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = _Registry()
+    client = _client(registry)
+    _share_bans_through(client, monkeypatch)
+    async with file_db() as session:
+        (ban,) = await _shared_bans(session, CHAT_A)
+        await reconcile_chain_writes(session, client)
+        registry.mine()
+        registry.down = True
+        await local_unban(session, client, ban_id=ban.id)
+        registry.down = False
+
+    send = client.overturn_ban
+
+    async def ban_again_meanwhile(*args):
+        tx = await send(*args)
+        async with file_db() as other:
+            await _ban_again(other)
+        return tx
+
+    client.overturn_ban = ban_again_meanwhile
+    async with file_db() as session:
+        await reconcile_chain_writes(session, client)
+    registry.mine()
+    client.overturn_ban = send
+    async with file_db() as session:
+        await reconcile_chain_writes(session, client)
+    registry.mine()
+
+    assert registry.status_of(CHAT_A) == [OVERTURNED, ACTIVE]
 
 
 class _WritingChain:
