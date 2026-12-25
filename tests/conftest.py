@@ -98,6 +98,9 @@ async def app_db() -> AsyncGenerator[None, None]:
     """Fresh schema on the app's own engine, for code that opens its own sessions."""
     from singulr.db import engine
 
+    # The in-memory database is one connection for the whole process, and its lock stays bound to
+    # an earlier test's event loop, where a later query that has to wait raises.
+    await engine.dispose()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
