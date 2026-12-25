@@ -145,13 +145,13 @@ def rhythm_links_ban(probe: dict, banned: list[dict], members: list[dict]) -> bo
     return (mean - ban_distance) / deviation > threshold
 
 
-def _cleaned(profile: dict) -> dict:
+def _cleaned(profile: dict, key: str) -> dict:
     """Only the gaps, with unusable ones zeroed in place, which the app's similarity skips.
 
     The device type and capture method are left out: the client declares them, so a replay
     could name another kind each time and never be compared.
     """
-    rhythm = profile.get("rhythm")
+    rhythm = profile.get(key)
     if not isinstance(rhythm, (list, tuple)):
         rhythm = []
     return {
@@ -163,14 +163,19 @@ def copied_sample(probe: dict, others: list[dict]) -> dict | None:
     """The first profile the probe is a near-copy of, or None.
 
     Evidence that one recorded sample was sent again, not evidence of who the person is.
+
+    Compares the gaps between key-down times, which the server works out itself, and the
+    client's own gaps; either one reaching the threshold is enough. Each is compared only
+    when both profiles carry it, so leaving one out of a replay does not hide the other.
     """
     if not isinstance(probe, dict):
         return None
-    mine = _cleaned(probe)
     for other in others or []:
         if not isinstance(other, dict):
             continue
-        score = comparable_rhythm_similarity(mine, _cleaned(other))
-        if score is not None and score >= COPY_SIMILARITY:
-            return other
+        # A vector that is missing or too short gives no score.
+        for key in ("down_gaps", "rhythm"):
+            score = comparable_rhythm_similarity(_cleaned(probe, key), _cleaned(other, key))
+            if score is not None and score >= COPY_SIMILARITY:
+                return other
     return None

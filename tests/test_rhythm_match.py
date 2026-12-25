@@ -160,12 +160,21 @@ def test_unusable_values_never_raise() -> None:
     bad = (
         None,
         {},
-        {**good, "rhythm": None, "holds": None},
-        {**good, "rhythm": [], "holds": []},
-        {**good, "rhythm": good["rhythm"][:19]},
-        {**good, "rhythm": [0.0] * _LENGTH, "holds": [0.0] * _LENGTH},
-        {**good, "rhythm": (bad_values * _LENGTH)[:_LENGTH]},
-        {**good, "rhythm": [1.0] * _LENGTH, "holds": [100.0] * _LENGTH},
+        {**good, "rhythm": None, "down_gaps": None, "holds": None},
+        {**good, "rhythm": [], "down_gaps": [], "holds": []},
+        {**good, "rhythm": good["rhythm"][:19], "down_gaps": good["down_gaps"][:19]},
+        {**good, "rhythm": [0.0] * _LENGTH, "down_gaps": [0.0] * _LENGTH, "holds": [0.0] * _LENGTH},
+        {
+            **good,
+            "rhythm": (bad_values * _LENGTH)[:_LENGTH],
+            "down_gaps": (bad_values * _LENGTH)[:_LENGTH],
+        },
+        {
+            **good,
+            "rhythm": [1.0] * _LENGTH,
+            "down_gaps": [1.0] * _LENGTH,
+            "holds": [100.0] * _LENGTH,
+        },
     )
     for profile in bad:
         assert rhythm_links_ban(profile, [good], _pool(5)) is False

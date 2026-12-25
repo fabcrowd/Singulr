@@ -163,7 +163,11 @@ before, 35 ms after (the copy check reads and compares up to 100 recent samples)
   typing falsely links to the ban. An admin clears each with one tap.
 - **Every submit is about 8 ms slower**, the price of the copied-sample check.
 - **A replayed typing sample is only recognized against samples this community stored in the last 7 days.**
-  A denied attempt stores no sample, so a replay of a denied attempt's sample is not recognized.
+  A denied attempt stores no sample, so a replay of a denied attempt's sample is not recognized. Nor is a copy
+  with larger random changes. The rule stops the lazy replay, not a careful one.
+- **A person who gets banned on purpose from a shared network leaves that network's identical machines held
+  for 30 days in that one community** (R5b). Before, they were noted for 7 days. A banned account cannot add
+  a device profile to its ban afterwards, so it cannot extend this to other networks.
 - **A scripted client that invents all its telemetry, with a new account and a new network, is not covered**
   (rung E11). Every signal the page sends comes from the client.
 

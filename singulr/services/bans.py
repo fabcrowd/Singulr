@@ -15,6 +15,7 @@ from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.chat_scope import of_this_chat
+from singulr.services.matching import active_account_ban
 from singulr.services.stylometry import stylometry_hash
 from singulr.services.waiting import forget_waiting
 
@@ -244,7 +245,12 @@ async def record_ban(
     ``share=False`` keeps the ban inside this community and off the chain.
     A community's ban uses only its own profile rows; devices known only from another
     community are left out. The operator's ban (``channel_id`` 0) covers every row.
+
+    Only an account's first ban in a community stores a device profile. A banned account
+    chooses what a later attempt sends, and R5b would hold strangers on it.
     """
+    # Read before anything is written: the records of one first ban all keep their profile.
+    already_banned = await active_account_ban(session, telegram_user_id, channel_id) is not None
     # A banned person no longer waits. Committed with the ban below.
     await forget_waiting(session, channel_id, telegram_user_id)
     if share:
@@ -284,7 +290,7 @@ async def record_ban(
             "severity": severity,
             "channel_id": channel_id,
             "device_token_hash": token,
-            "device_profile_hash": machine,
+            "device_profile_hash": None if already_banned else machine,
             "username_snapshot": username,
             "display_name_snapshot": display_name,
             "share": share,

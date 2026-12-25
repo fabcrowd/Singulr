@@ -49,7 +49,7 @@ EXPECTED: dict[tuple[str, str], int] = {
     ("ladder", "test_remembered_browser_of_a_banned_account"): 6,
     ("legitimate", "test_reload_with_the_script_blocked"): 3,
     ("attacks", "test_r9c_submit_within_3_seconds"): 3,
-    ("attacks", "test_e13_replayed_typing_sample"): 12,
+    ("attacks", "test_e13_replayed_typing_sample"): 18,
     ("attacks", "test_impossible_timings_are_refused"): 3,
     ("ladder", "test_e5_another_device_and_network"): 1,
     ("ladder", "test_e6_low_fingerprint_confidence"): 1,

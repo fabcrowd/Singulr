@@ -222,6 +222,14 @@ def _replayed(events: list[dict], how: str) -> list[dict]:
     """A recorded sample sent again: as it is, faster, or changed a little at random."""
     if how in ("exact", "other-device-type"):
         return events
+    if how == "without-flight":
+        return [{k: v for k, v in e.items() if k != "flight"} for e in events]
+    if how == "as-input-events":
+        downs = [e["down"] for e in events]
+        return [
+            {"key": "input", "down": down, "up": down, "flight": down - previous}
+            for previous, down in zip([0.0, *downs], downs, strict=False)
+        ]
     if how == "faster":
         return [{**e, **{k: e[k] / 1.25 for k in ("down", "up", "flight")}} for e in events]
     rng = random.Random(5)
@@ -235,7 +243,10 @@ def _replayed(events: list[dict], how: str) -> list[dict]:
     return changed
 
 
-@pytest.mark.parametrize("how", ["exact", "faster", "jittered", "other-device-type"])
+@pytest.mark.parametrize(
+    "how",
+    ["exact", "faster", "jittered", "other-device-type", "without-flight", "as-input-events"],
+)
 @pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
 def test_e13_replayed_typing_sample(preset, how, app, fake):
     """R9d: the first account is judged on its own, every later one is held."""
@@ -248,6 +259,8 @@ def test_e13_replayed_typing_sample(preset, how, app, fake):
     changes = {"keystrokes": _replayed(sample, how)}
     if how == "other-device-type":
         changes |= {"device_type": "mobile", "capture_method": "input_timing"}
+    if how == "as-input-events":
+        changes |= {"capture_method": "input_timing"}
     for name in ("Sam", "Kim"):
         user, answer = a.join_by_api(community, first_name=name, **changes)
         a.assert_outcome(community, user, "HOLD", f"R9d {how} at {preset}, {name} ({answer})")

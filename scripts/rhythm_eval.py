@@ -513,21 +513,38 @@ def sample_events(person: Person, session: int, offset: int, device: str) -> lis
 def copied_events(
     events: list[dict], scale: float, noise: float, offset_ms: float, rng: random.Random
 ) -> list[dict]:
-    """A replayed sample: timings rescaled, then each gap jittered or shifted."""
+    """A replayed sample: timings rescaled, then each gap jittered or shifted.
+
+    The key-down gaps change like the flight times, and each key keeps its hold.
+    """
     out = []
-    for event in events:
+    down = last = 0.0
+    for index, event in enumerate(events):
+        factor = 1 + rng.uniform(-noise, noise)
         flight = event["flight"] * scale
         if flight > 0:
-            flight = flight * (1 + rng.uniform(-noise, noise)) + offset_ms
+            flight = flight * factor + offset_ms
+        if index:
+            down += (event["down"] - last) * scale * factor + offset_ms
+        else:
+            down = event["down"] * scale
+        last = event["down"]
         out.append(
             {
                 "key": event["key"],
-                "down": round(event["down"] * scale, 1),
-                "up": round(event["up"] * scale, 1),
+                "down": round(down, 1),
+                "up": round(down + (event["up"] - event["down"]) * scale, 1),
                 "flight": round(flight, 1),
             }
         )
     return out
+
+
+def down_gap_similarity(first: dict, second: dict) -> float | None:
+    """The similarity `copied_sample` takes of two profiles' key-down gaps."""
+    return comparable_rhythm_similarity(
+        {"rhythm": first["down_gaps"]}, {"rhythm": second["down_gaps"]}
+    )
 
 
 def relative_difference(a: list[float], b: list[float]) -> float:
@@ -567,12 +584,21 @@ def copy_analysis(job: tuple) -> dict:
         for offset in DISJOINT_OFFSETS
         for events in [sample_events(p, session, offset, device)]
     ]
-    groups = {"same subject, same session": ([], []), "different subjects": ([], [])}
+    groups = {
+        "same subject, same session": ([], [], []),
+        "different subjects": ([], [], []),
+    }
     flagged = checked = 0
+    # [flagged, pairs]; the same person counts across sessions too.
+    by_person = {"same person": [0, 0], "different people": [0, 0]}
     for i, (name, session, _, first) in enumerate(samples):
         for other_name, other_session, _, second in samples[i + 1 :]:
             checked += 1
-            flagged += rhythm_match.copied_sample(first, [second]) is not None
+            hit = rhythm_match.copied_sample(first, [second]) is not None
+            flagged += hit
+            counts = by_person["same person" if name == other_name else "different people"]
+            counts[0] += hit
+            counts[1] += 1
             if name != other_name:
                 group = groups["different subjects"]
             elif session == other_session:
@@ -581,13 +607,15 @@ def copy_analysis(job: tuple) -> dict:
                 continue
             group[0].append(comparable_rhythm_similarity(first, second))
             group[1].append(relative_difference(first["rhythm"], second["rhythm"]))
+            group[2].append(down_gap_similarity(first, second))
     human = [
         {
             "pairs_of": name,
             "similarity": quantiles([s for s in similarity if s is not None]),
             "difference": quantiles(difference),
+            "down_gap_similarity": quantiles([s for s in downs if s is not None]),
         }
-        for name, (similarity, difference) in groups.items()
+        for name, (similarity, difference, downs) in groups.items()
     ]
     closest_similarity = max(h["similarity"]["max"] for h in human)
     closest_difference = min(h["difference"]["min"] for h in human)
@@ -598,17 +626,19 @@ def copy_analysis(job: tuple) -> dict:
     rng = random.Random(SEED)
     copies = []
     for label, scale, noise, offset_ms in COPY_KINDS:
-        similarity, difference = [], []
+        similarity, difference, downs = [], [], []
         caught = 0
         for _, _, events, original in samples:
             copy = profile(copied_events(events, scale, noise, offset_ms, rng))
             caught += rhythm_match.copied_sample(copy, [original]) is not None
+            downs.append(down_gap_similarity(original, copy))
             similarity.append(comparable_rhythm_similarity(original, copy))
             difference.append(relative_difference(original["rhythm"], copy["rhythm"]))
         copies.append(
             {
                 "copy": label,
                 "shipped_caught": caught / len(samples),
+                "down_gap_similarity_min": min(downs),
                 "similarity_median": quantiles(similarity)["median"],
                 "similarity_min": min(similarity),
                 # 1e-9: an exact copy can come out a rounding error under 1.
@@ -624,6 +654,7 @@ def copy_analysis(job: tuple) -> dict:
         "capture": method,
         "shipped_human_pairs": checked,
         "shipped_human_flagged": flagged,
+        "shipped_flagged_by_person": by_person,
         "samples": len(samples),
         "reps_per_sentence": REPS_PER_SENTENCE,
         "human": human,
@@ -886,7 +917,7 @@ def render(report: dict) -> str:
             "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for h in c["human"]:
-            for measure in ("similarity", "difference"):
+            for measure in ("similarity", "difference", "down_gap_similarity"):
                 q = h[measure]
                 cells = " | ".join(
                     f"{q[k]:.4f}"
@@ -903,6 +934,15 @@ def render(report: dict) -> str:
             f"{c['shipped_human_pairs']} pairs of different human samples; share of each copy "
             "caught: "
             + ", ".join(f"{r['copy']} {r['shipped_caught']:.1%}" for r in c["copies"])
+            + ".",
+            "Flagged by either vector: "
+            + ", ".join(
+                f"{who} {hits} of {pairs} pairs"
+                for who, (hits, pairs) in c["shipped_flagged_by_person"].items()
+            )
+            + ".",
+            "Lowest key-down gap similarity of each copy: "
+            + ", ".join(f"{r['copy']} {r['down_gap_similarity_min']:.4f}" for r in c["copies"])
             + ".",
             "",
             "| copy | similarity median | similarity min | caught | difference median "
