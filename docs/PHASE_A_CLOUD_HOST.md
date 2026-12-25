@@ -324,7 +324,7 @@ PUBLIC_BASE_URL=https://singulr.duckdns.org
 ADMIN_TELEGRAM_ID=your_numeric_id
 ADMIN_API_KEY=long_random_hex
 LOG_JSON=true
-TRUSTED_PROXY_IPS=172.17.0.1
+TRUSTED_PROXY_IPS=
 
 # Leave empty for multi-tenant (other admins use /setup):
 CHANNEL_ID=
@@ -337,12 +337,7 @@ WALLET_PRIVATE_KEY=
 ```
 
 Replace `singulr.duckdns.org` with **your** hostname.  
-`TRUSTED_PROXY_IPS=172.17.0.1` is the usual Docker bridge peer when Caddy runs on the host and proxies to `127.0.0.1:8000`. If rate limits look wrong later, check the peer IP with:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml logs app | head
-# or from inside the app container, inspect who connects
-```
+Leave `TRUSTED_PROXY_IPS` empty for now. Its value is the address of the Compose network's gateway, which exists only after the first start: set it in §6.
 
 Save nano: `Ctrl+O`, Enter, `Ctrl+X`.
 
@@ -381,6 +376,20 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f app
 ```
 
 Expect `app` and `db` running/restarting cleanly. `Ctrl+C` stops following logs (containers keep running).
+
+**Tell the app which proxy to believe.** Caddy runs on the host, so the app sees its requests come from the gateway of the Compose network. Read that address:
+
+```bash
+docker network inspect singulr_default --format '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+(`docker network ls` shows the name if your clone folder is not `Singulr`.) Put the address it prints into `.env` as `TRUSTED_PROXY_IPS=<that address>`, then recreate the app:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate app
+```
+
+With a wrong or empty value every visitor looks like one address, and nothing reports it. Read the gateway again after `docker compose down`, which removes the network.
 
 **Local health on the VM:**
 

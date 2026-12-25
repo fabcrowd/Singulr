@@ -5,7 +5,8 @@
 # 3. Point DNS A/AAAA at this VM; open ports 80 and 443
 # 4. Set PUBLIC_BASE_URL=https://your.duckdns.org in .env
 # 5. Set TRUSTED_PROXY_IPS to Caddy's peer IP(s) as seen by the app
-#    (often 172.17.0.1 or the compose network gateway when Caddy is on the host)
+#    (with Caddy on the host and the app in Compose: the gateway of the Compose
+#    project's network, see docs/PHASE_A_CLOUD_HOST.md section 6)
 
 your.duckdns.org {
 	encode gzip

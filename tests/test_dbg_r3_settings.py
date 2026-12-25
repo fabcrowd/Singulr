@@ -112,3 +112,12 @@ def test_the_app_container_sees_the_blocklist_folder(compose: str, mount: str) -
 
 def test_the_deploy_step_gives_the_path_inside_the_container() -> None:
     assert "SOCIAL_BLOCKLIST_PATH=data/social_blocklist.json" in _doc("docs/DEPLOY.md")
+
+
+def test_the_cloud_guide_reads_the_proxy_address_from_the_compose_network() -> None:
+    guide = _doc("docs/PHASE_A_CLOUD_HOST.md")
+
+    # 172.17.0.1 is the default bridge; the Compose app is on its project's own network.
+    assert "172.17.0.1" not in guide
+    assert "docker network inspect singulr_default" in guide
+    assert "172.17.0.1" not in _doc("deploy/Caddyfile.example")
