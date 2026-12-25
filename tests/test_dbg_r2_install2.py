@@ -62,6 +62,7 @@ def _admin_bot() -> MagicMock:
     bot.leave_chat = AsyncMock()
     bot.create_chat_invite_link = AsyncMock(return_value=MagicMock(invite_link="L"))
     bot.get_chat = AsyncMock(return_value=MagicMock(username=None))
+    bot.send_message = AsyncMock()
     return bot
 
 
