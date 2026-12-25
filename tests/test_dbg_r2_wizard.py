@@ -175,6 +175,46 @@ async def test_start_over_keeps_the_same_question_live(bot: _Bot) -> None:
     assert (await _row(ALPHA)).security_preset == "strict"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newest_is_at", ["another_change", "a_later_step"])
+async def test_an_old_tap_is_out_of_date_at_whatever_step_the_newest_is(
+    bot: _Bot, newest_is_at: str
+) -> None:
+    if newest_is_at == "another_change":
+        alpha = await bot.change_from_setup(1, ALPHA)
+        bravo = await bot.change_from_setup(2, BRAVO)
+    else:
+        alpha = await bot.security(ALPHA)
+        bravo = await bot.security(BRAVO)
+        await bot.tap("sec_preset_open", bravo)
+    edits = len(bot.edited)
+
+    await bot.tap("sec_preset_open", alpha)
+
+    assert "out of date" in bot.sent[-1][1]
+    assert len(bot.edited) == edits
+    # The newest question is still where it was.
+    await bot.tap("sec_net_read", bravo)
+    if newest_is_at == "a_later_step":
+        await bot.tap("sec_soc_done", bravo)
+        await bot.tap("sec_auto_pending", bravo)
+    await bot.tap("sec_confirm_yes", bravo)
+    assert (await _row(BRAVO)).share_bans_to_network is False
+    assert (await _row(ALPHA)).share_bans_to_network is True
+
+
+@pytest.mark.asyncio
+async def test_an_old_tap_after_the_newest_was_saved_says_the_session_expired(bot: _Bot) -> None:
+    alpha = await bot.security(ALPHA)
+    bravo = await bot.security(BRAVO)
+    await _finish(bot, bravo, ("sec_preset_balanced", "sec_net_read"), ADMIN)
+
+    await bot.tap("sec_preset_open", alpha)
+
+    assert "session expired" in bot.sent[-1][1]
+    assert (await _row(ALPHA)).security_preset == "balanced"
+
+
 # memory-state:2
 
 

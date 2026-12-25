@@ -114,7 +114,7 @@ async def _guard_wizard_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
     return False
 
 
-async def _is_old_question(query, context: ContextTypes.DEFAULT_TYPE) -> bool:
+async def is_old_question(query, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Refuse a tap under any question but the newest.
 
     The buttons name no chat and the answers belong to the chat asked about last, so an
@@ -644,7 +644,7 @@ async def preset_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
-    if await _is_old_question(query, context):
+    if await is_old_question(query, context):
         return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
@@ -666,7 +666,7 @@ async def network_mode_selected(update: Update, context: ContextTypes.DEFAULT_TY
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
-    if await _is_old_question(query, context):
+    if await is_old_question(query, context):
         return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
@@ -688,7 +688,7 @@ async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
-    if await _is_old_question(query, context):
+    if await is_old_question(query, context):
         return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
@@ -744,7 +744,7 @@ async def automation_selected(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
-    if await _is_old_question(query, context):
+    if await is_old_question(query, context):
         return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
@@ -763,7 +763,7 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
-    if await _is_old_question(query, context):
+    if await is_old_question(query, context):
         return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
