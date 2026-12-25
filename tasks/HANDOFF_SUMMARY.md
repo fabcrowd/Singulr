@@ -1,4 +1,4 @@
-## HANDOFF_SUMMARY (2026-12-24, after the end-to-end suite and the detection tuning)
+## HANDOFF_SUMMARY (2026-12-25, after the end-to-end suite, the detection tuning and its follow-up)
 
 **Read this first.** Then `tests/e2e/EXPECTATIONS.md` (who must be admitted, noted, held or denied), `docs/BALANCE.md` (what was measured and what it costs), `tasks/todo.md` (Goal 2 status at the top, Goal 1 below it), `docs/DEPLOY_SHARED_HOST.md`.
 
@@ -8,11 +8,13 @@
 
 | Item | State |
 |------|-------|
-| `master` | Pull request 3 (end-to-end suite, hardening, install flow) and pull request 4 (detection tuning) merged, CI green on both |
-| Unit tests | `python -m pytest -q`: 1687 passed; `scripts\verify.ps1`: ALL CHECKS PASSED |
+| `master` | Pull request 3 (end-to-end suite, hardening, install flow), pull request 4 (detection tuning) and pull request 5 (follow-up) merged, CI green on each |
+| Unit tests | `python -m pytest -q`: 1800 passed; `scripts\verify.ps1`: ALL CHECKS PASSED |
+| Load run | `powershell -File scripts\stress.ps1` (needs Docker): 666 joiners against the real app, Postgres and the fake Telegram server; all seven invariants pass, 0 server errors |
+| Upgrade at size | `python scripts\upgrade_at_size.py` (needs Docker): 0.57 s on 50,000 profiles, 5,000 bans, 200,000 address sessions |
 | Browser suite | `powershell -File scripts\e2e.ps1`: `E2E: PASS`, 237 rows, about 16 minutes on 8 shards; also runs in CI (job `e2e`, about 35 minutes) |
 | Balance simulator | `powershell -File scripts\balance.ps1`: 64 of 72 legitimate joiners in with no admin action, 2 with a note, 6 held, 0 denied |
-| Singulr on the VPS | **Running, idle.** `/opt/singulr`, Compose project `singulr`, image built from `master` after pull request 4 (`docker inspect singulr-app-1 --format '{{.Config.Image}}'` shows the tag), `BOT_TOKEN` empty |
+| Singulr on the VPS | **Running, idle.** `/opt/singulr`, Compose project `singulr`, image built from `master` after pull request 5 (`docker inspect singulr-app-1 --format '{{.Config.Image}}'` shows the tag), `BOT_TOKEN` empty |
 | Public HTTPS | **Not there yet.** No host name, and the poker stack's Caddy has no route to Singulr |
 | Live Telegram walkthrough | Admin side done on a PC with a local bot and three test groups (add the bot, rights, Protect, upgrade to a supergroup). **Joiner side never done**: it needs a second Telegram account and a public HTTPS address |
 
@@ -22,6 +24,8 @@
 
 - **Pull request 3.** A fake Bot API server and a Playwright suite (desktop Chromium, Firefox, WebKit, Android Chromium, iPhone WebKit) that runs the real app as its own process; a balance simulator; the join check reworked so that legitimate people get in without an admin (1 of 72 before, 64 of 72 after); a one-chat install; group-to-supergroup upgrades followed; many attack vectors closed. Nine cold reviews.
 - **Pull request 4.** Cross-community bugs fixed; IPv6 matched by /64; the server times the verification and recomputes typing gaps itself; a device profile that with a banned address holds another browser on the banned machine (R5b); a ban remembers further browser tokens; a typing link with thresholds by community size, evaluated on recorded human typing (`scripts\rhythm_eval.ps1`); a copied typing sample is held (R9d); a common phone model on a banned address holds instead of denies when members share it (R3b); the slow decision path went from 127 ms to 51 ms at the 95th percentile (`scripts\bench.ps1`). Four cold reviews, the last one ACCEPT.
+- **Pull request 5.** A load run found that many denials at once exhausted the database connections and lost join requests; no connection is now held across a bot action, and a decision that cannot be carried out leaves the request listed under `/held`. The copied-typing rule also finds copies with up to 3 key events added or removed and copies of a denied account's sample, from a small pattern table kept for 7 days. Ban records keep the device profile and typing sample the rules need. Every request is back at or below its speed from before pull request 4 except submit (about 3 ms slower). Two cold reviews, the second one ACCEPT.
+- **A live test with throwaway Telegram accounts is not possible.** Telegram disabled test accounts on its test servers (tdlib/td issue 3083); a real phone number is needed for each account. A driver for it sits on the local branch `live-sandbox`, unverified after sign-in and not merged.
 
 ### The server
 
@@ -47,5 +51,7 @@ The current list is in `docs/BALANCE.md` ("What it costs, stated plainly" and "L
 - No physical phone was used: phones are Playwright device profiles of real browser engines.
 - A banned person on a new device and a new network gets in; a scripted client that invents all its telemetry on a new account and network is not covered. Every signal the page sends comes from the client.
 - Identical machines on a banned person's network are held for 30 days; identical phones behind a banned person's carrier address are denied unless a member has that phone model, then held.
-- The submit request is about 15 ms slower than before pull request 4 (42 ms against 27 ms at the 95th percentile) because of the copied-sample check.
+- The submit request is about 3 ms slower than before pull request 4 (28 ms against 26 ms at the median) because of the copied-sample check.
+- A join request is still lost if the app process is killed, or the database is down, while its decision is being carried out; the person can ask again.
+- The load run was made on a development machine, not on the 1 vCPU host.
 - Rate limits and queues are in memory, for a single worker.
