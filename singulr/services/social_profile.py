@@ -40,6 +40,12 @@ _BOUNDARY_RE = re.compile(
     r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[^\W\d])(?=\d)|(?<=\d)(?=[^\W\d])"
 )
 _LATIN_RE = re.compile(r"[A-Za-z]")
+# Characters outside category Cf that also show nothing: the combining grapheme joiner,
+# variation selectors, Khmer inherent vowels and the Hangul fillers.
+_BLANK_RE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\ufe00-\ufe0f\uffa0"
+    "\U000e0100-\U000e01ef]"
+)
 # Cyrillic, then Greek, letters that read as the Latin letter below them.
 _LOOK_ALIKES = str.maketrans(
     "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u043a\u043c\u0442\u0456\u0458\u0455\u0501\u051b\u051d\u04bb\u04cf"
@@ -151,7 +157,9 @@ def _fold_mixed(match: re.Match[str]) -> str:
 def _spellings(text: str) -> set[str]:
     """The text as written and as it looks to a reader."""
     compatible = unicodedata.normalize("NFKC", text)
-    visible = "".join(char for char in compatible if unicodedata.category(char) != "Cf")
+    visible = "".join(
+        char for char in _BLANK_RE.sub("", compatible) if unicodedata.category(char) != "Cf"
+    )
     # An invisible character can stand between two words or inside one, so both readings count.
     return {text, *(_CHUNK_RE.sub(_fold_mixed, form) for form in (compatible, visible))}
 
@@ -171,6 +179,18 @@ def _first_role_word(words: set[str]) -> str | None:
     return next((part for part in SUSPICIOUS_USERNAME_PARTS if part in words), None)
 
 
+def _joined_role_word(words: set[str], brands: set[str]) -> str | None:
+    """A role word written together with a brand word, as one whole word."""
+    return next(
+        (
+            role
+            for role in SUSPICIOUS_USERNAME_PARTS
+            if any(brand + role in words or role + brand in words for brand in brands)
+        ),
+        None,
+    )
+
+
 class TelegramNativeProvider:
     """Heuristic scoring from Telegram-visible profile fields only."""
 
@@ -185,24 +205,31 @@ class TelegramNativeProvider:
 
         username_words = _words(ctx.username)
         display_words = _words(ctx.display_name)
+        # A handle often runs the whole title together.
+        whole_titles = {
+            "".join(_CHUNK_RE.findall(text)).lower() for text in _spellings(ctx.channel_title or "")
+        }
+        brand_words = {
+            word
+            for word in _words(ctx.channel_title) | whole_titles
+            if len(word) >= MIN_BRAND_WORD_LENGTH and word not in SUSPICIOUS_USERNAME_PARTS
+        }
         role_found = False
+        joined_found = False
         for field_name, words in (("username", username_words), ("display_name", display_words)):
-            role = _first_role_word(words)
+            joined = _joined_role_word(words, brand_words)
+            role = _first_role_word(words) or joined
             if role:
                 soft_signals.append(f"{field_name}_{role}_pattern")
                 score = max(score, ROLE_WORD_SCORE)
                 role_found = True
+                joined_found = joined_found or joined is not None
 
         if not ctx.display_name or not ctx.display_name.strip():
             soft_signals.append("empty_display_name")
             score = max(score, 20)
 
-        brand_words = {
-            word
-            for word in _words(ctx.channel_title)
-            if len(word) >= MIN_BRAND_WORD_LENGTH and word not in SUSPICIOUS_USERNAME_PARTS
-        }
-        if role_found and brand_words & (username_words | display_words):
+        if joined_found or (role_found and brand_words & (username_words | display_words)):
             soft_signals.append("display_name_brand_overlap")
             score = max(score, BRAND_ROLE_SCORE)
 
