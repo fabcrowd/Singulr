@@ -33,6 +33,8 @@ UNDECIDED = "undecided"
 # Refused, but the request could not be closed: stays listed despite the ban.
 NOT_REMOVED = "not_removed"
 _OUTLIVES_A_BAN = (APPEAL, NOT_REMOVED)
+# The waits that a delivered link ends.
+_WAITS_FOR_A_LINK = (LINK_NOT_SENT, LATE_REQUEST)
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,22 @@ async def remove_waiting(channel_id: int, user_id: int) -> None:
     try:
         async with db.SessionLocal() as session:
             await forget_waiting(session, channel_id, user_id)
+            await session.commit()
+    except SQLAlchemyError:
+        logger.exception("Could not remove %s from the waiting list", user_id)
+
+
+async def end_wait_for_link(channel_id: int, user_id: int) -> None:
+    """A link got through. A request that still needs a decision stays listed."""
+    try:
+        async with db.SessionLocal() as session:
+            await session.execute(
+                delete(WaitingPerson).where(
+                    WaitingPerson.telegram_user_id == user_id,
+                    WaitingPerson.channel_id == channel_id,
+                    WaitingPerson.kind.in_(_WAITS_FOR_A_LINK),
+                )
+            )
             await session.commit()
     except SQLAlchemyError:
         logger.exception("Could not remove %s from the waiting list", user_id)

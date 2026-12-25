@@ -516,7 +516,9 @@ def test_profile_types_shown_only_when_a_list_can_use_them(monkeypatch) -> None:
 
 def _start_update(user_id: int) -> tuple[MagicMock, MagicMock]:
     update = MagicMock()
-    update.effective_user.id = user_id
+    update.effective_user = SimpleNamespace(
+        id=user_id, first_name="Sam", last_name=None, username=None, language_code=None
+    )
     update.message.reply_text = AsyncMock()
     context = MagicMock()
     context.bot = _admin_bot()
