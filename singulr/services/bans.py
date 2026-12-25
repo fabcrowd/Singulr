@@ -22,6 +22,7 @@ from singulr.services.channel_policy import EffectivePolicy, get_effective_chann
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.stylometry import stylometry_hash
+from singulr.services.tokens import expire_unused_tokens
 from singulr.services.waiting import forget_waiting
 
 _chain = ChainClient()
@@ -312,6 +313,8 @@ async def record_ban(
             *([] if everywhere else [AppealClearance.channel_id == channel_id]),
         )
     )
+    # A link sent earlier would put the browser of whoever opens it on this account's ban.
+    await expire_unused_tokens(session, telegram_user_id, None if everywhere else channel_id)
     if share:
         await _categorise_telegram_bans(
             session,
@@ -366,6 +369,8 @@ async def record_ban(
             username=username_snapshot,
             display_name=display_name_snapshot,
         )
+        # A ban already on record writes nothing, and the changes above still have to be kept.
+        await session.commit()
         return device_hash
 
     primary_hash = profiles[0].fingerprint_hash

@@ -47,7 +47,7 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.copy.member import CHAT_UNAVAILABLE_DM
+from singulr.copy.member import BANNED_DM, CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import (
     Ban,
@@ -418,6 +418,9 @@ async def _join_facts(app: Application, user, channel_id: int) -> dict:
 
 async def _send_verify_link(app: Application, message, user, channel_id: int) -> None:
     """Create a verification token and reply with the verify URL."""
+    if await _has_active_ban(user.id, channel_id):
+        await message.reply_text(BANNED_DM)
+        return
     settings = get_settings()
     facts = await _join_facts(app, user, channel_id)
     try:
@@ -861,6 +864,11 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if await _has_active_ban(user.id, channel_id):
         logger.debug("Declined the join request of banned user %s in %s", user.id, channel_id)
         await remove_waiting(channel_id, user.id)
+        # Before the decline: Telegram refuses a message once the request is processed.
+        try:
+            await context.application.bot.send_message(chat_id=user.id, text=BANNED_DM)
+        except TelegramError as exc:
+            logger.info("Could not tell banned user %s: %s", user.id, exc)
         try:
             await context.application.bot.decline_chat_join_request(
                 chat_id=channel_id, user_id=user.id

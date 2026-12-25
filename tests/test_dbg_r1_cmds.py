@@ -113,7 +113,8 @@ async def test_asking_for_a_link_keeps_an_open_request_listed(
 
     reply = await _send_verify(_bot_app())
 
-    assert "token=" in reply
+    # NOT_REMOVED is the wait of a banned person, who gets no link.
+    assert ("token=" in reply) == (kind != waiting.NOT_REMOVED)
     [person] = await waiting.waiting_people(db, [CHANNEL_A])
     assert person.kind == kind
 

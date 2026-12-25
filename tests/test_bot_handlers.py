@@ -45,6 +45,7 @@ async def test_start_command_sends_verify_url(monkeypatch: pytest.MonkeyPatch) -
     with patch("singulr.bot.handlers.SessionLocal") as session_local:
         session = AsyncMock()
         session.scalars = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+        session.scalar = AsyncMock(return_value=None)  # no ban on the account
         session_local.return_value.__aenter__ = AsyncMock(return_value=session)
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         with patch("singulr.bot.handlers.create_token", new_callable=AsyncMock, return_value="tok-abc"):
@@ -192,6 +193,7 @@ async def test_start_command_handles_token_rate_limit(monkeypatch: pytest.Monkey
     with patch("singulr.bot.handlers.SessionLocal") as session_local:
         session = AsyncMock()
         session.scalars = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+        session.scalar = AsyncMock(return_value=None)  # no ban on the account
         session_local.return_value.__aenter__ = AsyncMock(return_value=session)
         session_local.return_value.__aexit__ = AsyncMock(return_value=False)
         with patch(
