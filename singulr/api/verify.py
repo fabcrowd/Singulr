@@ -805,6 +805,8 @@ async def precheck(
     if _reloaded_without_script(bound_id, body.visitor_id):
         checked_id = bound_id
         fingerprint_hash = hash_fingerprint(bound_id, body.request_id)
+        # The first check may have cached the name check: not held while the chain is read.
+        await session.commit()
         result = _stronger(await _check(fingerprint_hash, bound_id), result)
 
     if result.decision == Decision.BLOCK:
