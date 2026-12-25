@@ -130,6 +130,7 @@ STALE_ALERT_DELAY_SECONDS = 20
 _STALE_HEADING_ROOM = 500
 NO_RECORD_TEXT = "I have no record of that person in this chat."
 HELD_SHOWN = 10
+BAN_HISTORY_SHOWN = 10
 HELD_WRONG_PLACE_TEXT = "Send /held in the alerts chat or in a private chat with me."
 _STALE_KEY = "stale_join_requests"
 _STALE_JOB_KEY = "stale_join_jobs"
@@ -172,7 +173,8 @@ async def _ban_history_for_fingerprint(
 ) -> str | None:
     """Ban history for one community's admin cards.
 
-    Its own bans (and the operator's and trusted chats') are listed in full. Other
+    Its own bans (and the operator's and trusted chats') are listed, the newest
+    BAN_HISTORY_SHOWN of them: one Telegram message cannot hold an unlimited list. Other
     communities' shared bans are only counted, by category.
     """
     if not fingerprint_hash:
@@ -188,7 +190,10 @@ async def _ban_history_for_fingerprint(
         for ban in rows
         if ban.channel_id not in own_ids and ban.shared and ban.status == BAN_STATUS_ACTIVE
     ]
-    lines = [format_ban_history_list(own)] if own else []
+    own.sort(key=lambda ban: (ban.banned_at, ban.id))
+    lines = [format_ban_history_list(own[-BAN_HISTORY_SHOWN:])] if own else []
+    if len(own) > BAN_HISTORY_SHOWN:
+        lines.append(f"and {len(own) - BAN_HISTORY_SHOWN} more")
     if others:
         count = len({ban.channel_id for ban in others})
         categories = ", ".join(sorted({ban.category.replace("_", " ") for ban in others}))
@@ -1320,7 +1325,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             social_sources=social_sources,
         )
         if query.message:
-            await query.message.reply_text(body)
+            # Telegram counts UTF-16 units and refuses a longer message outright.
+            units = body.encode("utf-16-le")[: 2 * MAX_MESSAGE_LENGTH]
+            await query.message.reply_text(units.decode("utf-16-le", "ignore"))
     elif data.startswith("ban_sev_"):
         step = parse_severity_step(data)
         if step is None:
