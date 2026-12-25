@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 
 from singulr.bot import handlers
 from singulr.models import Ban, MessageLog, Profile
 from singulr.services import retention
 from singulr.services.chain_reconcile import reconcile_chain_writes
+from singulr.services.client_ip import resolve_client_ip
 from singulr.services.markers import owe_link, owed_link_recipient
 from singulr.services.reinstatement import local_unban
 from tests import test_review_findings
@@ -105,3 +108,38 @@ async def test_the_sweep_follows_an_unban_made_during_a_write(db_session: AsyncS
         ("overturned", "0xoverturn", False),
         ("overturned", None, False),
     ]
+
+
+# --- the client address behind a proxy ---------------------------------------------
+
+PROXY, EDGE, VISITOR, FORGED = "10.0.0.1", "10.0.0.2", "203.0.113.9", "1.2.3.4"
+
+
+def _address(*forwarded: str) -> str:
+    headers = [(b"x-forwarded-for", value.encode()) for value in forwarded]
+    request = Request({"type": "http", "headers": headers, "client": (PROXY, 1)})
+    return resolve_client_ip(request, [PROXY, EDGE])
+
+
+@pytest.mark.parametrize(
+    "forwarded",
+    [
+        (f"{FORGED}, {VISITOR}",),
+        (f"{FORGED}, {VISITOR}, {EDGE}",),
+        (FORGED, VISITOR),
+    ],
+    ids=["appended", "two_proxies", "second_header_line"],
+)
+def test_what_the_visitor_forwarded_is_ignored_behind_an_appending_proxy(forwarded) -> None:
+    assert _address(*forwarded) == VISITOR
+
+
+# The shipped Caddy setups replace the header with the one address they saw.
+@pytest.mark.parametrize("seen", [VISITOR, EDGE])
+def test_an_overwritten_header_is_used_as_it_is(seen: str) -> None:
+    assert _address(seen) == seen
+
+
+def test_the_shipped_caddyfile_overwrites_the_header() -> None:
+    caddyfile = Path(__file__).resolve().parents[1] / "deploy" / "Caddyfile.example"
+    assert "header_up X-Forwarded-For {remote_host}" in caddyfile.read_text(encoding="utf-8")

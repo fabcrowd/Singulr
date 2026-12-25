@@ -147,6 +147,7 @@ Further rules:
 | X2 | Submit without precheck | refused |
 | X3 | Forged challenge proof | refused |
 | X4 | Forged `X-Forwarded-For` from an untrusted peer | ignored; the socket address is used |
+| X4b | Forged `X-Forwarded-For` through a trusted proxy that appends to the header | the right-most address that is not a trusted proxy is used; what the visitor wrote before it is ignored |
 | X5 | Flood past the rate limit | 429 for the flooder; the page says "too many attempts, wait", not "account restricted"; other IPs unaffected |
 | X6 | Oversize body, 10,000 key events, 1 MB text | refused with 4xx, no 500 |
 | X7 | Headless or webdriver browser | R9a |
