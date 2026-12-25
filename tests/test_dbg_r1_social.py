@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -113,3 +114,67 @@ async def test_blocklist_hit_still_denies_when_another_source_fails(
 
     assert result.decision == Decision.BLOCK
     assert "social_provider_error" in result.risk_factors
+
+
+# social:1
+
+
+@pytest.mark.asyncio
+async def test_blocklist_with_byte_order_mark_is_read(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({"entries": [ENTRY]}), encoding="utf-8-sig")
+    _use_blocklist(monkeypatch, path)
+
+    result, _ = await _check(db_session, LISTED, "fail_open")
+
+    assert result.decision == Decision.BLOCK
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad", [{"telegram_user_id": "@x"}, {"category": "other"}, "555"], ids=["text", "no_id", "str"]
+)
+async def test_one_bad_entry_does_not_disable_the_rest(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    bad: object,
+) -> None:
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({"entries": [bad, ENTRY]}), encoding="utf-8")
+    _use_blocklist(monkeypatch, path)
+
+    with caplog.at_level(logging.ERROR, logger="singulr.services.social_blocklist"):
+        result, _ = await _check(db_session, LISTED, "fail_open")
+
+    assert result.decision == Decision.BLOCK
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    ["{not json", "[1, 2]", '{"entries": [{"telegram_user_id": "@x"}]}'],
+    ids=["not_json", "wrong_shape", "no_usable_entry"],
+)
+async def test_blocklist_that_cannot_be_loaded_is_logged_as_error(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    content: str,
+) -> None:
+    path = tmp_path / "list.json"
+    path.write_text(content, encoding="utf-8")
+    _use_blocklist(monkeypatch, path)
+
+    with caplog.at_level(logging.ERROR, logger="singulr.services.social_blocklist"):
+        result, _ = await _check(db_session, LISTED, "fail_closed")
+
+    assert result.decision == Decision.PENDING
+    assert any("cannot be loaded" in r.getMessage() for r in caplog.records)
