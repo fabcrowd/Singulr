@@ -46,6 +46,8 @@ WIZARD_SOCIAL_EXTERNAL_KEY = "security_wizard_social_external"
 WIZARD_AUTOMATION_MODE_KEY = "security_wizard_automation_mode"
 WIZARD_AI_THRESHOLD_KEY = "security_wizard_ai_threshold"
 WIZARD_FROM_SETUP_KEY = "security_wizard_from_setup"
+WIZARD_MESSAGE_KEY = "security_wizard_message_id"
+WIZARD_TITLE_KEY = "security_wizard_title"
 
 SETUP_POLICY_STEP_LABELS: dict[int, str] = {
     1: "Level",
@@ -109,6 +111,39 @@ async def _guard_wizard_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
     if query and query.message:
         await query.message.reply_text("Only channel administrators can configure security.")
     return False
+
+
+async def _is_old_question(query, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Refuse a tap under any question but the newest.
+
+    The buttons name no chat and the answers belong to the chat asked about last, so an
+    older question would change the wrong one.
+    """
+    if WIZARD_MESSAGE_KEY not in context.user_data:
+        return False
+    if query.message and query.message.message_id == context.user_data[WIZARD_MESSAGE_KEY]:
+        return False
+    if query.message:
+        await query.message.reply_text(
+            "That question is out of date, so nothing changed. Answer the newest one, "
+            "or send /security to start again."
+        )
+    return True
+
+
+async def _send_question(send, context: ContextTypes.DEFAULT_TYPE, text: str, markup) -> None:
+    """Send a question and remember it as the only one that takes answers."""
+    # Set before sending: if the send fails, no earlier question may answer for this chat.
+    context.user_data[WIZARD_MESSAGE_KEY] = None
+    sent = await send(text, reply_markup=markup)
+    context.user_data[WIZARD_MESSAGE_KEY] = sent.message_id
+
+
+def _chat_title(role: ChatRole | None) -> str:
+    """How the confirm screen names the chat; one set only in the settings has no record."""
+    if role is None:
+        return "your channel"
+    return role.title or str(role.chat_id)
 
 
 def _preset_keyboard() -> InlineKeyboardMarkup:
@@ -246,6 +281,8 @@ def _wizard_user_data_keys() -> tuple[str, ...]:
         WIZARD_AUTOMATION_MODE_KEY,
         WIZARD_AI_THRESHOLD_KEY,
         WIZARD_FROM_SETUP_KEY,
+        WIZARD_MESSAGE_KEY,
+        WIZARD_TITLE_KEY,
     )
 
 
@@ -312,15 +349,14 @@ async def _begin_wizard(send, context: ContextTypes.DEFAULT_TYPE, channel_id: in
     """Enter the wizard for a specific channel at the first question."""
     async with SessionLocal() as session:
         existing = await session.get(ChannelSecuritySettings, channel_id)
+        role = await session.get(ChatRole, channel_id)
     if existing is not None:
         # Settings that are not asked keep their saved values.
         _load_wizard_user_data_from_row(context, existing)
     context.user_data[WIZARD_CHANNEL_KEY] = channel_id
+    context.user_data[WIZARD_TITLE_KEY] = _chat_title(role)
 
-    await send(
-        _preset_question_text(),
-        reply_markup=_preset_keyboard(),
-    )
+    await _send_question(send, context, _preset_question_text(), _preset_keyboard())
     return WizardState.PRESET
 
 
@@ -532,6 +568,7 @@ async def begin_policy_edit_from_setup(
 
     async with SessionLocal() as session:
         row = await session.get(ChannelSecuritySettings, channel_id)
+        role = await session.get(ChatRole, channel_id)
     if row is None or row.wizard_completed_at is None:
         await query.message.reply_text(
             "Security policy is not configured yet. Finish the setup prompts first."
@@ -541,11 +578,14 @@ async def begin_policy_edit_from_setup(
     _clear_wizard_user_data(context)
     _load_wizard_user_data_from_row(context, row)
     context.user_data[WIZARD_FROM_SETUP_KEY] = True
+    context.user_data[WIZARD_TITLE_KEY] = _chat_title(role)
 
     label = SETUP_POLICY_STEP_LABELS[step]
-    await query.message.reply_text(
+    await _send_question(
+        query.message.reply_text,
+        context,
         f"Change: {label}\n\n{_wizard_step_text(step)}",
-        reply_markup=_wizard_step_markup(step, context),
+        _wizard_step_markup(step, context),
     )
     _set_security_wizard_state(context, update, _wizard_step_state(step))
 
@@ -589,12 +629,14 @@ async def on_setup_policy_callback(update: Update, context: ContextTypes.DEFAULT
         )
 
 
-async def preset_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def preset_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
     """Handle preset callback."""
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
+    if await _is_old_question(query, context):
+        return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     preset = query.data.removeprefix("sec_preset_")
@@ -609,12 +651,14 @@ async def preset_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     return WizardState.NETWORK_MODE
 
 
-async def network_mode_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def network_mode_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
     """Handle the ban sharing answer."""
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
+    if await _is_old_question(query, context):
+        return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     mode = query.data.removeprefix("sec_net_")
@@ -629,12 +673,14 @@ async def network_mode_selected(update: Update, context: ContextTypes.DEFAULT_TY
     return WizardState.SOCIAL
 
 
-async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
     """Toggle profile checks and refused types, or move on."""
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
+    if await _is_old_question(query, context):
+        return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -673,20 +719,24 @@ async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def _show_confirm(query, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Last step: the answers, with Confirm and Start over."""
     summary = format_policy_summary(_preview_settings(context))
+    title = context.user_data.get(WIZARD_TITLE_KEY)
+    heading = f"Check your answers for {title}." if title else "Check your answers."
     await query.edit_message_text(
-        f"Step {_TOTAL_STEPS} of {_TOTAL_STEPS}. Check your answers.\n\n{summary}\n\n"
+        f"Step {_TOTAL_STEPS} of {_TOTAL_STEPS}. {heading}\n\n{summary}\n\n"
         "Tap Confirm to save.",
         reply_markup=_confirm_keyboard(),
     )
     return WizardState.CONFIRM
 
 
-async def automation_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def automation_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
     """Handle the automation answer and show confirmation."""
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
+    if await _is_old_question(query, context):
+        return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
 
@@ -698,18 +748,25 @@ async def automation_selected(update: Update, context: ContextTypes.DEFAULT_TYPE
     return await _show_confirm(query, context)
 
 
-async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
     """Confirm or restart the wizard."""
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
     await answer_callback(query)
+    if await _is_old_question(query, context):
+        return None
     if not await _guard_wizard_admin(update, context):
         return ConversationHandler.END
     if query.data == "sec_confirm_restart":
-        channel_id = int(context.user_data[WIZARD_CHANNEL_KEY])
+        # The same message asks the first question again, about the same chat.
+        kept = {
+            key: context.user_data[key]
+            for key in (WIZARD_CHANNEL_KEY, WIZARD_MESSAGE_KEY, WIZARD_TITLE_KEY)
+            if key in context.user_data
+        }
         _clear_wizard_user_data(context)
-        context.user_data[WIZARD_CHANNEL_KEY] = channel_id
+        context.user_data.update(kept)
         await query.edit_message_text(
             _preset_question_text(),
             reply_markup=_preset_keyboard(),
