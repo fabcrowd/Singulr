@@ -97,6 +97,15 @@ class Settings(BaseSettings):
                 return field.default
         return value
 
+    @field_validator("default_security_preset")
+    @classmethod
+    def _known_preset(cls, value: str) -> str:
+        """An unknown name would be enforced as balanced, so it stops the start."""
+        name = value.strip().lower() or "balanced"
+        if name not in ("open", "balanced", "strict"):
+            raise ValueError(f"DEFAULT_SECURITY_PRESET must be open, balanced or strict, not {value!r}")
+        return name
+
     @property
     def chain_enabled(self) -> bool:
         """True when blockchain integration is configured."""
