@@ -24,11 +24,15 @@ from singulr.bot.install_help import (
     rights_text,
     send_share_link,
 )
-from singulr.config import get_settings
+from singulr.config import Settings, get_settings
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.services.chat_migration import current_chat_id, hold_question, release_question
 from singulr.services.markers import owe_link, owed_link_recipient, take_owed_link
-from singulr.services.telegram_actions import tell_in_private
+from singulr.services.telegram_actions import (
+    resolve_admin_ops_chat_id,
+    resolve_log_chat_id,
+    tell_in_private,
+)
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
 
@@ -247,6 +251,17 @@ def apply_role_to_settings(
         return False
     setattr(settings, attr, chat_id)
     return True
+
+
+def _release_fallback(role: str, chat_id: int) -> None:
+    """Empty the primary chat's fallback when the chat that filled it stops doing that job."""
+    attr = _ROLE_SETTINGS_ATTR.get(role)
+    settings = get_settings()
+    if not attr or getattr(settings, attr) != chat_id:
+        return
+    # A configured chat stays: the next start reads it again.
+    if current_chat_id(getattr(Settings(), attr)) != chat_id:
+        setattr(settings, attr, 0)
 
 
 async def load_chat_roles_into_settings() -> None:
@@ -753,6 +768,17 @@ async def on_setup_mention(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not message_mentions_bot(message, bot_id=bot.id, bot_username=bot.username):
         return
 
+    # An anonymous administrator writes as the chat itself, so there is nobody to message.
+    if message.sender_chat and message.sender_chat.id == chat.id:
+        try:
+            await message.reply_text(
+                "You are writing anonymously, so I cannot message you. Turn off "
+                '"Remain anonymous" in your administrator settings here and mention me again.'
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not answer an anonymous admin in chat %s: %s", chat.id, exc)
+        return
+
     if not await _user_administers_chat(context.bot, chat.id, user.id):
         return
 
@@ -890,10 +916,24 @@ def _attached_text(role: str, channel: ChatRole, title: str) -> str:
     return f"{title} now keeps the record for {protected}."
 
 
+def _job_of(row: ChatRole | None) -> tuple[str, int] | None:
+    """The (role, channel id) this chat serves as an alerts group or log chat."""
+    if row and row.role in (ROLE_OPS, ROLE_LOG) and row.attached_channel_id:
+        return row.role, row.attached_channel_id
+    return None
+
+
 async def _attach_support_chat(
     session: AsyncSession, row: ChatRole, role: str, channel_id: int
-) -> None:
-    """Attach an ops/log chat to a protected channel, displacing any previous holder."""
+) -> tuple[str, int] | None:
+    """Attach an ops/log chat to a protected channel, displacing any previous holder.
+
+    A chat holds one role: returns the (role, channel id) it gives up for another role.
+    """
+    given_up = None
+    if (row.role, row.attached_channel_id) != (role, channel_id):
+        given_up = _job_of(row)
+        _release_fallback(row.role, row.chat_id)
     others = (
         await session.scalars(
             select(ChatRole).where(
@@ -904,9 +944,36 @@ async def _attach_support_chat(
         )
     ).all()
     for other in others:
+        _release_fallback(role, other.chat_id)
         await session.delete(other)
     row.role = role
     row.attached_channel_id = channel_id
+    return given_up
+
+
+async def _given_up_note(
+    given_up: tuple[str, int] | None, chat_id: int, title: str, user_id: int
+) -> str:
+    """What a chat no longer does since it took its new role; empty when nothing stopped."""
+    if not given_up:
+        return ""
+    role, channel_id = given_up
+    resolve = resolve_admin_ops_chat_id if role == ROLE_OPS else resolve_log_chat_id
+    now = await resolve(channel_id)
+    # The primary chat's configured fallback can still name this chat.
+    if now == chat_id:
+        return ""
+    async with SessionLocal() as session:
+        channel = await session.get(ChatRole, channel_id)
+    protected = (channel.title if channel else None) or str(channel_id)
+    if role == ROLE_LOG:
+        return f"\n\n{title} no longer keeps the record for {protected}."
+    instead = "."
+    if not now and channel and channel.assigned_by != user_id:
+        instead = ": they now go to the admin who installed it, in private."
+    elif not now:
+        instead = ": they now come to you in private."
+    return f"\n\nAlerts for {protected} no longer go to {title}{instead}"
 
 
 def _channel_pick_keyboard(role: str, chat_id: int, channels: list[ChatRole]) -> InlineKeyboardMarkup:
@@ -956,11 +1023,15 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         if role == "skip":
+            given_up = _job_of(row)
+            skipped_title = (row.title if row else None) or str(chat_id)
             if row:
+                _release_fallback(row.role, chat_id)
                 await session.delete(row)
                 await session.commit()
             if query.message:
-                await query.message.reply_text("Okay — I'll ignore that chat.")
+                note = await _given_up_note(given_up, chat_id, skipped_title, query.from_user.id)
+                await query.message.reply_text("Okay — I'll ignore that chat." + note)
             return
 
         if not row:
@@ -993,8 +1064,12 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                         f'"{title}" is already your protected channel.\n\n{body}'
                     )
                 return
+            given_up = _job_of(row)
+            _release_fallback(row.role, chat_id)
             row.role = ROLE_CHANNEL
             row.attached_channel_id = None
+            # Whoever added the bot may not administer the chat; this person just passed the check.
+            row.assigned_by = query.from_user.id
             await session.commit()
             apply_role_to_settings(ROLE_CHANNEL, chat_id)
             if query.message:
@@ -1002,6 +1077,9 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                     missing, status = await bot_rights(context.bot, chat_id, row.chat_type)
                     if missing:
                         await query.message.reply_text(rights_text(title, missing, status))
+                note = await _given_up_note(given_up, chat_id, title, query.from_user.id)
+                if note:
+                    await query.message.reply_text(note.strip())
             return
 
         # ops/log chats must attach to one of the clicker's protected channels
@@ -1026,11 +1104,12 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         channel = channels[0]
-        await _attach_support_chat(session, row, role, channel.chat_id)
+        given_up = await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel.chat_id)
         if query.message:
-            await query.message.reply_text(_attached_text(role, channel, title))
+            note = await _given_up_note(given_up, chat_id, title, user_id)
+            await query.message.reply_text(_attached_text(role, channel, title) + note)
 
 
 async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1069,12 +1148,13 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             if query.message:
                 await query.message.reply_text(_PROTECTED_STAYS_TEXT)
             return
-        await _attach_support_chat(session, row, role, channel_id)
+        given_up = await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel_id)
         if query.message:
-            await query.message.reply_text(_attached_text(role, channel, title))
+            note = await _given_up_note(given_up, chat_id, title, query.from_user.id)
+            await query.message.reply_text(_attached_text(role, channel, title) + note)
 
 
 def _channel_display_name(channel: ChatRole, *, duplicate_titles: set[str]) -> str:
