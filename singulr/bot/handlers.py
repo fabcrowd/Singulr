@@ -31,7 +31,12 @@ from singulr.bot.group_gate import build_group_gate
 from singulr.bot.install_help import INVITE_RIGHT
 from singulr.bot.chat_migration import MigrationBot, on_chat_migrate
 from singulr.bot.tenant_reset import help_command, on_reset_callback, reset_command
-from singulr.bot.security_wizard import build_security_wizard_handler, on_setup_policy_callback, security_cancel
+from singulr.bot.security_wizard import (
+    build_security_wizard_handler,
+    is_old_question,
+    on_setup_policy_callback,
+    security_cancel,
+)
 from singulr.bot.ban_flow import (
     category_keyboard,
     is_ban_start,
@@ -1478,7 +1483,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 reply_markup=category_keyboard(channel_id, user_id),
             )
     elif data.startswith("sec_"):
-        if query.message:
+        # A tap no step takes; "start again" would throw away a newer question still open.
+        if not await is_old_question(query, context) and query.message:
             await query.message.reply_text(
                 "This setup session expired. Send /security to start again."
             )
