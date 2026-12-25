@@ -1429,7 +1429,9 @@ async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             _prompt_text(row.title or str(row.chat_id)),
             reply_markup=role_keyboard(row.chat_id),
         )
-    if pending:
+    # A waiting chat the sender does not administer cannot be answered by them, so it
+    # must not stand in front of the chats they do administer.
+    if pending and not any(r.role == ROLE_CHANNEL for r in rows):
         return
     text, keyboard = await format_setup_status(rows)
     text = await _with_rights_notes(context.bot, rows, text)
