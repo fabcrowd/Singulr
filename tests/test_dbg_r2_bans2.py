@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import select
+from telegram.error import BadRequest
 
 from singulr import db
+from singulr.bot import runtime
 from singulr.bot.appeals import on_appeal_callback
 from singulr.bot.handlers import on_chat_member
 from singulr.config import get_settings
@@ -107,6 +109,88 @@ async def test_unban_by_id_lifts_the_accounts_other_devices_from_that_source(app
 
     assert lifted.id == first
     assert await _statuses() == [(CHAT, "overturned"), (CHAT, "overturned"), (OTHER, "active")]
+
+
+async def _api_unban(api_client, monkeypatch, body: dict) -> dict:
+    monkeypatch.setattr(get_settings(), "admin_api_key", "k")
+    response = await api_client.post("/api/admin/unban", json=body, headers={"X-Admin-Key": "k"})
+    assert response.status_code == 200
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_api_unban_lifts_the_telegram_ban_in_each_chat(api_client, db_session, monkeypatch):
+    third = -1001000000003
+    for n, channel_id in enumerate((CHAT, OTHER, third)):
+        db_session.add(
+            Ban(
+                telegram_user_id=USER,
+                channel_id=channel_id,
+                fingerprint_hash=f"0x{n:064d}",
+                reason="admin_ban",
+            )
+        )
+    await db_session.commit()
+    calls: list[tuple[int, bool]] = []
+
+    async def unban(*, chat_id, user_id, only_if_banned):
+        assert not db_session.in_transaction()
+        calls.append((chat_id, only_if_banned))
+        if chat_id == OTHER:
+            raise BadRequest("Not enough rights")
+
+    app = _app()
+    app.bot.unban_chat_member.side_effect = unban
+    monkeypatch.setattr(runtime, "_application", app)
+
+    body = await _api_unban(api_client, monkeypatch, {"telegram_user_id": USER})
+
+    assert sorted(calls) == [(third, True), (OTHER, True), (CHAT, True)]
+    assert body["telegram_unban_failed"] == [OTHER]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bans", "expected"),
+    [
+        # The operator's ban still stands, so the chat keeps its Telegram ban.
+        ((CHAT, 0), []),
+        # The operator's own record made no Telegram ban in any chat.
+        ((0,), []),
+    ],
+    ids=["operator_ban_remains", "operator_record_only"],
+)
+async def test_api_unban_leaves_telegram_alone(
+    api_client, db_session, monkeypatch, bans, expected
+):
+    rows = [
+        Ban(telegram_user_id=USER, channel_id=c, fingerprint_hash="0x" + "1" * 64, reason="x")
+        for c in bans
+    ]
+    db_session.add_all(rows)
+    await db_session.commit()
+    app = _app()
+    monkeypatch.setattr(runtime, "_application", app)
+
+    body = await _api_unban(api_client, monkeypatch, {"ban_id": rows[0].id})
+
+    assert app.bot.unban_chat_member.await_args_list == expected
+    assert body["telegram_unban_failed"] == []
+
+
+@pytest.mark.asyncio
+async def test_api_unban_names_the_chat_when_the_bot_is_not_running(
+    api_client, db_session, monkeypatch
+):
+    db_session.add(
+        Ban(telegram_user_id=USER, channel_id=OTHER, fingerprint_hash="0x" + "1" * 64, reason="x")
+    )
+    await db_session.commit()
+    monkeypatch.setattr(runtime, "_application", None)
+
+    body = await _api_unban(api_client, monkeypatch, {"telegram_user_id": USER})
+
+    assert body["telegram_unban_failed"] == [OTHER]
 
 
 @pytest.mark.asyncio
