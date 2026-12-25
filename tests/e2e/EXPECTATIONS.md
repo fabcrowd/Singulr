@@ -64,6 +64,8 @@ no username 7; no photo 8.
 Further rules:
 - One community never changes an outcome in another beyond R10. "Member" in R4b, R6 and R7, the second person on an IP in R8, and the members typing rhythm is ranked against all mean people of this community.
 - A ban of this community is always seen by this community, whether or not it is shared with others.
+- "IP address" means the whole address for IPv4 and the /64 network for IPv6, because a device changes the rest of its IPv6 address by itself. An IPv4 address written in IPv6 form (`::ffff:a.b.c.d`) is that IPv4 address. A ban recorded before this rule still matches by its whole IPv6 address.
+- A person who reloads the page with the fingerprint script now blocked is not held for the changed id: the id from the first request stays the one that is checked, together with the new one.
 - A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome. One accepted exception: typing rhythm is compared only between samples of the same device type and capture method, so a client that lies about them loses the supporting points.
 - "A ban of this community" means a ban made in this chat, a ban made by the operator (no chat), or a ban made in a chat the operator listed in `TRUSTED_CHANNEL_IDS`. Each community that bans someone gets its own ban record, also when another community banned the same account or device first.
 - The fallback id (`fb_...`, used before the fingerprint script has loaded and by people who block it) is a hash of browser version, language, screen and time zone, so many people share it. It is a weak fingerprint: R3 with it gives HOLD instead of DENY, R4a is treated as R4b, and a ban recorded at the first precheck does not store it.

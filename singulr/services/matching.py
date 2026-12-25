@@ -17,6 +17,7 @@ from singulr.services.automation_score import (
     resolve_automation_outcome,
 )
 from singulr.services.blockchain import ChainClient, ChainUnavailableError
+from singulr.services.chat_scope import of_this_chat
 from singulr.services.evasion_score import compute_evasion_signals
 from singulr.services.channel_policy import (
     DEFAULT_INSTANT_BAN_CATEGORIES,
@@ -51,6 +52,8 @@ RECENT_IP_BAN_MAX_AGE_DAYS = 7
 # Members needed, and compared at most, before typing rhythm can rank a ban first.
 RHYTHM_MIN_MEMBERS = 20
 RHYTHM_MAX_MEMBERS = 40
+# Newest rows read to fill the pool: some cannot be compared, or repeat a person.
+RHYTHM_CANDIDATE_ROWS = 4 * RHYTHM_MAX_MEMBERS
 
 
 async def _prior_rejections(
@@ -78,6 +81,11 @@ async def _prior_rejections(
         )
     ).one()
     return row[0], row[1]
+
+
+def _in_community(column, channel_id: int | None) -> list:
+    """Filters for rows of this chat; callers without channel context see every chat."""
+    return [] if channel_id is None else [of_this_chat(column, channel_id)]
 
 
 async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> list[str]:
@@ -118,12 +126,13 @@ def _worst_ban_per_community(bans: list[Ban], policy: EffectivePolicy) -> list[d
 def _ban_visibility(channel_id: int | None) -> list:
     """Filters restricting bans to those visible to the joining channel.
 
-    Shared bans apply deployment-wide; unshared (opted-out) bans only in their
-    own channel. Callers without channel context keep the global behavior.
+    Shared bans apply deployment-wide; unshared (opted-out) bans only to their
+    own community (see ``_own_ban``). Callers without channel context keep the
+    global behavior.
     """
     if channel_id is None:
         return []
-    return [or_(Ban.shared.is_(True), Ban.channel_id == channel_id)]
+    return [or_(Ban.shared.is_(True), *_own_ban(channel_id))]
 
 
 def _own_ban(channel_id: int | None) -> list:
@@ -245,12 +254,54 @@ async def _resolve_effective_policy(
     )
 
 
+async def _rhythm_member_pool(
+    session: AsyncSession,
+    *,
+    device_type: str | None,
+    capture_method: str,
+    excluded: set[int],
+    channel_id: int | None,
+) -> list[Profile]:
+    """The newest comparable member records of this chat, one per person.
+
+    The JSON checks run here, on a bounded set of rows: in SQL they read every
+    member profile.
+    """
+    candidates = await session.scalars(
+        select(Profile)
+        .where(
+            *_in_community(Profile.channel_id, channel_id),
+            Profile.status.in_(MEMBER_STATUSES),
+            Profile.device_type == device_type,
+            Profile.telegram_user_id.not_in(excluded),
+        )
+        .order_by(Profile.created_at.desc(), Profile.id.desc())
+        .limit(RHYTHM_CANDIDATE_ROWS)
+    )
+    comparable = []
+    for row in candidates:
+        stored = row.keystroke_profile or {}
+        method = stored.get("capture_method")
+        if ("key_events" if method is None else method) != capture_method:
+            continue
+        if (stored.get("keystroke_count") or 0) >= MIN_RHYTHM_POSITIONS:
+            comparable.append(row)
+    # A person can hold several rows: only their newest comparable one is in the pool.
+    newest: dict[int, int] = {}
+    for row in comparable:
+        newest[row.telegram_user_id] = max(row.id, newest.get(row.telegram_user_id, 0))
+    return [row for row in comparable if newest[row.telegram_user_id] == row.id][
+        :RHYTHM_MAX_MEMBERS
+    ]
+
+
 async def _rhythm_ranks_ban_first(
     session: AsyncSession,
     *,
     ban: Ban,
     keystroke_profile: dict,
     telegram_user_id: int,
+    channel_id: int | None = None,
 ) -> bool:
     """True when the joiner types more like the banned identity than like any member.
 
@@ -290,25 +341,12 @@ async def _rhythm_ranks_ban_first(
     excluded = {profile.telegram_user_id for profile in banned} | {telegram_user_id}
     if ban.telegram_user_id is not None:
         excluded.add(ban.telegram_user_id)
-    stored = Profile.keystroke_profile
-    # A person has a row in each chat: only their newest comparable one is in the pool.
-    one_per_person = (
-        select(func.max(Profile.id))
-        .where(
-            Profile.status.in_(MEMBER_STATUSES),
-            Profile.device_type == keystroke_profile.get("device_type"),
-            Profile.telegram_user_id.not_in(excluded),
-            func.coalesce(stored["capture_method"].as_string(), "key_events")
-            == keystroke_profile.get("capture_method", "key_events"),
-            stored["keystroke_count"].as_integer() >= MIN_RHYTHM_POSITIONS,
-        )
-        .group_by(Profile.telegram_user_id)
-    )
-    members = await session.scalars(
-        select(Profile)
-        .where(Profile.id.in_(one_per_person))
-        .order_by(Profile.created_at.desc(), Profile.id.desc())
-        .limit(RHYTHM_MAX_MEMBERS)
+    members = await _rhythm_member_pool(
+        session,
+        device_type=keystroke_profile.get("device_type"),
+        capture_method=keystroke_profile.get("capture_method", "key_events"),
+        excluded=excluded,
+        channel_id=channel_id,
     )
     compared = 0
     for member in members:
@@ -321,13 +359,16 @@ async def _rhythm_ranks_ban_first(
     return compared >= RHYTHM_MIN_MEMBERS
 
 
-async def check_ip_velocity(session: AsyncSession, ip_hash: str) -> bool:
-    """True when the same IP hash verified 2+ distinct users within 24 hours."""
+async def check_ip_velocity(
+    session: AsyncSession, ip_hash: str, channel_id: int | None = None
+) -> bool:
+    """True when the same IP hash verified 2+ distinct users of this chat within 24 hours."""
     cutoff = datetime.now(UTC) - timedelta(hours=24)
     distinct_users = await session.scalar(
         select(func.count(func.distinct(IPSession.telegram_user_id))).where(
             IPSession.ip_hash == ip_hash,
             IPSession.timestamp >= cutoff,
+            *_in_community(IPSession.channel_id, channel_id),
         )
     )
     return (distinct_users or 0) >= 2
@@ -438,6 +479,7 @@ async def check_known_bad(
                 )
             )
         member_filters = [
+            *_in_community(Profile.channel_id, channel_id),
             Profile.status.in_(MEMBER_STATUSES),
             Profile.fingerprint_hash == fingerprint_hash,
             Profile.telegram_user_id != telegram_user_id,
@@ -456,6 +498,16 @@ async def check_known_bad(
         outcomes.append((decision, "Device fingerprint matches a ban", ban_by_fp.id))
 
     # R6 / R7
+    member_with_fp = (
+        select(Profile.id)
+        .where(
+            Profile.status.in_(MEMBER_STATUSES),
+            Profile.telegram_user_id != telegram_user_id,
+            Profile.fingerprint_hash == fingerprint_hash,
+            *_in_community(Profile.channel_id, channel_id),
+        )
+        .limit(1)
+    )
     if device_token_hash:
         member_by_token = await session.scalar(
             select(Profile.id)
@@ -463,6 +515,7 @@ async def check_known_bad(
                 Profile.status.in_(MEMBER_STATUSES),
                 Profile.telegram_user_id != telegram_user_id,
                 Profile.device_token_hash == device_token_hash,
+                *_in_community(Profile.channel_id, channel_id),
             )
             .limit(1)
         )
@@ -478,16 +531,7 @@ async def check_known_bad(
             )
         )
     elif not ban_by_fp:
-        member_by_fp = await session.scalar(
-            select(Profile.id)
-            .where(
-                Profile.status.in_(MEMBER_STATUSES),
-                Profile.telegram_user_id != telegram_user_id,
-                Profile.fingerprint_hash == fingerprint_hash,
-            )
-            .limit(1)
-        )
-        if member_by_fp is not None:
+        if await session.scalar(member_with_fp) is not None:
             factors.append("shared_fingerprint_with_member")
 
     # R10
@@ -565,7 +609,10 @@ async def check_known_bad(
         )
         if attempt_count:
             factors.append(f"prior_blocks:{attempt_count}")
-            if (
+            # A phone that members here share is common: the attempts decide nothing.
+            if await session.scalar(member_with_fp) is not None:
+                attempt_count = 0
+            elif (
                 attempt_count >= get_settings().attempt_escalation_threshold
                 and attempt_channels >= 2
             ):
@@ -593,7 +640,7 @@ async def check_known_bad(
             if preset != "open" and _banned_within(ip_ban, RECENT_IP_BAN_MAX_AGE_DAYS):
                 decision = Decision.PENDING if preset == "strict" else Decision.FLAG
                 outcomes.append((decision, "IP address matches a recent ban", ip_ban.id))
-        ip_velocity = await check_ip_velocity(session, ip_hash)
+        ip_velocity = await check_ip_velocity(session, ip_hash, channel_id)
         if ip_velocity:
             factors.append("ip_velocity")
 
@@ -630,6 +677,7 @@ async def check_known_bad(
                 ban=ban,
                 keystroke_profile=keystroke_profile,
                 telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
             ):
                 continue
             rhythm_recorded = True

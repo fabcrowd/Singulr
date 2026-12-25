@@ -262,6 +262,7 @@ def _other_members() -> list[Profile]:
     return [
         Profile(
             telegram_user_id=6000 + n,
+            channel_id=42,
             fingerprint_hash=f"0x{n:064x}",
             keystroke_profile=_long_profile(_LONG_GAPS[n % 11 + 1 :] + _LONG_GAPS[: n % 11 + 1]),
             device_type="desktop",
