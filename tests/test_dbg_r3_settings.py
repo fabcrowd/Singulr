@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,15 @@ def test_the_blocklist_is_read_again_only_when_it_changes(
     assert len(config_problems(settings)) == 1
     assert len(config_problems(settings)) == 1
     assert sum("cannot be loaded" in record.getMessage() for record in caplog.records) == 1
+
+
+def test_the_operator_blocklist_cannot_be_committed_by_accident() -> None:
+    def ignored(name: str) -> bool:
+        command = ["git", "check-ignore", "--no-index", "-q", name]
+        return subprocess.run(command, cwd=REPO, check=False).returncode == 0
+
+    assert ignored("data/social_blocklist.json")
+    assert not ignored("data/social_blocklist.example.json")
 
 
 @pytest.mark.parametrize("content", [None, "not json", '{"entires": []}'])
