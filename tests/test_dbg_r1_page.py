@@ -123,8 +123,10 @@ class Page:
     def press_continue(self) -> str:
         self.page.check("#privacy")
         self.page.click("#submit")
+        # An accepted submit leaves the hint as it was and shows the outcome instead.
         self.page.wait_for_function(
             "document.querySelector('#match-hint').textContent !== 'Submitting…'"
+            " || document.querySelector('#form').classList.contains('hidden')"
         )
         return self.page.text_content("#match-hint")
 
@@ -184,3 +186,37 @@ def test_a_second_browser_is_told_to_go_back_to_the_first(open_page) -> None:
     tab.page.wait_for_selector("#error:not(.hidden)")
 
     assert "first opened in another browser" in tab.page.text_content("#error-text")
+
+
+def test_emptying_the_box_starts_the_typing_sample_again(open_page) -> None:
+    tab = open_page()
+    tab.wait_for_form()
+    for _ in range(4):
+        tab.type(VERIFICATION_SENTENCE[:110])
+        tab.page.keyboard.press("Control+A")
+        tab.page.keyboard.press("Backspace")
+    tab.type(VERIFICATION_SENTENCE)
+
+    tab.press_continue()
+
+    sent = tab.submits[-1]["keystrokes"]
+    assert [event["key"] for event in sent] == list(VERIFICATION_SENTENCE)
+    tab.page.wait_for_selector("#success:not(.hidden)", timeout=2_000)
+
+
+def test_a_long_correction_history_still_fits_what_the_server_takes(open_page) -> None:
+    tab = open_page()
+    tab.wait_for_form()
+    tab.type(VERIFICATION_SENTENCE[0])  # stays, so the box never empties
+    for _ in range(3):
+        tab.page.keyboard.type(VERIFICATION_SENTENCE[1:111])
+        for _ in range(110):
+            tab.page.keyboard.press("Backspace")
+    tab.page.keyboard.type(VERIFICATION_SENTENCE[1:])
+
+    tab.press_continue()
+
+    sent = tab.submits[-1]["keystrokes"]
+    assert len(sent) == 500
+    assert sent[0]["down"] == 0
+    tab.page.wait_for_selector("#success:not(.hidden)", timeout=2_000)

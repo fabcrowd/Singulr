@@ -611,6 +611,7 @@ async function loadFingerprint() {
 const keystrokes = [];
 const inputTimings = [];
 const MIN_KEY_EVENTS_FOR_RHYTHM = 8;
+const MAX_SENT_EVENTS = 500; // the server refuses a longer list
 
 let startTime = null;
 
@@ -675,7 +676,20 @@ function attachKeystrokeCapture(input) {
 
   });
 
+  // What was typed before the box was emptied is not part of the sample that is sent.
+  const restart = () => {
+    keystrokes.length = 0;
+    inputTimings.length = 0;
+    startTime = null;
+    lastUp = null;
+    lastInput = null;
+  };
+
   input.addEventListener("input", () => {
+    if (!input.value) {
+      restart();
+      return;
+    }
     const now = performance.now();
     if (!startTime) startTime = now;
     inputTimings.push({
@@ -700,9 +714,18 @@ function attachKeystrokeCapture(input) {
     $("match-hint").className = "hint match-bad";
 
     input.value = "";
+    restart(); // emptying the box from here fires no input event
 
   });
 
+}
+
+/** The newest events the server takes, with their clock starting at the first one kept. */
+function newestEvents(events) {
+  if (events.length <= MAX_SENT_EVENTS) return events;
+  const kept = events.slice(-MAX_SENT_EVENTS);
+  const start = kept[0].down;
+  return kept.map((e) => ({ ...e, down: e.down - start, up: e.up - start }));
 }
 
 function selectedKeystrokeCapture() {
@@ -710,9 +733,9 @@ function selectedKeystrokeCapture() {
     (event) => event.up !== null && Number.isFinite(event.flight),
   );
   if (usableKeyEvents.length >= MIN_KEY_EVENTS_FOR_RHYTHM) {
-    return { events: usableKeyEvents, method: "key_events" };
+    return { events: newestEvents(usableKeyEvents), method: "key_events" };
   }
-  return { events: inputTimings, method: "input_timing" };
+  return { events: newestEvents(inputTimings), method: "input_timing" };
 }
 
 
