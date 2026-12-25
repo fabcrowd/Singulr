@@ -128,7 +128,10 @@ async def test_a_rate_limited_request_is_closed_too(file_db: None) -> None:
             await create_token(session, USER, CHAT)
     app = _bot_app()
     await _ask_to_join(app, CHAT)
-    assert "too many" in _sent(app)[-1][1]
+    told = _sent(app)[-1][1]
+    assert "too many" in told
+    # Their request is still open, so asking to join again is not on offer.
+    assert "send /verify" in told.lower() and "ask again" not in told
 
     await _age(15)
 

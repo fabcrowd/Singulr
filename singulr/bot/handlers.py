@@ -233,7 +233,7 @@ def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
 def _rate_limit_text(retry_at: datetime | None) -> str:
     """Plain-words reply for a user who has used up their verification links."""
     if retry_at is None:
-        when = "Please try again later"
+        when = "Please try again later by sending /verify to me in a private chat"
     else:
         minutes = max(1, ceil((retry_at - datetime.now(UTC)).total_seconds() / 60))
         hours, minutes = divmod(minutes, 60)
@@ -242,7 +242,8 @@ def _rate_limit_text(retry_at: datetime | None) -> str:
             parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
         if minutes:
             parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-        when = f"You can ask again in about {' and '.join(parts)}"
+        # Not "ask again": a join request still open cannot be made a second time.
+        when = f"Send /verify to me in a private chat in about {' and '.join(parts)}"
     return (
         "You have requested too many verification links today. "
         f"{when}, or contact the channel admin."
