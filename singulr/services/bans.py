@@ -149,6 +149,7 @@ async def _upsert_ban_for_fingerprint(
             if existing.reason in refusals and reason not in refusals:
                 existing.reason = reason
                 existing.category = category.value
+                existing.severity = severity.value
                 changed = True
             if device_token_hash and not existing.device_token_hash:
                 existing.device_token_hash = device_token_hash

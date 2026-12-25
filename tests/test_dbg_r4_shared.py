@@ -14,9 +14,11 @@ from telegram.error import TelegramError
 from singulr.api import admin
 from singulr.bot import chat_setup
 from singulr.bot.appeals import NO_BAN_TEXT, appeal_command, on_appeal_callback
-from singulr.bot.handlers import on_chat_member
+from singulr.bot.ban_flow import severity_keyboard
+from singulr.bot.handlers import on_callback, on_chat_member
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import SessionLocal
+from singulr.domain.ban_taxonomy import BanCategory
 from singulr.main import app as web
 from singulr.models import AppealRecord, Ban, ChatRole, Profile
 from singulr.services.bans import record_ban
@@ -211,19 +213,49 @@ async def test_lifting_a_ban_lifts_the_refusal_it_caused(file_db, bot, monkeypat
     assert BROTHER in [c.kwargs["user_id"] for c in bot.bot.unban_chat_member.await_args_list]
 
 
-@pytest.mark.parametrize("same_record", [True, False], ids=["same record", "further record"])
-async def test_a_refusal_an_admin_confirmed_stays(file_db, bot, monkeypatch, same_record) -> None:  # noqa: F811
+async def _tap(app, data: str) -> list[str]:
+    """An admin taps a button; returns what the bot replied."""
+    query = MagicMock()
+    query.data = data
+    query.answer = AsyncMock()
+    query.from_user = SimpleNamespace(
+        id=1, username=None, first_name="Ada", last_name=None, full_name="Ada"
+    )
+    query.message.reply_text = AsyncMock()
+    query.get_bot.return_value.get_chat_member = AsyncMock(
+        return_value=SimpleNamespace(status="administrator")
+    )
+    await on_callback(
+        SimpleNamespace(callback_query=query), SimpleNamespace(application=app, bot=app.bot)
+    )
+    return [c.args[0] for c in query.message.reply_text.await_args_list]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [f"deny_{CHAT}_{BROTHER}", f"ban_{CHAT}_{BROTHER}", "severity"],
+    ids=["deny and ban", "ban", "severity step"],
+)
+async def test_a_refusal_an_admin_confirmed_stays(file_db, bot, monkeypatch, data) -> None:  # noqa: F811
     bot.bot.unban_chat_member = AsyncMock()
     async with _client() as client:
         await _relative_tried_during_the_ban(client)
+    # The refusal removed them, so Telegram lists them as banned.
+    bot.bot.get_chat_member = AsyncMock(return_value=SimpleNamespace(status="kicked"))
+    severity = severity_keyboard(BanCategory.SPAM, CHAT, BROTHER).inline_keyboard[0][0]
+
+    replies = await _tap(bot, severity.callback_data if data == "severity" else data)
+    assert not any("Already done" in reply for reply in replies)
+    if data.startswith("ban_"):
+        # The Ban button only asks for the category; the severity step records.
+        await _tap(bot, severity.callback_data)
     async with SessionLocal() as session:
-        refusal = await session.scalar(select(Ban).where(Ban.telegram_user_id == BROTHER))
-        await record_ban(
-            session,
-            telegram_user_id=BROTHER,
-            channel_id=CHAT,
-            fingerprint_hash=refusal.fingerprint_hash if same_record else None,
-        )
+        confirmed = await session.scalar(select(Ban).where(Ban.telegram_user_id == BROTHER))
+    assert confirmed.reason in ("admin_ban", "admin_deny")
+    if data != f"deny_{CHAT}_{BROTHER}":
+        assert confirmed.severity == severity.callback_data.split("_")[2]
+    # Once it is the admin's ban, a second tap has nothing to do.
+    assert "Already done" in (await _tap(bot, f"deny_{CHAT}_{BROTHER}"))[0]
 
     await _unban_by_api(bot, monkeypatch)
 
