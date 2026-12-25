@@ -780,6 +780,12 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             if key in context.user_data
         }
         _clear_wizard_user_data(context)
+        async with SessionLocal() as session:
+            existing = await session.get(ChannelSecuritySettings, kept[WIZARD_CHANNEL_KEY])
+        if existing is not None:
+            # Settings that are not asked keep their saved values.
+            _load_wizard_user_data_from_row(context, existing)
+        # After the reload, so that a change made meanwhile is still noticed at Confirm.
         context.user_data.update(kept)
         await query.edit_message_text(
             _preset_question_text(),
