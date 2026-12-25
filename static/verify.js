@@ -257,15 +257,17 @@ function collectDeviceProfile() {
 
 function fallbackVisitorId() {
 
+  // Some phones swap width and height when turned, so there the sides are read upright.
+  const sides = [screen.width, screen.height];
+  if (window.matchMedia("(pointer: coarse)").matches) sides.sort((a, b) => a - b);
+
   const parts = [
 
     navigator.userAgent,
 
     navigator.language,
 
-    screen.width,
-
-    screen.height,
+    ...sides,
 
     screen.colorDepth,
 
