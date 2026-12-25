@@ -18,6 +18,7 @@ The bot messages a person before it approves their join request, because Telegra
 once the request is processed. That message therefore says they passed and are being let in; it never says they are in.
 An admin's install needs one chat: the protected one. An alerts group, a log chat and `/security` are optional, and
 the invite link is handed over as soon as the protected chat is registered.
+A link the bot promised for later, because it could not make one yet, stays owed until it is sent, however long that takes.
 The default policy (no `/security` run) behaves as the balanced preset. `DEFAULT_SECURITY_PRESET` changes that preset: its name is read without regard to case, blank means balanced, and any other name stops the start with an error that names the variable.
 
 ## What each signal is worth
@@ -105,9 +106,9 @@ Further rules:
 - A confirmation to the admin that Telegram refuses or loses after Deny & Ban or Ban does not stop what follows: a person who could not be removed stays listed, and the linked accounts are still listed.
 - An approval that reports a failure is checked against the chat: the membership is read again, with a retry when the network fails. If Telegram shows the person in the chat, they are admitted (only the reply was lost).
 - View Profile always answers. The ban history on a card lists this community's 10 newest bans for that fingerprint and counts the older ones ("and X more"), and a reply that is still longer than Telegram accepts is cut.
-- A request that has waited 14 days is closed: it is declined and the person is told it timed out. In a chat the bot was removed from, it is closed without any message or other action in Telegram.
+- A request that has waited 14 days is closed: it is declined and the person is told it timed out. In a chat the bot was removed from, it is closed without any message or other action in Telegram. Someone who turns out to be in the chat by then is neither declined nor messaged. If they were outside the chat when they were held (no approved profile of theirs there from before the hold), an admin let them in by hand, and they are recorded as admitted. If they were already a member, the hold is closed and nothing more: what was held is not approved, linked or published.
 - A ban made in Telegram's own interface is learned by the bot when it can see it.
-- Lifting a ban that is in the chain registry also overturns it there: the record of the community that made the ban, found in the registry by that community, never another community's record. If that cannot be sent (registry unreachable, or the ban's record not yet written there), it stays owed and the periodic sweep sends it until it goes out; those that cannot be sent do not keep the others waiting. A new ban of the same account and device before then does not add a second record: the sweep keeps the one there if the registry still shows it active, records the ban again if it does not (the overturn had arrived after all), and decides nothing while the registry cannot be read. This also holds for a ban made while the sweep is sending that overturn.
+- Lifting a ban that is in the chain registry also overturns it there: the record of the community that made the ban, found in the registry by that community, never another community's record. If that cannot be sent (registry unreachable, or the ban's record not yet written there), it stays owed and the periodic sweep sends it until it goes out; those that cannot be sent do not keep the others waiting. A new ban of the same account and device before then does not add a second record: the sweep keeps the one there if the registry still shows it active, records the ban again if it does not (the overturn had arrived after all), and decides nothing while the registry cannot be read. This also holds for a ban made while the sweep is sending that overturn. A ban lifted while the sweep is writing records is not written if its turn has not come; one lifted while its own record is being written is owed an overturn like any other.
 - When an account is banned, other admitted accounts that share its device token, or its fingerprint and IP, are listed for the admins in one message with Ban buttons.
 
 ## Legitimate joiners (target at balanced: every row ADMIT, zero admin actions, except L5)
@@ -157,6 +158,7 @@ Further rules:
 | X2 | Submit without precheck | refused |
 | X3 | Forged challenge proof | refused |
 | X4 | Forged `X-Forwarded-For` from an untrusted peer | ignored; the socket address is used |
+| X4b | Forged `X-Forwarded-For` through a trusted proxy that appends to the header | the right-most address that is not a trusted proxy is used; what the visitor wrote before it is ignored |
 | X5 | Flood past the rate limit | 429 for the flooder; the page says "too many attempts, wait", not "account restricted"; other IPs unaffected |
 | X6 | Oversize body, 10,000 key events, 1 MB text | refused with 4xx, no 500 |
 | X7 | Headless or webdriver browser | R9a |

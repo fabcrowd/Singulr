@@ -35,4 +35,4 @@ def test_resolve_client_ip_ignores_xff_without_trusted_proxy() -> None:
 def test_resolve_client_ip_uses_xff_from_trusted_proxy() -> None:
     """Trusted proxy peers may supply the real client via X-Forwarded-For."""
     request = _request(x_forwarded_for="203.0.113.99, 10.0.0.1")
-    assert resolve_client_ip(request, ["127.0.0.1"]) == "203.0.113.99"
+    assert resolve_client_ip(request, ["127.0.0.1", "10.0.0.1"]) == "203.0.113.99"

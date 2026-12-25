@@ -1,6 +1,7 @@
 """Daily removal of data that no rule reads any more.
 
-Bans, profiles, chat registrations and the watcher's sent-once marks are never deleted.
+Bans, profiles, chat registrations, the watcher's sent-once marks and the mark of an invite
+link still owed are never deleted.
 """
 
 from __future__ import annotations
@@ -26,9 +27,9 @@ from singulr.models import (
     WaitingPerson,
 )
 from singulr.services.chat_scope import of_this_chat
-from singulr.services.markers import ALERT_MARK, is_logged_message
+from singulr.services.markers import ALERT_MARK, LINK_OWED_MARK, is_logged_message
 from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
-from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
+from singulr.services.reverification import MEMBER_STATUSES, STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
 from singulr.services.waiting import APPEAL, forget_announced, forget_waiting, utc
 
@@ -111,6 +112,7 @@ def _expired_rules() -> list[tuple]:
             [
                 MessageLog.timestamp < now - timedelta(days=MESSAGE_LOG_RETENTION_DAYS),
                 MessageLog.message_features[ALERT_MARK].as_string().is_(None),
+                MessageLog.message_features[LINK_OWED_MARK].as_string().is_(None),
                 or_(~is_logged_message(), newer_message),
             ],
         ),
@@ -190,8 +192,28 @@ async def _latest_activity(session, channel_id: int, user_id: int) -> datetime |
     return max((utc(moment) for moment in moments if moment), default=None)
 
 
-async def _record_let_in(channel_id: int, user_id: int) -> None:
+async def _was_member_when_held(session, channel_id: int, user_id: int) -> bool:
+    """True when this chat had approved them before the newest hold here began."""
+    here = (Profile.telegram_user_id == user_id, of_this_chat(Profile.channel_id, channel_id))
+    held = await session.scalar(
+        select(func.max(func.coalesce(Profile.held_at, Profile.created_at))).where(
+            *here, Profile.status == STATUS_HELD
+        )
+    )
+    if held is None:
+        return False
+    since = await session.scalar(
+        select(func.min(Profile.created_at)).where(*here, Profile.status.in_(MEMBER_STATUSES))
+    )
+    return since is not None and utc(since) < utc(held)
+
+
+async def _record_let_in(
+    session_factory: async_sessionmaker, channel_id: int, user_id: int
+) -> None:
     """An admin let them in by hand: the same steps as after the Approve button.
+
+    A member's hold is only closed: no admin vouched for the device that was held.
 
     A banned account is not admitted; only its old wait here ends.
     """
@@ -204,6 +226,12 @@ async def _record_let_in(channel_id: int, user_id: int) -> None:
     if await _has_active_ban(user_id, channel_id):
         logger.info("%s is in %s but banned: not recorded as admitted", user_id, channel_id)
         await _mark_no_longer_waiting(channel_id, user_id)
+        return
+    async with session_factory() as session:
+        member = await _was_member_when_held(session, channel_id, user_id)
+    if member:
+        logger.info("%s was already a member of %s: hold closed unapproved", user_id, channel_id)
+        await _end_wait(session_factory, channel_id, user_id)
         return
     await _approve_held_profiles(channel_id, user_id)
 
@@ -246,7 +274,7 @@ async def _close_one(
         await _count_again(session_factory, channel_id, user_id)
         return False
     if member:
-        await _record_let_in(channel_id, user_id)
+        await _record_let_in(session_factory, channel_id, user_id)
         return False
     try:
         chat = await app.bot.get_chat(channel_id)
