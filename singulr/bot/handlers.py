@@ -908,21 +908,23 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
 
 
-async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """True for any registered/configured channel or one of their linked discussion groups."""
+async def _watched_chats() -> set[int]:
+    """The registered and configured protected chats."""
     settings = get_settings()
     async with SessionLocal() as session:
         registered = await get_registered_channel_ids(session)
     watched = set(registered)
     if settings.channel_id:
         watched.add(settings.channel_id)
-    if not watched:
-        # Nothing configured yet — fail closed so we never profile arbitrary
-        # chats the bot happens to sit in before onboarding.
-        return False
-    if chat_id in watched:
-        return True
+    return watched
+
+
+async def _linked_groups(
+    watched: set[int], context: ContextTypes.DEFAULT_TYPE
+) -> dict[int, int]:
+    """{discussion group: its channel}; a group that is protected itself is left out."""
     linked_map = context.application.bot_data.setdefault("watcher_linked_chats", {})
+    groups: dict[int, tuple[float, int]] = {}
     for channel_id in watched:
         expires, linked = linked_map.get(channel_id, (0.0, None))
         if time.monotonic() >= expires:
@@ -933,10 +935,24 @@ async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> 
                 # The last answer, if there is one, still stands.
             else:
                 linked = channel.linked_chat_id or 0
-                linked_map[channel_id] = (time.monotonic() + LINKED_CHAT_CACHE_SECONDS, linked)
-        if linked and chat_id == linked:
-            return True
-    return False
+                expires = time.monotonic() + LINKED_CHAT_CACHE_SECONDS
+                linked_map[channel_id] = (expires, linked)
+        # A group moved to another channel: the newer answer counts.
+        if linked and linked not in watched and expires >= groups.get(linked, (0.0, 0))[0]:
+            groups[linked] = (expires, channel_id)
+    return {group: channel_id for group, (_, channel_id) in groups.items()}
+
+
+async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """True for any registered/configured channel or one of their linked discussion groups."""
+    watched = await _watched_chats()
+    if not watched:
+        # Nothing configured yet — fail closed so we never profile arbitrary
+        # chats the bot happens to sit in before onboarding.
+        return False
+    if chat_id in watched:
+        return True
+    return chat_id in await _linked_groups(watched, context)
 
 
 async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -958,13 +974,10 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
     display_name = " ".join(part for part in (user.first_name, user.last_name) if part) or None
     identity_change_body: str | None = None
     # A linked discussion group's messages belong to its channel.
-    linked = context.application.bot_data.get("watcher_linked_chats", {})
-    # An entry past its time may name a group the channel no longer has.
-    now = time.monotonic()
-    protected = next(
-        (c for c, (expires, group) in linked.items() if group == channel_id and expires > now),
-        channel_id,
-    )
+    watched = await _watched_chats()
+    protected = channel_id
+    if channel_id not in watched:
+        protected = (await _linked_groups(watched, context)).get(channel_id, channel_id)
     async with SessionLocal() as session:
         profiles = (
             await session.scalars(
@@ -1639,8 +1652,13 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Periodic job comparing member stylometry to banned profiles."""
+    try:
+        groups = await _linked_groups(await _watched_chats(), context)
+    except Exception:  # noqa: BLE001 — the sweep still runs without the links
+        logger.exception("Could not resolve linked discussion groups for the watcher")
+        groups = {}
     async with SessionLocal() as session:
-        matches = await find_watcher_matches(session)
+        matches = await find_watcher_matches(session, linked_groups=groups)
     for match in matches:
         channel_id = match.get("channel_id") or get_settings().channel_id
         if not channel_id:

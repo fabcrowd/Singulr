@@ -147,7 +147,9 @@ async def _network_ban_matches(session: AsyncSession, chain: ChainClient) -> lis
     return matches
 
 
-async def _member_channels(session: AsyncSession, telegram_user_id: int) -> list[int | None]:
+async def _member_channels(
+    session: AsyncSession, telegram_user_id: int, linked_groups: dict[int, int]
+) -> list[int | None]:
     """The chats to judge this writer in; [None] when no record names one."""
     rows = (
         await session.execute(
@@ -167,7 +169,8 @@ async def _member_channels(session: AsyncSession, telegram_user_id: int) -> list
             .where(MessageLog.telegram_user_id == telegram_user_id, is_logged_message())
             .distinct()
         )
-        channels = dict.fromkeys(written_in.all() or [None])
+        # Messages stored before an upgrade name the discussion group, not its channel.
+        channels = dict.fromkeys(linked_groups.get(c, c) for c in written_in.all() or [None])
     # A row with no chat is the primary's: judge that chat once.
     if get_settings().channel_id in channels:
         channels.pop(None, None)
@@ -215,7 +218,9 @@ def _ban_is_nearest(
 
 
 async def find_watcher_matches(
-    session: AsyncSession, chain: ChainClient | None = None
+    session: AsyncSession,
+    chain: ChainClient | None = None,
+    linked_groups: dict[int, int] | None = None,
 ) -> list[dict]:
     """Return likely matches between active members and banned actors."""
     settings = get_settings()
@@ -255,7 +260,9 @@ async def find_watcher_matches(
     member_chats = {
         member.telegram_user_id: [
             (channel, channel or settings.channel_id)
-            for channel in await _member_channels(session, member.telegram_user_id)
+            for channel in await _member_channels(
+                session, member.telegram_user_id, linked_groups or {}
+            )
         ]
         for member in members
     }

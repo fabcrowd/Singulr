@@ -16,6 +16,7 @@ from singulr.bot import handlers
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.models import Ban, ChatRole, MessageLog, StylometryProfile
+from singulr.services.identity import is_known_in_chat
 from singulr.services.retention import purge_old_data
 from singulr.services.stylometry import extract_features, merge_feature_vectors
 from singulr.services.watcher import find_watcher_matches
@@ -167,3 +168,55 @@ async def test_a_writer_is_still_judged_where_they_wrote_after_old_messages_are_
 
     assert removed["messages"] == len(_TEXTS) - 1
     assert await _matches() == []
+
+
+async def test_a_message_stored_under_the_group_id_counts_for_the_channel(
+    two_chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with SessionLocal() as session:
+        session.add_all(
+            MessageLog(telegram_user_id=WRITER, channel_id=GROUP_B, message_features={"a": 1})
+            for _ in _TEXTS
+        )
+        vector = merge_feature_vectors([extract_features(text) for text in _TEXTS])
+        session.add(
+            StylometryProfile(telegram_user_id=WRITER, feature_vector=vector, message_count=6)
+        )
+        await session.commit()
+    await _ban_and_pool(CHANNEL_B)
+    send = AsyncMock()
+    monkeypatch.setattr(handlers, "log_to_ops_channel", send)
+
+    await handlers.run_watcher_job(_context({CHANNEL_B: GROUP_B}))
+
+    told = [(c.kwargs["user_id"], c.kwargs["channel_id"]) for c in send.await_args_list]
+    assert told == [(WRITER, CHANNEL_B)]
+
+
+async def test_a_failed_refresh_still_files_the_group_under_its_channel(
+    two_chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handlers, "LINKED_CHAT_CACHE_SECONDS", 0)
+    context = _context({CHANNEL_B: GROUP_B})
+    await handlers.on_channel_message(_update(GROUP_B, _TEXTS[0]), context)
+    context.bot.get_chat.side_effect = RuntimeError("down")
+
+    await handlers.on_channel_message(_update(GROUP_B, _TEXTS[1]), context)
+
+    async with SessionLocal() as session:
+        filed = (await session.scalars(select(MessageLog.channel_id))).all()
+    assert filed == [CHANNEL_B, CHANNEL_B]
+
+
+async def test_a_protected_discussion_group_keeps_its_own_messages(two_chats) -> None:
+    async with SessionLocal() as session:
+        session.add(ChatRole(chat_id=GROUP_B, role="channel"))
+        await session.commit()
+    context = _context({CHANNEL_B: GROUP_B})
+    # A message from elsewhere looks the links up.
+    await handlers.on_channel_message(_update(-1009999999999, _TEXTS[0]), context)
+
+    await handlers.on_channel_message(_update(GROUP_B, _TEXTS[1]), context)
+
+    async with SessionLocal() as session:
+        assert await is_known_in_chat(session, WRITER, GROUP_B)
