@@ -20,7 +20,7 @@ Production deployment for the FastAPI + Telegram bot stack using Docker Compose.
 
 8. **Rate limits:** each verification link allows 10 prechecks and 10 submits per minute. `VERIFY_RATE_LIMIT_PER_MINUTE` (default `30`) applies per client IP only to requests that carry no valid link, so many people behind one mobile carrier address are not blocked. Excess requests return HTTP 429. A request body over 65,536 bytes returns HTTP 413. The limits are held in memory: run one app process per deployment.
 
-9. **Reverse proxy:** when deployed behind a trusted load balancer or Caddy, set `TRUSTED_PROXY_IPS` (comma-separated) so `X-Forwarded-For` is honored only from known proxy peers. Direct clients cannot spoof forwarded headers. See `deploy/Caddyfile.example` for a DuckDNS/HTTPS template.
+9. **Reverse proxy:** when deployed behind a trusted load balancer or Caddy, set `TRUSTED_PROXY_IPS` (comma-separated) so `X-Forwarded-For` is honored only from known proxy peers. Direct clients cannot spoof forwarded headers. The client address is the first `X-Forwarded-For` entry from the right that is not in the list, so list every proxy between the visitor and the app (a load balancer and Caddy behind it are two), each by its exact address: a hop left out becomes every visitor's address. See `deploy/Caddyfile.example` for a DuckDNS/HTTPS template.
 
 ### Security presets (`/security` wizard)
 

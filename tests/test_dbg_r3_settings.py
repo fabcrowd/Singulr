@@ -128,3 +128,14 @@ def test_the_shared_host_runbook_says_queued_join_requests_are_handled() -> None
 
     assert "drop_pending_updates=True" not in update
     assert "5 minutes" in update
+
+
+@pytest.mark.parametrize("name", ["docs/DEPLOY.md", ".env.example"])
+def test_the_proxy_rule_says_to_list_every_hop(name: str) -> None:
+    assert "every proxy" in _doc(name).lower()
+
+
+def test_the_browser_job_has_90_minutes() -> None:
+    browser_job = _doc(".github/workflows/ci.yml").split("\n  e2e:\n")[1]
+
+    assert re.search(r"^    timeout-minutes: 90$", browser_job, flags=re.MULTILINE)
