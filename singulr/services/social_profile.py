@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -66,6 +66,8 @@ class SocialProfileResult:
     soft_signals: list[str] = field(default_factory=list)
     summary: str = ""
     sources: list[str] = field(default_factory=list)
+    # A source could not answer: the rest of the result is partial.
+    source_failed: bool = False
 
 
 def result_to_cache_dict(result: SocialProfileResult) -> dict[str, Any]:
@@ -116,6 +118,7 @@ def merge_social_results(*results: SocialProfileResult) -> SocialProfileResult:
         soft_signals=soft,
         summary="; ".join(summaries),
         sources=sources,
+        source_failed=any(result.source_failed for result in results),
     )
 
 
@@ -218,7 +221,7 @@ class CompositeSocialProfileProvider:
         self._providers = providers
 
     async def analyze(self, ctx: SocialProfileContext) -> SocialProfileResult:
-        """Merge all provider results; raise when every provider fails."""
+        """Merge all provider results, marking a partial one; raise when every provider fails."""
         if not self._providers:
             return SocialProfileResult()
         merged = SocialProfileResult()
@@ -233,7 +236,9 @@ class CompositeSocialProfileProvider:
                 errors += 1
         if errors == len(self._providers):
             raise SocialProfileProviderError("all social providers failed")
-        return merged
+        # The profile rules cannot fail, so the all-failed case above never covers a broken
+        # blocklist or service by itself.
+        return replace(merged, source_failed=True) if errors else merged
 
 
 def get_composite_provider(policy: EffectivePolicy | None = None) -> CompositeSocialProfileProvider:
@@ -344,7 +349,7 @@ async def analyze_social_profile(
         )
         if policy.social_api_fail_mode == "fail_closed":
             raise
-        return SocialProfileResult(summary="Social check unavailable")
+        return SocialProfileResult(summary="Social check unavailable", source_failed=True)
 
     duration_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
@@ -354,7 +359,7 @@ async def analyze_social_profile(
         ctx.telegram_user_id,
     )
 
-    if token_row is not None:
+    if token_row is not None and not result.source_failed:
         token_row.social_profile_cache = result_to_cache_dict(result)
         token_row.social_analyzed_at = datetime.now(UTC)
         await session.flush()

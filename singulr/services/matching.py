@@ -980,6 +980,10 @@ async def check_known_bad(
         outcomes.append((Decision.PENDING, "Social profile check unavailable", None))
 
     if social is not None:
+        if social.source_failed:
+            factors.append("social_provider_error")
+            if effective_policy.social_api_fail_mode == "fail_closed":
+                outcomes.append((Decision.PENDING, "Social profile check unavailable", None))
         # R11
         hard = next(
             (c for c in social.hard_categories if c in effective_policy.instant_ban_categories),
