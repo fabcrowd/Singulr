@@ -44,15 +44,27 @@ async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit
     sent = 0
     for ban in owed:
         # One that keeps failing must not stop the others.
-        tx = await client.overturn_ban(
-            ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
-        )
-        if tx:
+        if ban.status == "active" and ban.shared:
+            # Banned again while owed: the record is wanted, if it still stands.
+            standing = await client.has_active_record(
+                ban.fingerprint_hash, ban.channel_id or 0, ban.chain_ban_index
+            )
+            if standing is None:
+                continue
+            if not standing:
+                ban.chain_tx, ban.chain_ban_index = None, 0
+            ban.chain_overturn_pending = False
+        else:
+            tx = await client.overturn_ban(
+                ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
+            )
+            if not tx:
+                continue
             ban.chain_tx, ban.chain_overturn_pending = tx, False
             sent += 1
-    if sent:
-        # Before the pushes below, so no write is held while they wait for the chain.
+        # Before the next chain call, so no write is held while it waits.
         await session.commit()
+    if sent:
         logger.info("Chain reconciliation sent %d owed overturn(s)", sent)
 
 

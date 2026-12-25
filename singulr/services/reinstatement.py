@@ -118,13 +118,15 @@ async def local_unban(
             )
             if sibling is not None and sibling.chain_tx is None:
                 sibling.chain_tx, sibling.chain_ban_index = ban.chain_tx, ban.chain_ban_index
-                ban.chain_tx = None
+                # A doubt about the record goes with it, for the sweep to settle.
+                sibling.chain_overturn_pending = ban.chain_overturn_pending
+                ban.chain_tx, ban.chain_overturn_pending = None, False
             else:
                 tx = await chain.overturn_ban(
                     ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
                 )
                 if tx:
-                    ban.chain_tx = tx
+                    ban.chain_tx, ban.chain_overturn_pending = tx, False
                 else:
                     ban.chain_overturn_pending = True
 

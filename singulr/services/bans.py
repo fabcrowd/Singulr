@@ -99,13 +99,12 @@ async def _upsert_ban_for_fingerprint(
             existing.device_profile_hash = device_profile_hash
             existing.channel_id = channel_id
             existing.shared = shared
+            # While an overturn is owed, the reconcile sweep decides: a send that
+            # reported failure may still have reached the chain.
             if not existing.chain_overturn_pending:
                 # The stored transaction is the overturn's: this ban is not on chain yet.
                 existing.chain_tx = None
                 existing.chain_ban_index = 0
-            elif shared:
-                # The overturn never went out, so the record still stands for this ban.
-                existing.chain_overturn_pending = False
             existing.username_snapshot = username_snapshot
             existing.display_name_snapshot = display_name_snapshot
             if device_token_hash:
