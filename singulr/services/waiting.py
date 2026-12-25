@@ -28,6 +28,11 @@ HELD = "held"
 LINK_NOT_SENT = "link_not_sent"
 LATE_REQUEST = "late_request"
 APPEAL = "appeal"
+# A decision that was not carried out; the join request is still open.
+UNDECIDED = "undecided"
+# Refused, but the request could not be closed: stays listed despite the ban.
+NOT_REMOVED = "not_removed"
+_OUTLIVES_A_BAN = (APPEAL, NOT_REMOVED)
 
 
 @dataclass(frozen=True)
@@ -97,11 +102,12 @@ async def waiting_people(session: AsyncSession, chats: list[int]) -> list[Waitin
                     appeal_id,
                 ),
             )
-    # A ban ends every wait but the wait for an answer about that ban.
+    # A ban ends every wait but the wait for an answer about that ban, and the wait of
+    # someone whose refused request is still open.
     found = [
         person
         for person in people.values()
-        if person.kind == APPEAL
+        if person.kind in _OUTLIVES_A_BAN
         or not await active_account_ban(session, person.user_id, person.channel_id)
     ]
     return sorted(found, key=lambda person: person.since)

@@ -255,4 +255,6 @@ async def create_appeal(
     session.add(appeal)
     await session.commit()
     await session.refresh(appeal)
+    # The refresh took a connection again; callers go on to message people.
+    await session.commit()
     return appeal

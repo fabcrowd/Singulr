@@ -467,8 +467,8 @@ async def _rhythm_ranks_ban_first(
         )
     ).all()
     # Newest first, so the first entry is the ban's newest comparable sample.
-    ban_scores = [
-        (score, profile.keystroke_profile)
+    comparable = [
+        (score, profile)
         for profile in banned
         if (
             score := comparable_rhythm_similarity(
@@ -477,10 +477,14 @@ async def _rhythm_ranks_ban_first(
         )
         is not None
     ]
-    if not ban_scores:
+    if not comparable:
         return False
+    # The banned account's own samples; a linked account's only when it left none.
+    ban_scores = [
+        pair for pair in comparable if pair[1].telegram_user_id == ban.telegram_user_id
+    ] or comparable
     best_ban_score = max(score for score, _ in ban_scores)
-    newest_ban_sample = ban_scores[0][1]
+    newest_ban_sample = ban_scores[0][1].keystroke_profile
 
     excluded = {profile.telegram_user_id for profile in banned} | {telegram_user_id}
     if ban.telegram_user_id is not None:

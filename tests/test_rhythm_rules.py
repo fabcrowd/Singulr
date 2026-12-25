@@ -162,6 +162,71 @@ async def test_the_link_alone_never_holds_or_denies(db_session: AsyncSession, pr
     assert not any(LINK in factor for factor in result.risk_factors)
 
 
+# --- Whose sample is the ban's ------------------------------------------------
+
+IDENTITY = 7
+LINKED_USER = 1001
+
+
+async def _linked_world(
+    session: AsyncSession, members: int, *, own: dict, linked: dict, holds: bool = True
+) -> None:
+    """`_world` where the banned account left ``own`` and a linked one a newer ``linked``."""
+    old = _days_ago(10)
+    await _add(
+        session,
+        _ban(banned_at=old),
+        _member(
+            BANNED_USER, fingerprint_hash=FP, identity_id=IDENTITY, keystroke_profile=own,
+            status="banned", created_at=_days_ago(12),
+        ),
+        _member(LINKED_USER, identity_id=IDENTITY, keystroke_profile=linked, created_at=old),
+        *[
+            _member(
+                2000 + i,
+                keystroke_profile=_profile(_habit(100 + i), 200 + i, holds=holds),
+                created_at=old,
+            )
+            for i in range(members)
+        ],
+    )
+
+
+async def test_a_linked_accounts_newer_sample_does_not_replace_the_banned_ones(
+    db_session: AsyncSession,
+) -> None:
+    await _linked_world(
+        db_session, 10, own=_profile(BANNED_HABIT, 3), linked=_profile(_habit(9), 3)
+    )
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=_returning())
+    assert LINK in result.risk_factors
+
+
+@pytest.mark.parametrize("members", [10, 25])
+async def test_a_linked_sample_is_not_used_when_the_banned_account_left_one(
+    db_session: AsyncSession, members: int
+) -> None:
+    holds = members < 20
+    await _linked_world(
+        db_session, members, holds=holds,
+        own=_profile(_habit(9), 3, holds=holds), linked=_returning(holds),
+    )
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=_returning(holds))
+    assert LINK not in result.risk_factors
+
+
+@pytest.mark.parametrize("members", [10, 25])
+async def test_a_linked_sample_stands_in_when_the_banned_account_left_none(
+    db_session: AsyncSession, members: int
+) -> None:
+    holds = members < 20
+    await _linked_world(
+        db_session, members, holds=holds, own={}, linked=_profile(BANNED_HABIT, 3, holds=holds)
+    )
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=_returning(holds))
+    assert LINK in result.risk_factors
+
+
 # --- R9d: a copied typing sample ---------------------------------------------
 
 

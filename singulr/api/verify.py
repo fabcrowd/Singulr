@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.security import require_admin_key
 
-from singulr.bot.handlers import apply_verification_decision
+from singulr.bot.handlers import apply_verification_decision, keep_for_admins
 from singulr.bot.runtime import get_application
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import get_session
@@ -308,6 +309,8 @@ def _channel_link_fallback(channel_id: int) -> str:
 async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str]:
     """Payload for expired or already-used verification links."""
     row = await lookup_token(session, token)
+    # No connection is held while Telegram is asked for the channel's link.
+    await session.commit()
     detail: dict[str, str] = {
         "code": "link_expired",
         "message": "This verification link is no longer valid.",
@@ -386,6 +389,30 @@ async def _notify_bot(payload: dict[str, Any]) -> str:
         fingerprint_hash=payload.get("fingerprint_hash"),
         admin_ops_chat_id=payload.get("admin_ops_chat_id"),
         matched_ban_id=payload.get("matched_ban_id"),
+    )
+
+
+async def _hand_off(payload: dict[str, Any], token_row: Any) -> str:
+    """Give the decision to the bot; a failure leaves the request listed for the admins.
+
+    The caller holds no database connection: the bot action opens its own.
+    """
+    try:
+        return await _notify_bot(payload)
+    except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
+        logger.exception("Bot action failed for user %s", payload["telegram_user_id"])
+        return await _keep_request(token_row, payload["decision"])
+
+
+async def _keep_request(token_row: Any, decision: str) -> str:
+    """List a spent link's request for the admins unless Telegram shows it was decided."""
+    return await keep_for_admins(
+        get_application(),
+        token_row.channel_id,
+        token_row.telegram_user_id,
+        decision,
+        token_row.join_display_name,
+        token_row.join_username,
     )
 
 
@@ -478,21 +505,29 @@ async def _deny(
 ) -> None:
     """Persist the ban for a BLOCK result and tell the bot."""
     category, severity, ban_reason = block_ban_taxonomy(result)
-    await persist_ban(
-        session,
-        telegram_user_id=token_row.telegram_user_id,
-        channel_id=token_row.channel_id,
-        reason=ban_reason,
-        category=category,
-        severity=severity,
-        # Without a fingerprint the ban is stored for the account alone.
-        fingerprint_hash=fingerprint_hash if store_fingerprint else None,
-        ip_hash=ip_hash,
-        device_token_hash=device_token_hash,
-        device_profile_hash=device_profile_hash,
-        username_snapshot=token_row.join_username,
-        display_name_snapshot=token_row.join_display_name,
-    )
+    try:
+        await persist_ban(
+            session,
+            telegram_user_id=token_row.telegram_user_id,
+            channel_id=token_row.channel_id,
+            reason=ban_reason,
+            category=category,
+            severity=severity,
+            # Without a fingerprint the ban is stored for the account alone.
+            fingerprint_hash=fingerprint_hash if store_fingerprint else None,
+            ip_hash=ip_hash,
+            device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
+            username_snapshot=token_row.join_username,
+            display_name_snapshot=token_row.join_display_name,
+            further="exact_user_id_match" in result.risk_factors,
+        )
+        await session.commit()
+    except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
+        logger.exception("Could not record the ban of user %s", token_row.telegram_user_id)
+        await session.close()
+        await _keep_request(token_row, "block")
+        return
     payload = _decision_payload(
         decision="block",
         telegram_user_id=token_row.telegram_user_id,
@@ -501,7 +536,7 @@ async def _deny(
         result=result,
         fingerprint_hash=fingerprint_hash,
     )
-    await _notify_bot(payload)
+    await _hand_off(payload, token_row)
 
 
 async def _store_profile(
@@ -588,11 +623,30 @@ async def _withdraw_admission(
     await session.commit()
 
 
+_BUSY_AFTER_SECONDS = get_settings().verify_busy_after_seconds
+
+
+async def _ready_session(
+    session: AsyncSession = Depends(get_session),
+) -> AsyncSession:
+    """A session that has its connection; 503 when a burst leaves none in time.
+
+    Refused before anything is read or spent, so the page can simply try again.
+    """
+    try:
+        async with asyncio.timeout(_BUSY_AFTER_SECONDS):
+            await session.connection()
+    except TimeoutError:
+        logger.warning("No database connection in time: a verification request was refused")
+        raise HTTPException(status_code=503, detail="busy", headers={"Retry-After": "5"})
+    return session
+
+
 @router.post("/verify/precheck")
 async def precheck(
     body: PrecheckBody,
     request: Request,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(_ready_session),
 ) -> dict[str, Any]:
     """Run ban checks before rendering the verification form."""
     token_row = await _limited_token(session, body.token, "")
@@ -700,7 +754,7 @@ async def precheck(
 async def submit(
     body: SubmitBody,
     request: Request,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(_ready_session),
 ) -> dict[str, Any]:
     """Process verification, notify bot, and return decision."""
     token_row = await _limited_token(session, body.token, "submit:")
@@ -840,26 +894,34 @@ async def submit(
         return {"decision": "block"}
 
     held = result.decision == Decision.PENDING
-    previous = await get_profile(
-        session,
-        token_row.telegram_user_id,
-        device_type=body.device_type,
-        channel_id=token_row.channel_id,
-    )
-    previous_status = previous.status if previous else None
-    await _store_profile(
-        session,
-        token_row,
-        status=STATUS_HELD if held else STATUS_APPROVED,
-        device_type=body.device_type,
-        fingerprint_hash=fingerprint_hash,
-        device_token_hash=device_token_hash,
-        device_profile_hash=device_profile_hash,
-        keystroke_profile=keystroke_profile,
-        ip_hash=ip_hash,
-        fingerprint_confidence=body.fingerprint_confidence,
-        profile=previous,
-    )
+    try:
+        previous = await get_profile(
+            session,
+            token_row.telegram_user_id,
+            device_type=body.device_type,
+            channel_id=token_row.channel_id,
+        )
+        previous_status = previous.status if previous else None
+        await _store_profile(
+            session,
+            token_row,
+            status=STATUS_HELD if held else STATUS_APPROVED,
+            device_type=body.device_type,
+            fingerprint_hash=fingerprint_hash,
+            device_token_hash=device_token_hash,
+            device_profile_hash=device_profile_hash,
+            keystroke_profile=keystroke_profile,
+            ip_hash=ip_hash,
+            fingerprint_confidence=body.fingerprint_confidence,
+            profile=previous,
+        )
+        # The bot action opens its own connections: this one is given back first.
+        await session.commit()
+    except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
+        logger.exception("Could not store the check of user %s", token_row.telegram_user_id)
+        await session.close()
+        # Nothing was stored, so nobody is admitted: an admin decides.
+        return {"decision": await _keep_request(token_row, "pending")}
     payload = _decision_payload(
         decision=decision_name,
         telegram_user_id=token_row.telegram_user_id,
@@ -868,19 +930,24 @@ async def submit(
         result=result,
     )
     if held:
-        unavailable = await _notify_bot(payload) == "unavailable"
+        unavailable = await _hand_off(payload, token_row) == "unavailable"
         return {"decision": "unavailable" if unavailable else "pending"}
 
     # The engine admitted, but the user is only told so when Telegram admitted them.
-    effective_decision = await _notify_bot(payload)
+    effective_decision = await _hand_off(payload, token_row)
     if effective_decision in ("pending", "block", "unavailable"):
-        await _withdraw_admission(
-            session,
-            token_row.telegram_user_id,
-            body.device_type,
-            channel_id=token_row.channel_id,
-            previous_status=previous_status if effective_decision == "pending" else None,
-        )
+        try:
+            await _withdraw_admission(
+                session,
+                token_row.telegram_user_id,
+                body.device_type,
+                channel_id=token_row.channel_id,
+                previous_status=previous_status if effective_decision == "pending" else None,
+            )
+        except Exception:  # noqa: BLE001 — not admitted: the request must stay visible
+            logger.exception("Could not withdraw user %s", token_row.telegram_user_id)
+            await session.close()
+            await _keep_request(token_row, "pending")
         return {"decision": effective_decision}
 
     await record_admission(
