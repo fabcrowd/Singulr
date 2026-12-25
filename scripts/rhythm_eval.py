@@ -763,7 +763,7 @@ def short_replays(job: tuple) -> dict:
     }
 
 
-HONEST_VARIATION = (0.01, 0.02, 0.03, 0.05, 0.10, 0.20, 0.30, 0.40)
+HONEST_VARIATION = (0.01, 0.02, 0.03, 0.05, 0.10, 0.12, 0.15, 0.17, 0.20, 0.30, 0.40)
 HONEST_PAIRS = 5000
 # (label, sample): two made-up people who share only what the sentence gives everyone.
 HONEST_SAMPLES = (

@@ -966,16 +966,19 @@ async def submit(
             await _keep_request(kept, "pending")
         return {"decision": effective_decision}
 
-    await record_admission(
-        session,
-        _chain,
-        telegram_user_id=token_row.telegram_user_id,
-        channel_id=token_row.channel_id,
-        policy=policy,
-        fingerprint_hash=fingerprint_hash,
-        device_token_hash=device_token_hash,
-        publishable=not _is_fallback_visitor_id(checked_id),
-    )
+    try:
+        await record_admission(
+            session,
+            _chain,
+            telegram_user_id=token_row.telegram_user_id,
+            channel_id=token_row.channel_id,
+            policy=policy,
+            fingerprint_hash=fingerprint_hash,
+            device_token_hash=device_token_hash,
+            publishable=not _is_fallback_visitor_id(checked_id),
+        )
+    except Exception:  # noqa: BLE001 — the person is in: the page must not show an error
+        logger.exception("Could not record the admission of user %s", kept.telegram_user_id)
     return {"decision": "approve"}
 
 

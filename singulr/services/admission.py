@@ -24,11 +24,14 @@ async def record_admission(
 
     ``publishable`` is False for the fallback id, which many people share.
     """
-    await resolve_identity(
-        session,
-        telegram_user_id=telegram_user_id,
-        fingerprint_hash=fingerprint_hash,
-        device_token_hash=device_token_hash,
-    )
-    if publishable and policy.network_registry_mode != "off":
-        await chain.register_fingerprint(fingerprint_hash, channel_id)
+    try:
+        await resolve_identity(
+            session,
+            telegram_user_id=telegram_user_id,
+            fingerprint_hash=fingerprint_hash,
+            device_token_hash=device_token_hash,
+        )
+    finally:
+        # They are in either way, so a failed identity write does not stop the publishing.
+        if publishable and policy.network_registry_mode != "off":
+            await chain.register_fingerprint(fingerprint_hash, channel_id)

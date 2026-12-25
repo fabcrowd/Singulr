@@ -482,6 +482,25 @@ async def test_a_refused_withdrawal_still_lists_the_request(world, monkeypatch) 
     assert await world.waiting() == {JOINER: UNDECIDED}
 
 
+async def test_a_refused_identity_write_leaves_the_admission(
+    world, monkeypatch, caplog
+) -> None:
+    publish = AsyncMock()
+    monkeypatch.setattr("singulr.api.verify._chain.register_fingerprint", publish)
+    await _refuse_writes("INSERT ON identities")
+
+    body = await _checked(world, monkeypatch, Decision.APPROVE)
+
+    assert body == {"decision": "approve"}
+    await world.settle()
+    assert JOINER in world.bot.members
+    async with SessionLocal() as session:
+        assert await session.scalar(select(Profile.status)) == "approved"
+    assert await world.waiting() == {}
+    publish.assert_awaited_once()
+    assert f"Could not record the admission of user {JOINER}" in caplog.text
+
+
 @pytest.mark.parametrize("step", ["precheck", "submit"])
 async def test_a_refused_ban_write_keeps_the_request_and_offers_the_ban(
     world, monkeypatch, step
