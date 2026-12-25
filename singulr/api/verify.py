@@ -37,7 +37,12 @@ from singulr.services.hashing import (
 from singulr.services.admission import record_admission
 from singulr.services.copy_match import pattern_from_events
 from singulr.services.keystroke import build_keystroke_profile
-from singulr.services.matching import Decision, MatchResult, check_known_bad
+from singulr.services.matching import (
+    Decision,
+    MatchResult,
+    ask_social_profile,
+    check_known_bad,
+)
 from singulr.services.pattern_store import keep_pattern
 from singulr.services.reverification import (
     MEMBER_STATUSES,
@@ -873,6 +878,10 @@ async def submit(
                 hash_fingerprint(visitor_id, body.request_id),
                 reputation=policy.network_registry_mode != "off",
             )
+    # The name check can call an outside service, so it is asked before the claim too, once.
+    social_answer = await ask_social_profile(session, token_row, policy)
+    # A fresh answer is cached on the link; committing it gives the write lock back.
+    await session.commit()
 
     token_row = await claim_verification_token(session, body.token)
     if not token_row:
@@ -916,6 +925,7 @@ async def submit(
             device_token_hash=device_token_hash,
             device_profile_hash=device_profile_hash,
             fingerprint_weak=_is_fallback_visitor_id(visitor_id),
+            social_answer=social_answer,
         )
 
     result = await _check(fingerprint_hash, body.visitor_id)

@@ -41,6 +41,7 @@ from singulr.services.social_profile import (
     ROLE_WORD_SCORE,
     SocialProfileContext,
     SocialProfileProviderError,
+    SocialProfileResult,
     analyze_social_profile,
 )
 
@@ -547,6 +548,39 @@ async def check_ip_velocity(
     return (distinct_users or 0) >= 2
 
 
+def _token_social_context(
+    token_row: VerificationToken, telegram_user_id: int, channel_id: int
+) -> SocialProfileContext:
+    """The profile the name check reads for a verification link."""
+    return SocialProfileContext(
+        telegram_user_id=telegram_user_id,
+        channel_id=channel_id,
+        username=token_row.join_username,
+        display_name=token_row.join_display_name,
+        language_code=token_row.join_language_code,
+        channel_title=token_row.join_channel_title,
+        verify_token=token_row.token,
+    )
+
+
+async def ask_social_profile(
+    session: AsyncSession, token_row: VerificationToken, policy: EffectivePolicy
+) -> SocialProfileResult | SocialProfileProviderError:
+    """The name check's answer for a link, to hand to ``check_known_bad`` later.
+
+    A failure is returned, not raised, so the check decides on it without asking again.
+    """
+    try:
+        return await analyze_social_profile(
+            session,
+            _token_social_context(token_row, token_row.telegram_user_id, token_row.channel_id),
+            policy=policy,
+            token_row=token_row,
+        )
+    except SocialProfileProviderError as exc:
+        return exc
+
+
 async def check_known_bad(
     session: AsyncSession,
     chain: ChainClient,
@@ -568,6 +602,7 @@ async def check_known_bad(
     legacy_ip_hash: str | None = None,
     too_fast_by_server_clock: bool = False,
     device_profile_hash: str | None = None,
+    social_answer: SocialProfileResult | SocialProfileProviderError | None = None,
 ) -> MatchResult:
     """Apply the rule table in tests/e2e/EXPECTATIONS.md; the strongest outcome wins.
 
@@ -956,14 +991,8 @@ async def check_known_bad(
             outcomes.append((Decision.FLAG, "Elevated risk — review recommended", matched_ban_id))
 
     if token_row:
-        ctx = SocialProfileContext(
-            telegram_user_id=telegram_user_id,
-            channel_id=channel_id or effective_policy.channel_id,
-            username=token_row.join_username,
-            display_name=token_row.join_display_name,
-            language_code=token_row.join_language_code,
-            channel_title=token_row.join_channel_title,
-            verify_token=token_row.token,
+        ctx = _token_social_context(
+            token_row, telegram_user_id, channel_id or effective_policy.channel_id
         )
     else:
         ctx = social_context or SocialProfileContext(
@@ -971,7 +1000,9 @@ async def check_known_bad(
             channel_id=channel_id or effective_policy.channel_id,
         )
     try:
-        social = await analyze_social_profile(
+        if isinstance(social_answer, SocialProfileProviderError):
+            raise social_answer
+        social = social_answer or await analyze_social_profile(
             session,
             ctx,
             policy=effective_policy,
