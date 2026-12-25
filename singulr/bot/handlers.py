@@ -49,7 +49,7 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.copy.member import BANNED_DM, CHAT_UNAVAILABLE_DM
+from singulr.copy.member import BANNED_DM, BANNED_IN_DM, BANNED_NO_CHAT_DM, CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import (
     DEVICE_MATCH_REASONS,
     EXISTING_BAN_REASON,
@@ -444,6 +444,25 @@ async def _send_verify_link(app: Application, message, user, channel_id: int) ->
     await end_wait_for_link(channel_id, user.id)
 
 
+async def _banned_from_text(app: Application, user_id: int, protected: list[int]) -> str:
+    """Name the protected chats that banned the account, when the others would take it."""
+    async with SessionLocal() as session:
+        banning = (
+            await session.scalars(
+                select(Ban.channel_id)
+                .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+                .distinct()
+            )
+        ).all()
+    named = [chat_id for chat_id in banning if chat_id in protected]
+    # The operator's ban and a trusted chat's are refused elsewhere too: offer no other chat.
+    reach = {None, 0, *get_settings().trusted_channel_id_list}
+    if not named or reach.intersection(banning):
+        return BANNED_NO_CHAT_DM
+    names = [await get_channel_title(app, chat_id) for chat_id in named]
+    return BANNED_IN_DM.format(chats=" and ".join(names))
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Manual /verify for members; first-contact install guide when nothing is linked."""
     from singulr.bot.chat_setup import admin_install_guide_text
@@ -473,7 +492,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             # A ban removes the waiting record, so a banned account can have nothing here.
             for chat_id in protected:
                 if await _has_active_ban(update.effective_user.id, chat_id):
-                    await update.message.reply_text(BANNED_DM)
+                    await update.message.reply_text(
+                        await _banned_from_text(
+                            context.application, update.effective_user.id, protected
+                        )
+                    )
                     return
             if not pending:
                 await update.message.reply_text(NOTHING_WAITING_TEXT)
@@ -1304,7 +1327,26 @@ async def _admitted_since_held(
         return None
 
 
-def _banned_here_text(user_id: int) -> str:
+async def _banned_here_text(user_id: int, channel_id: int) -> str:
+    """What would lift the ban: an unban in this chat's own list lifts only its own bans."""
+    settings = get_settings()
+    beyond = {0, *settings.trusted_channel_id_list} - {channel_id}
+    if channel_id != settings.channel_id:
+        beyond.add(None)
+    async with SessionLocal() as session:
+        banning = (
+            await session.scalars(
+                select(Ban.channel_id).where(
+                    Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE
+                )
+            )
+        ).all()
+    if beyond.intersection(banning):
+        return (
+            f"User {user_id} is banned by the operator or by another chat that this one "
+            "trusts. Unbanning them here does not lift that ban, so I cannot let them in. "
+            "The person can send /appeal to me in a private chat to ask for it to be lifted."
+        )
     return (
         f"User {user_id} is banned here. Unban them first in the chat's "
         "Removed users list, then tap Approve again."
@@ -1394,7 +1436,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         status = await _member_status(context.application, channel_id, user_id)
         if status == ChatMemberStatus.BANNED or await _has_active_ban(user_id, channel_id):
             if query.message:
-                await query.message.reply_text(_banned_here_text(user_id))
+                await query.message.reply_text(await _banned_here_text(user_id, channel_id))
             return
         await _let_in(query, context.application, channel_id, user_id, status)
     elif data.startswith("letin_"):
@@ -1410,7 +1452,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         status = await _member_status(context.application, channel_id, user_id)
         if status == ChatMemberStatus.BANNED or await _has_active_ban(user_id, channel_id):
             if query.message:
-                await query.message.reply_text(_banned_here_text(user_id))
+                await query.message.reply_text(await _banned_here_text(user_id, channel_id))
             return
         await _let_in(query, context.application, channel_id, user_id, status)
     elif data.startswith("decline_"):
