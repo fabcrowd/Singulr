@@ -48,13 +48,13 @@ def _links_of_unregistered_chats_work(monkeypatch: pytest.MonkeyPatch) -> None:
 
     The refusal of such a link is switched off for them; its own tests override this.
     """
-    api = sys.modules.get("singulr.api.verify")
-    if api is not None:
+    # Imported, not looked up: a test file run alone imports the module only inside its test.
+    from singulr.api import verify
 
-        async def protected(*_args: object) -> None:
-            return None
+    async def protected(*_args: object) -> None:
+        return None
 
-        monkeypatch.setattr(api, "_refuse_unprotected", protected)
+    monkeypatch.setattr(verify, "_refuse_unprotected", protected)
 
 
 def _reset_process_state() -> None:

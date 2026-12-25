@@ -246,6 +246,25 @@ async def test_a_fallback_filled_by_a_tap_ends_with_the_job(app_db, chats, first
     assert not await resolve(CHAT_A)
 
 
+@pytest.mark.parametrize(
+    "role, attr", [("ops", "admin_ops_chat_id"), ("log", "log_channel_id")]
+)
+async def test_a_replaced_holder_releases_the_fallback_it_filled(app_db, chats, role, attr) -> None:
+    chats.channel_id = CHAT_A
+    await _add(
+        _row(CHAT_A, "channel", "Alpha"),
+        _row(STAFF, "pending", "Staff"),
+        _row(CHAT_B, "pending", "Crew"),
+    )
+
+    await _tap(f"chatsetup_{role}_{STAFF}")
+    assert getattr(chats, attr) == STAFF
+    await _tap(f"chatsetup_{role}_{CHAT_B}")
+
+    # The fallback is only filled when empty, so a kept one would still name the old chat.
+    assert getattr(chats, attr) == CHAT_B
+
+
 async def test_moving_the_alerts_group_to_another_chat_says_so(app_db, chats) -> None:
     await _add(
         _row(CHAT_A, "channel", "Alpha"),
