@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import func, select
 from telegram import Chat, Message, Update, User
 
 from singulr.bot import handlers
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.models import Ban, ChatRole, StylometryProfile
+from singulr.models import Ban, ChatRole, MessageLog, StylometryProfile
 from singulr.services.stylometry import extract_features, merge_feature_vectors
 from singulr.services.watcher import find_watcher_matches
 
@@ -104,3 +106,20 @@ async def test_a_writer_with_no_profile_is_judged_where_they_wrote(
     await _ban_and_pool(ban_channel)
 
     assert await _matches() == expected
+
+
+async def test_a_group_linked_after_the_first_lookup_is_watched(
+    two_chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    linked: dict[int, int] = {}
+    context = _context(linked)
+    real, later = time.monotonic, [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: real() + later[0])
+
+    await handlers.on_channel_message(_update(GROUP_B, _TEXTS[0]), context)
+    linked[CHANNEL_B] = GROUP_B
+    later[0] = 600.0
+    await handlers.on_channel_message(_update(GROUP_B, _TEXTS[1]), context)
+
+    async with SessionLocal() as session:
+        assert await session.scalar(select(func.count()).select_from(MessageLog)) == 1

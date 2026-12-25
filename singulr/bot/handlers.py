@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from math import ceil
@@ -126,6 +127,8 @@ VERIFY_RECENT_DAYS = 7
 NOT_ADMIN_TEXT = "Only channel administrators can use this action."
 # Telegram lets a bot message a join requester for 5 minutes (ChatJoinRequest.user_chat_id).
 STALE_JOIN_SECONDS = 300
+# How long a channel's linked discussion group, or its having none, is trusted.
+LINKED_CHAT_CACHE_SECONDS = 300
 # Quiet time after the last queued request before the one alert about them goes out.
 STALE_ALERT_DELAY_SECONDS = 20
 # Left free in the late-request alert for its heading and the private note.
@@ -921,15 +924,16 @@ async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> 
         return True
     linked_map = context.application.bot_data.setdefault("watcher_linked_chats", {})
     for channel_id in watched:
-        linked = linked_map.get(channel_id)
-        if linked is None:
+        expires, linked = linked_map.get(channel_id, (0.0, None))
+        if time.monotonic() >= expires:
             try:
                 channel = await context.bot.get_chat(channel_id)
             except Exception:  # noqa: BLE001 — transient API failure; retry on next message
                 logger.warning("get_chat(%s) failed while resolving linked discussion group", channel_id)
-                continue
-            linked = channel.linked_chat_id or 0
-            linked_map[channel_id] = linked
+                # The last answer, if there is one, still stands.
+            else:
+                linked = channel.linked_chat_id or 0
+                linked_map[channel_id] = (time.monotonic() + LINKED_CHAT_CACHE_SECONDS, linked)
         if linked and chat_id == linked:
             return True
     return False
@@ -955,7 +959,12 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
     identity_change_body: str | None = None
     # A linked discussion group's messages belong to its channel.
     linked = context.application.bot_data.get("watcher_linked_chats", {})
-    protected = next((c for c, group in linked.items() if group == channel_id), channel_id)
+    # An entry past its time may name a group the channel no longer has.
+    now = time.monotonic()
+    protected = next(
+        (c for c, (expires, group) in linked.items() if group == channel_id and expires > now),
+        channel_id,
+    )
     async with SessionLocal() as session:
         profiles = (
             await session.scalars(
