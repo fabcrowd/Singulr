@@ -1,4 +1,4 @@
-"""Refuse oversize verify requests before the app reads them."""
+"""Refuse oversize API requests before the app reads them."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from singulr.services.keystroke_validation import MAX_SUBMIT_BODY_BYTES
 
 # About four times the largest body the page sends for the full sentence.
 MAX_VERIFY_BODY_BYTES = MAX_SUBMIT_BODY_BYTES
-_PATH_PREFIX = "/api/verify/"
+# Admin routes too: the app reads a body before it checks the key.
+_PATH_PREFIX = "/api/"
 _REFUSAL = b'{"detail":"payload_too_large"}'
 
 

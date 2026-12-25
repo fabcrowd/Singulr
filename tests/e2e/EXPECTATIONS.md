@@ -163,7 +163,7 @@ Further rules:
 | X4 | Forged `X-Forwarded-For` from an untrusted peer | ignored; the socket address is used |
 | X4b | Forged `X-Forwarded-For` through a trusted proxy that appends to the header | the right-most address that is not a trusted proxy is used; what the visitor wrote before it is ignored |
 | X5 | Flood past the rate limit | 429 for the flooder; the page says "too many attempts, wait", not "account restricted"; other IPs unaffected |
-| X6 | Oversize body, 10,000 key events, 1 MB text | refused with 4xx, no 500 |
+| X6 | Oversize body, 10,000 key events, 1 MB text | refused with 4xx, no 500. Every `/api/` route, also the admin routes and `/api/internal/ban`, answers 413 to a body over 65,536 bytes: before the key is checked, and without reading a body that declares such a length or keeping more than the first bytes over the limit of one that declares none |
 | X7 | Headless or webdriver browser | R9a |
 | X8 | Scripted typing with constant timing | R9c |
 | X9 | Pasted sentence | the page refuses the paste; a direct API submit with no timing is refused |
