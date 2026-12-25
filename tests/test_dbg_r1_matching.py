@@ -156,3 +156,31 @@ async def test_attempts_at_the_r10_threshold_still_score(db_session: AsyncSessio
 
     assert result.decision == Decision.PENDING
     assert "evasion_signal:prior_blocks:+20" in result.risk_factors
+
+
+# --- storage:1, the preset name from the environment -------------------------
+
+
+@pytest.mark.parametrize("name", ["Strict", "STRICT", " strict "])
+async def test_preset_name_is_read_without_regard_to_case(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("DEFAULT_SECURITY_PRESET", name)
+    get_settings.cache_clear()
+
+    result = await _check(db_session, env_flags={"webdriver": True})
+
+    assert result.decision == Decision.BLOCK, result.risk_factors
+
+
+def test_unknown_preset_name_stops_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEFAULT_SECURITY_PRESET", "stirct")
+
+    with pytest.raises(ValidationError, match="DEFAULT_SECURITY_PRESET"):
+        Settings()
+
+
+def test_blank_preset_name_is_balanced(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEFAULT_SECURITY_PRESET", "  ")
+
+    assert Settings().default_security_preset == "balanced"
