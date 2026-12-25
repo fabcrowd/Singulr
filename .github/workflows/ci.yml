@@ -101,6 +101,13 @@ jobs:
           python -m pytest tests/e2e -m e2e -n 4 -q -rfE --tb=short --show-capture=no
           --confcutdir=tests/e2e -p no:cacheprovider
 
+      # Here rather than in the unit job: these need a browser.
+      - name: Verify page in a browser
+        if: ${{ !cancelled() }}
+        env:
+          PAGE_TESTS_REQUIRE_BROWSER: "1"
+        run: python -m pytest tests/test_dbg_r1_page.py -q -rfE -p no:cacheprovider
+
       - name: Upload results and app logs
         if: failure()
         uses: actions/upload-artifact@v4

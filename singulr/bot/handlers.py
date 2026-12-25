@@ -144,6 +144,8 @@ HELD_SHOWN = 10
 BAN_HISTORY_SHOWN = 10
 # Seconds between the membership reads that follow a failed approval.
 ADMIT_CHECK_DELAYS = (1, 3)
+# A longer flood wait before one of those reads ends the check.
+ADMIT_CHECK_MAX_WAIT_SECONDS = 5
 HELD_WRONG_PLACE_TEXT = "Send /held in the alerts chat or in a private chat with me."
 _STALE_KEY = "stale_join_requests"
 _STALE_JOB_KEY = "stale_join_jobs"
@@ -293,6 +295,11 @@ async def _grant_and_confirm(app: Application, channel_id: int, user_id: int) ->
                 break
             except BadRequest:  # a subclass of NetworkError that a retry does not help
                 break
+            except RetryAfter as flood:
+                wait = retry_seconds(flood.retry_after)
+                if delay is None or wait > ADMIT_CHECK_MAX_WAIT_SECONDS:
+                    break
+                await asyncio.sleep(wait)
             except NetworkError:
                 if delay is None:
                     break
