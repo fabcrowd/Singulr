@@ -137,6 +137,33 @@ def test_l8_ad_blocker(name, app, fake, web):
     a.assert_outcome(community, user, "ADMIT", f"L8 ({visit.shown})")
 
 
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+def test_reload_with_the_script_blocked(preset, app, fake, web):
+    """A further rule: the first load had the script, the reload has it blocked."""
+    community = a.install(fake, preset=preset)
+    persona = harness.Persona()
+    user = a.user_for(fake, persona)
+    link = a.ask_to_join(community, user)
+    page = web.context(link, a.DESKTOP, persona).new_page()
+    sent = []
+    page.on(
+        "request",
+        lambda r: sent.append(r.post_data_json) if "/api/verify/" in r.url else None,
+    )
+    assert a.open_link(page, link) == "form"
+    first = sent[-1]["visitor_id"]
+    assert not first.startswith("fb_"), f"the first load had no fingerprint script: {first}"
+    a.block_fingerprint_script(page)
+    del sent[:]
+    assert a.open_link(page, link) == "form"
+    a.fill_form(page, a.DESKTOP, persona)
+    page.click("#submit")
+    page.wait_for_selector(a.END_STATES, timeout=30_000)
+    after = sent[-1]["visitor_id"]
+    assert after.startswith("fb_"), f"the reload still had the fingerprint script: {after}"
+    a.assert_outcome(community, user, "ADMIT", f"reload without the script at {preset}")
+
+
 @pytest.mark.parametrize("name", PHONES)
 def test_l9_word_per_event_keyboard(name, app, fake, web):
     community = a.install(fake)
