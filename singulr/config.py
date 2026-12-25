@@ -106,6 +106,16 @@ class Settings(BaseSettings):
             raise ValueError(f"DEFAULT_SECURITY_PRESET must be open, balanced or strict, not {value!r}")
         return name
 
+    @field_validator("trusted_channel_ids")
+    @classmethod
+    def _trusted_ids_are_numbers(cls, value: str) -> str:
+        """Refuse a bad list at start-up: it is otherwise first read in the middle of a decision."""
+        try:
+            [int(part) for part in value.split(",") if part.strip()]
+        except ValueError:
+            raise ValueError("TRUSTED_CHANNEL_IDS must be chat ids separated by commas") from None
+        return value
+
     @property
     def chain_enabled(self) -> bool:
         """True when blockchain integration is configured."""

@@ -1,4 +1,7 @@
-"""Hybrid reinstatement: local unban, time decay, and appeals."""
+"""Hybrid reinstatement: local unban, time decay, and appeals.
+
+Time decay is not applied: nothing calls ``apply_decay``, so a ban counts until it is lifted.
+"""
 
 from __future__ import annotations
 
