@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncGenerator, Callable
+import sys
+from collections.abc import AsyncGenerator, Callable, Iterator
 
 # Before anything from `singulr` is imported: tests never load the developer's `.env` or database.
 os.environ["SINGULR_ENV_FILE"] = ""
@@ -17,6 +18,7 @@ import pytest_asyncio
 from httpx import ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from singulr.config import get_settings
 from singulr.db import Base, get_session
 from singulr import models  # noqa: F401
 from singulr.services.rate_limit import reset_verify_limiter
@@ -40,8 +42,27 @@ def _clear_verify_rate_limiters() -> None:
     reset_join_velocity_tracker()
 
 
+def _reset_process_state() -> None:
+    """Forget cached settings and what an earlier start of the app left behind."""
+    get_settings.cache_clear()
+    # Looked up, not imported: importing the app configures logging.
+    main = sys.modules.get("singulr.main")
+    if main is not None:
+        main._bot_app = None
+        main._bot_start_failed = False
+        main._app_started_at = None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_process_state() -> Iterator[None]:
+    """A test's environment and app start-up must not reach the next test."""
+    _reset_process_state()
+    yield
+    _reset_process_state()
+
+
 @pytest_asyncio.fixture
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
+async def db_session()-> AsyncGenerator[AsyncSession, None]:
     """In-memory SQLite session with fresh schema per test."""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
