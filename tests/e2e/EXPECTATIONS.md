@@ -168,3 +168,4 @@ Further rules:
 | X23 | A person sends `/setup` while the bot has been removed from a chat | only installs that person made are removed and named to them; another person's installs are not checked, changed or named |
 | X24 | The configured primary chat has no alerts group or log chat of its own, and another community attaches, replaces or removes its own | the other community's chat never receives the primary chat's alerts or records, also after a replacement or a restart |
 | X25 | An admin taps Skip on the setup message and then another button on the same message | the chat is stored with its title and type as Telegram gives them now; when Telegram cannot be read, nothing is stored and the admin is asked to tap again |
+| X26 | `/reset` cannot remove one of the admin's installs (the admin check fails at that moment) | only the removed chats are listed as reset; each other chat is named as not removed, with "send /reset again", and keeps its setup |
