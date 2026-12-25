@@ -82,3 +82,77 @@ async def test_fallback_id_keeps_the_other_r10_matches(
     )
 
     assert result.decision == Decision.PENDING, result.risk_factors
+
+
+# --- matching:2, attempts elsewhere below the R10 threshold ------------------
+
+
+def _visit(user_id: int, channel_id: int, action: str, **values: object) -> IPSession:
+    row = {"ip_hash": IP, "fingerprint_hash": "0x" + "99" * 32}
+    row.update(values)
+    return IPSession(
+        telegram_user_id=user_id,
+        channel_id=channel_id,
+        action=action,
+        timestamp=datetime.now(UTC),
+        **row,
+    )
+
+
+async def _score_of_sixty(session: AsyncSession) -> dict:
+    """A recent ban on this address, no username or photo, a second person on the address."""
+    session.add(Ban(telegram_user_id=1, channel_id=HERE, ip_hash=IP, fingerprint_hash=OTHER_FP))
+    session.add_all([_visit(4, HERE, "approve"), _visit(JOINER, HERE, "opened")])
+    await session.commit()
+    token = MagicMock(
+        join_username=None, join_has_profile_photo=False, social_profile_cache=None
+    )
+    token.join_display_name = "Ann"
+    token.join_language_code = token.join_channel_title = None
+    token.token = "t"
+    return {"token_row": token}
+
+
+@pytest.mark.parametrize(
+    "channels",
+    [[THERE], [THERE] * 3, [THERE, -100333]],
+    ids=["one", "three-in-one-community", "two-in-two-communities"],
+)
+async def test_attempts_below_the_r10_threshold_add_no_score(
+    db_session: AsyncSession, channels: list[int]
+) -> None:
+    joiner = await _score_of_sixty(db_session)
+    without = await _check(db_session, **joiner)
+    assert without.decision == Decision.FLAG
+    assert "evasion_score:60" in without.risk_factors
+
+    db_session.add_all(
+        [
+            _visit(9 + index, channel, "pending", ip_hash="0x" + "33" * 32,
+                   fingerprint_hash=FP, shared=True)
+            for index, channel in enumerate(channels)
+        ]
+    )
+    await db_session.commit()
+    result = await _check(db_session, **joiner)
+
+    assert result.decision == Decision.FLAG, result.risk_factors
+    assert "evasion_score:60" in result.risk_factors
+    assert f"prior_blocks:{len(channels)}" in result.risk_factors
+
+
+async def test_attempts_at_the_r10_threshold_still_score(db_session: AsyncSession) -> None:
+    joiner = await _score_of_sixty(db_session)
+    db_session.add_all(
+        [
+            _visit(9 + index, channel, "pending", fingerprint_hash=FP, shared=True,
+                   ip_hash="0x" + "33" * 32)
+            for index, channel in enumerate([THERE, THERE, -100333])
+        ]
+    )
+    await db_session.commit()
+
+    result = await _check(db_session, **joiner)
+
+    assert result.decision == Decision.PENDING
+    assert "evasion_signal:prior_blocks:+20" in result.risk_factors

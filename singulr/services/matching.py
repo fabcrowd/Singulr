@@ -813,12 +813,15 @@ async def check_known_bad(
             # A phone that members here share is common: the attempts decide nothing.
             if fp_member is None:
                 fp_member = await session.scalar(member_with_fp) is not None
-            if fp_member:
-                attempt_count = 0
-            elif (
-                attempt_count >= get_settings().attempt_escalation_threshold
-                and attempt_channels >= 2
+            # Below the R10 threshold they add no score either: other communities
+            # change an outcome here only through R10.
+            if (
+                fp_member
+                or attempt_count < get_settings().attempt_escalation_threshold
+                or attempt_channels < 2
             ):
+                attempt_count = 0
+            else:
                 outcomes.append(
                     (
                         foreign_decision,

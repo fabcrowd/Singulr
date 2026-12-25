@@ -255,17 +255,19 @@ async def test_open_score_never_holds(db_session: AsyncSession) -> None:
             IPSession(
                 ip_hash=IP,
                 telegram_user_id=user,
-                channel_id=OTHER_CHANNEL,
-                action="block",
-                fingerprint_hash="0x" + "99" * 32,
+                channel_id=CHANNEL,
+                action="approve",
+                fingerprint_hash="0x" + "77" * 32,
                 timestamp=datetime.now(UTC),
             )
             for user in (1, 2)
         ],
+        *_attempts([OTHER_CHANNEL, OTHER_CHANNEL, THIRD_CHANNEL], "0x" + "99" * 32),
     )
     token_row = _token_row(username=None, photo=False)
     at_open = await _check(db_session, "open", ip_hash=IP, token_row=token_row)
     at_balanced = await _check(db_session, "balanced", ip_hash=IP, token_row=token_row)
+    assert "evasion_score:80" in at_open.risk_factors
     assert at_open.decision == NOTE
     assert at_balanced.decision == HOLD
 
