@@ -108,3 +108,26 @@ async def test_a_definite_answer_removes_the_install(app_db, answer) -> None:
     await _send_setup(_bot(**answer), INSTALLER_A)
 
     assert await _chat_ids() == set()
+
+
+# --- /setup only tidies, and only names, the caller's own installs --------------
+
+
+async def test_a_strangers_setup_neither_removes_nor_names_other_installs(app_db) -> None:
+    await _two_communities()
+    bot = _bot(side_effect=Forbidden("bot is not a member of the channel chat"))
+
+    told = await _send_setup(bot, STRANGER)
+
+    assert not any("c-100" in text or "c-200" in text for text in told), told
+    assert await _chat_ids() == {CHAT_A, OPS_A, CHAT_B}
+
+
+async def test_setup_removes_and_names_only_the_callers_own_install(app_db) -> None:
+    await _two_communities()
+    bot = _bot(side_effect=Forbidden("bot is not a member of the channel chat"))
+
+    told = await _send_setup(bot, INSTALLER_B)
+
+    assert "c-200" in told[0] and "c-100" not in told[0]
+    assert await _chat_ids() == {CHAT_A, OPS_A}

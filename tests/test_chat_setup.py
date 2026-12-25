@@ -1159,7 +1159,7 @@ async def test_reconcile_stale_installs_purges_when_bot_left(session_factory) ->
     bot.get_chat_member = AsyncMock(side_effect=fake_get_chat_member)
 
     with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
-        purged = await reconcile_stale_installs(bot)
+        purged = await reconcile_stale_installs(bot, ADDER_ID)
 
     assert purged == ["main"]
     async with session_factory() as session:

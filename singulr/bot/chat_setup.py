@@ -538,10 +538,13 @@ async def _bot_is_active_in_chat(bot, chat_id: int) -> bool:
     return member.status not in _DEPARTED_STATUSES
 
 
-async def reconcile_stale_installs(bot) -> list[str]:
-    """Remove DB rows for chats the bot no longer belongs to. Returns purged titles."""
+async def reconcile_stale_installs(bot, user_id: int) -> list[str]:
+    """Remove this user's rows for chats the bot no longer belongs to. Returns purged titles."""
+    # Only their own: anyone may send /setup, and the titles are shown to the sender.
     async with SessionLocal() as session:
-        rows = (await session.scalars(select(ChatRole))).all()
+        rows = (
+            await session.scalars(select(ChatRole).where(ChatRole.assigned_by == user_id))
+        ).all()
     purged_titles: list[str] = []
     checked: set[int] = set()
     for row in rows:
@@ -574,7 +577,7 @@ async def user_can_remove_channel_install(
 
 async def setup_rows_for_user(bot, user_id: int) -> tuple[list[ChatRole], list[str]]:
     """ChatRole rows visible in this user's /setup status."""
-    purged_titles = await reconcile_stale_installs(bot)
+    purged_titles = await reconcile_stale_installs(bot, user_id)
     # A membership check can be the call that reveals a group's upgrade to a supergroup.
     # The rows read before it then name a chat id that no longer exists, so read again.
     for _attempt in range(2):
