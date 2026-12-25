@@ -137,7 +137,9 @@ Categories: A data integrity and persistence; B concurrency and ordering; C secu
 
 ## Raised and being fixed (closed for hunters; moves to the table above when the fix lands)
 
-Nothing is open.
+Nothing of high or medium severity is open. One low item from round 7 is open and not fixed:
+
+- `import-start:0` (low, F): with the chain enabled, a mistyped `CONTRACT_ADDRESS` or `WALLET_PRIVATE_KEY` turns the chain check off with no start-up log line, and `/health` says `ok` (it does show `chain_available: false`). `singulr/services/blockchain.py:75-91`, `singulr/startup_checks.py`. Suggested fix: report it in `config_problems`, naming the variable and never the key.
 
 ## Refuted (do not raise again without a new trigger)
 
@@ -195,3 +197,4 @@ Nothing is open.
 | 4 | User roles (evader, scripter, impersonator, rival admin, flooder, innocent joiner, new admin) and round 2 fixes | 19 | 19 | 19 | 0 | 9 |
 | 5 | Round 3 fixes again, the round 4 leads, mutation of earlier tests, PostgreSQL, clock, messages, API abuse, privacy documents | 17 | 15 (0 high, 3 medium, 12 low) | 15 | 2 | 9 |
 | 6 | Round 4 fixes again, and sweeps of joining, admin actions and stored data (7 hunters), plus the CI failure | 5, plus one CI failure | 5 confirmed (0 high; 1 medium by both raters, 2 medium by the hunter only), plus the CI failure | 6 | 0 | 9 |
+| 7 | Final confirming round: round 5 and 6 fixes again, imports and start-up as shipped, and fresh adversarial walks of joining, admin actions and stored data (6 hunters) | 1 | 1 (0 high, 0 medium, 1 low) | 0 (left open, low) | 0 | 9 |
