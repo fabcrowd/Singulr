@@ -744,7 +744,7 @@ async def test_last_attachment_starts_no_wizard_and_sends_no_link(session_factor
 
     assert _replies(update) == ["Audit now keeps the record for my channel."]
     context.bot.create_chat_invite_link.assert_not_awaited()
-    assert get_settings().log_channel_id == -30
+    assert not get_settings().log_channel_id  # no primary chat, so no global fallback
 
 
 @pytest.mark.asyncio
@@ -1159,7 +1159,7 @@ async def test_reconcile_stale_installs_purges_when_bot_left(session_factory) ->
     bot.get_chat_member = AsyncMock(side_effect=fake_get_chat_member)
 
     with patch("singulr.bot.chat_setup.SessionLocal", session_factory):
-        purged = await reconcile_stale_installs(bot)
+        purged = await reconcile_stale_installs(bot, ADDER_ID)
 
     assert purged == ["main"]
     async with session_factory() as session:
