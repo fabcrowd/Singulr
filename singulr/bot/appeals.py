@@ -55,6 +55,10 @@ KEPT_TEXT = "The admins looked again and the ban stays."
 OUT_OF_DATE_TEXT = "This request is out of date."
 ALREADY_LIFTED_TEXT = "This ban was already lifted."
 _APPEAL_REASON = "Sent with /appeal"
+_DEPARTED_WHY = (
+    "This ban was set by a community that no longer uses this bot, so no chat admin can "
+    "lift it. The person who runs this bot can."
+)
 
 
 def _card_body(who: str, user_id: int, title: str, ban: Ban) -> str:
@@ -129,8 +133,26 @@ async def _banning_chats(session: AsyncSession, user_id: int) -> list[int]:
     return owners
 
 
-async def _appeal_to_operator(session: AsyncSession, message, user_id: int, bans: list[Ban]) -> None:
-    """A ban without a chat is the operator's: saved for their appeals list, no card."""
+async def _departed_bans(session: AsyncSession, user_id: int) -> list[Ban]:
+    """Shared bans of chats no longer protected: they still hold, and no admin can lift them."""
+    protected = await get_registered_channel_ids(session)
+    protected.append(get_settings().channel_id)
+    return await _active_bans(
+        session,
+        user_id,
+        Ban.shared.is_(True),
+        Ban.channel_id.not_in([chat_id for chat_id in protected if chat_id]),
+    )
+
+
+async def _appeal_to_operator(
+    session: AsyncSession,
+    message,
+    user_id: int,
+    bans: list[Ban],
+    why: str = "This ban was set by the person who runs this bot, so chat admins cannot lift it.",
+) -> None:
+    """For a ban no chat admin can lift: saved for the operator's appeals list, no card."""
     until = await _asked_until(session, bans)
     # No connection is held while Telegram is called, here and in the handlers below.
     await session.commit()
@@ -144,8 +166,7 @@ async def _appeal_to_operator(session: AsyncSession, message, user_id: int, bans
     )
     again = datetime.now(UTC) + timedelta(days=APPEAL_COOLDOWN_DAYS)
     await message.reply_text(
-        "This ban was set by the person who runs this bot, so chat admins cannot lift it. "
-        f"I saved your request for them. You can ask again after {_date(again)}."
+        f"{why} I saved your request for them. You can ask again after {_date(again)}."
     )
 
 
@@ -165,6 +186,11 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         owners = await _banning_chats(session, user.id)
         await session.commit()
         if not owners:
+            departed = await _departed_bans(session, user.id)
+            if departed:
+                await _appeal_to_operator(session, message, user.id, departed, _DEPARTED_WHY)
+                return
+            await session.commit()
             await message.reply_text(NO_BAN_TEXT)
             return
         for channel_id in owners:

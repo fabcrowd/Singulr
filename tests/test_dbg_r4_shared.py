@@ -12,12 +12,13 @@ from sqlalchemy import select
 from telegram.error import TelegramError
 
 from singulr.api import admin
-from singulr.bot.appeals import on_appeal_callback
+from singulr.bot import chat_setup
+from singulr.bot.appeals import NO_BAN_TEXT, appeal_command, on_appeal_callback
 from singulr.bot.handlers import on_chat_member
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import SessionLocal
 from singulr.main import app as web
-from singulr.models import Ban, Profile
+from singulr.models import AppealRecord, Ban, ChatRole, Profile
 from singulr.services.bans import record_ban
 from singulr.services.reinstatement import create_appeal
 from singulr.services.reverification import require_reverification
@@ -269,3 +270,62 @@ async def test_a_refusal_stays_when_telegram_refuses_the_unban(file_db, bot, mon
 
     assert failed == [CHAT]
     assert await _bans() == [(ALICE, "overturned"), (BROTHER, "active")]
+
+
+# role-rival-admin:1
+
+GONE = -1002000000002
+
+
+async def _appeal(user: int) -> str:
+    message = MagicMock()
+    message.reply_text = AsyncMock()
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=user),
+        effective_chat=SimpleNamespace(type="private"),
+        message=message,
+    )
+    await appeal_command(update, MagicMock())
+    return message.reply_text.await_args.args[0]
+
+
+async def _ban_then_leave(monkeypatch, *, shared: bool) -> None:
+    monkeypatch.setattr(get_settings(), "channel_id", CHAT)
+    async with SessionLocal() as session:
+        session.add(ChatRole(chat_id=CHAT, role="channel", title="A", assigned_by=1))
+        session.add(ChatRole(chat_id=GONE, role="channel", title="B", assigned_by=2))
+        session.add(
+            Ban(
+                telegram_user_id=ALICE,
+                fingerprint_hash="0x" + "2" * 64,
+                reason="admin_ban",
+                channel_id=GONE,
+                shared=shared,
+            )
+        )
+        await session.commit()
+    await chat_setup.purge_install_on_bot_departure(GONE)
+
+
+async def _appeals() -> int:
+    async with SessionLocal() as session:
+        return len((await session.scalars(select(AppealRecord))).all())
+
+
+async def test_appeal_about_a_departed_communitys_ban_goes_to_the_operator(file_db, monkeypatch) -> None:  # noqa: F811
+    await _ban_then_leave(monkeypatch, shared=True)
+
+    first = await _appeal(ALICE)
+    second = await _appeal(ALICE)
+
+    assert "I saved your request" in first
+    assert "no longer uses this bot" in first
+    assert "already has your request" in second
+    assert await _appeals() == 1
+
+
+async def test_a_departed_communitys_private_ban_is_no_ban(file_db, monkeypatch) -> None:  # noqa: F811
+    await _ban_then_leave(monkeypatch, shared=False)
+
+    assert await _appeal(ALICE) == NO_BAN_TEXT
+    assert await _appeals() == 0
