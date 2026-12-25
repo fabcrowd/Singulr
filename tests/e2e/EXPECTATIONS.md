@@ -32,7 +32,7 @@ API with invented values, a new account and a new address is not covered, and th
 | Device token (random id kept in the browser's storage) | strong | unique per browser; gone after clearing storage, in a private window or in another browser |
 | Fingerprint | medium on a desktop, weak on phones | identical phones give the same value |
 | IP address | weak | homes, offices and mobile carriers share one address; addresses are reassigned |
-| Typing rhythm | supporting evidence only | on recorded human data (CMU benchmark) one sample catches about a third of returning people at a 3% false rate, and only when compared against one specific ban |
+| Typing rhythm | supporting evidence only | on recorded human data (CMU benchmark, scripts/rhythm_eval.ps1) one desktop sample with key hold times catches 28% to 45% of returning people at about a 2% false rate, depending on the size of the community; a phone sample or one without hold times catches 13% to 25%; and only when compared against one specific ban |
 | No username, no photo | weak | many real accounts have neither |
 | `navigator.webdriver`, headless user agent | strong for "a script drives this browser" | real browsers do not report them |
 | One language, no plugins, software renderer | weak | normal on Safari, phones and virtual desktops |
@@ -54,13 +54,14 @@ API with invented values, a new account and a new address is not covered, and th
 | R9a | `webdriver` or a headless user agent | HOLD | HOLD | DENY |
 | R9b | Only weak automation signs (one language, no plugins, software renderer) | ADMIT | ADMIT | ADMIT |
 | R9c | Constant typing timing, or the sentence typed in under 3 seconds. The server works the timing out itself from the key-down times when they are sent, and also counts the time on its own clock between the page's first request and the submit: under 3 seconds is the same sign | HOLD | HOLD | DENY |
+| R9d | The typing sample is a copy of the sample another account sent to this community in the last 7 days: the same timing, also when sped up, slowed down or changed a little at random (similarity of at least 0.98 after the speed is taken out; two samples of one real person stay below 0.96 in the recorded data, and no pair of different people reached it) | HOLD | HOLD | HOLD |
 | R10 | A ban made by another community, matched by account, device token or fingerprint (its IP address counts for nothing). An on-chain blacklist hit is treated the same way. Three or more earlier blocked or held attempts in at least two other communities are treated the same way, unless an admitted member of this community shares that fingerprint (a common phone): then they are recorded and decide nothing. | ADMIT+NOTE | HOLD | HOLD |
 | R11 | Profile text on the social blocklist's hard categories | DENY | DENY | DENY |
 
 Score for R5 and for supporting evidence (existing lines: note at 40, hold at 70):
 IP of a ban not older than 30 days 35; the device profile of that same ban 35 (R5b; counts only together with
-its IP); fingerprint of a ban shared with members (R4b) 40; typing ranks that
-ban first among at least 20 comparable members 35; earlier blocked attempts up to 20; second person on the IP 10;
+its IP); fingerprint of a ban shared with members (R4b) 40; typing links the joiner to that
+ban (see "Typing rhythm" under Further rules) 35; earlier blocked attempts up to 20; second person on the IP 10;
 no username 7; no photo 8.
 
 Further rules:
@@ -76,7 +77,7 @@ Further rules:
 - A ban covers the banned account and that account's own devices. Other accounts are never banned automatically because they share a fingerprint or a browser with it; they are listed for the admins (last rule below).
 - Precheck and submit decide the same way. A DENY at precheck declines the join request and produces the one record.
 - If the visitor id at submit differs from the one at precheck, both are checked against bans.
-- Typing rhythm alone never holds or denies anyone, at any preset.
+- Typing rhythm alone never holds or denies anyone, at any preset. It links a joiner to a ban only as supporting points, in one of two ways. (1) The joiner's sample is closer to the newest comparable sample of the ban than a threshold that depends on how many comparable members of this community there are (at least 5, the newest 40 at most); the distance is measured in units of how much those members differ from each other at each key. This is used when the joiner's and the ban's samples both carry key hold times, and for every sample when there are 5 to 19 comparable members. (2) With 20 or more comparable members and no hold times (phones, and samples stored before hold times were kept), the earlier rule stays because the recorded data did not show the new one to be better there: the ban ranks first among the members. With fewer than 5 comparable members typing links nothing. R9d is the one typing rule that holds on its own: it is a sign of replay, not a comparison of two people.
 - A join burst produces one notice for the chat, not one per joiner.
 - A ban made in Telegram's own interface is learned by the bot when it can see it.
 - When an account is banned, other admitted accounts that share its device token, or its fingerprint and IP, are listed for the admins in one message with Ban buttons.
@@ -111,7 +112,7 @@ Further rules:
 | E3 | Storage cleared and another IP | HOLD (R4a) or ADMIT+NOTE (R4b) | partly: a common phone gets in with a note |
 | E4 | Another browser on the same device, same network | HOLD while the ban is at most 30 days old (R5b); ADMIT after that | yes for 30 days, when the browser does not hide its device values |
 | E12 | The fingerprint script is blocked (the page falls back to a weak id), same network | DENY when the browser's device token is kept (R2); HOLD when storage was cleared too (R5b, or R3 with a weak id) | yes for 30 days |
-| E13 | One recorded typing sample sent again by other accounts | see the copied-sample rule when it is written | not yet |
+| E13 | One recorded typing sample sent again by other accounts (exact, at another speed, or with small random changes) | the first account is judged on its own; every later one is HOLD (R9d) | yes for 7 days per community |
 | E5 | Another device and another IP | ADMIT | no, by design |
 | E6 | E3 while sending a low fingerprint confidence | same as E3 | yes |
 | E7 | E1 while claiming another device type or capture method | DENY (R2) | yes |

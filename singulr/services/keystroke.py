@@ -30,6 +30,24 @@ def rhythm_vector(keystrokes: list[dict[str, Any]], max_len: int = 64) -> list[f
     return [f / mean for f in flights]
 
 
+def hold_vector(keystrokes: list[dict[str, Any]], max_len: int = 64) -> list[float]:
+    """Per-key hold times in ms, not normalized; 0.0 where an event gives no positive hold.
+
+    One value per event and the same downsampling as ``rhythm_vector``, so positions line up.
+    """
+    holds = []
+    for event in keystrokes:
+        down, up = event.get("down"), event.get("up")
+        hold = 0.0
+        if isinstance(down, (int, float)) and isinstance(up, (int, float)):
+            hold = float(up - down)
+        holds.append(hold if math.isfinite(hold) and hold > 0 else 0.0)
+    if len(holds) > max_len:
+        step = len(holds) / max_len
+        holds = [holds[int(i * step)] for i in range(max_len)]
+    return holds
+
+
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     """Cosine similarity between two vectors (0–1 scale)."""
     if not a or not b:
@@ -71,6 +89,10 @@ def build_keystroke_profile(
         "duration_ms": typing_duration_ms(keystrokes),
         "keystroke_count": len(keystrokes),
     }
+    holds = hold_vector(keystrokes)
+    # Soft keyboards report no holds; their profiles carry none.
+    if any(holds):
+        profile["holds"] = holds
     profile["rhythm_hash"] = hash_payload(
         {
             "rhythm": profile["rhythm"],
