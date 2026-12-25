@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.models import Ban, IPSession, Identity, IdentityMergeLog, MessageLog, Profile, VerificationToken
 from singulr.services.markers import is_logged_message
+from singulr.services.matching import _own_ban
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES
 
@@ -152,7 +153,7 @@ async def find_linked_members(
     account's device token, or both its fingerprint and its IP address.
     Only this community's own records are compared.
     """
-    own_bans = [Ban.channel_id == channel_id, Ban.status == "active"]
+    own_bans = [*_own_ban(channel_id), Ban.status == "active"]
     evidence = [
         *await session.scalars(
             select(Profile).where(

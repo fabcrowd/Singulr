@@ -36,6 +36,10 @@ class VerificationToken(Base):
     )
     verify_challenge_secret: Mapped[str | None] = mapped_column(String(128), nullable=True)
     bound_visitor_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Server time of the first precheck; NULL on links issued before it was recorded.
+    first_precheck_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Identity(Base):
@@ -70,6 +74,8 @@ class Profile(Base):
         UniqueConstraint(
             "telegram_user_id", "device_type", "channel_id", name="uq_profiles_user_device_chat"
         ),
+        # The rhythm pool: the newest members of one chat on one device type.
+        Index("ix_profiles_rhythm_pool", "channel_id", "status", "device_type", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

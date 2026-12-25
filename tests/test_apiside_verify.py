@@ -28,9 +28,10 @@ from tests.verify_helpers import drain_alerts
 
 _VISITOR = "visitor-apiside"
 _DEVICE_TOKEN = "apiside-device-token-0001"
+_DOWNS = [i * 500 + (i * i % 7) * 60 for i in range(10)]
 _EVENTS = [
-    {"key": "a", "down": i * 500, "up": i * 500 + 80, "flight": 100 + i * 37}
-    for i in range(10)
+    {"key": "a", "down": down, "up": down + 80, "flight": 100 + i * 37}
+    for i, down in enumerate(_DOWNS)
 ]
 
 

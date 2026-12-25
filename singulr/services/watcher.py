@@ -23,7 +23,11 @@ from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import MEMBER_STATUSES, STATUS_LEFT
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.markers import ALERT_MARK
-from singulr.services.matching import RHYTHM_MAX_MEMBERS, RHYTHM_MIN_MEMBERS
+from singulr.services.matching import (
+    RHYTHM_MAX_MEMBERS,
+    RHYTHM_MIN_MEMBERS,
+    _ban_visibility,
+)
 from singulr.services.stylometry import stylometry_similarity
 
 logger = logging.getLogger(__name__)
@@ -81,11 +85,11 @@ async def fallback_hashes(session: AsyncSession) -> set[str]:
 
 async def _corroborated_ban(session: AsyncSession, profile: Profile) -> Ban | None:
     """A ban this member matches by more than the fingerprint: its browser or address."""
-    bans = await session.scalars(select(Ban).where(Ban.status == "active"))
     chat = profile.channel_id or get_settings().channel_id
+    bans = await session.scalars(
+        select(Ban).where(Ban.status == "active", *_ban_visibility(chat))
+    )
     for ban in bans:
-        if not ban.shared and ban.channel_id is not None and ban.channel_id != chat:
-            continue
         if profile.device_token_hash and ban.device_token_hash == profile.device_token_hash:
             return ban
         if (
@@ -240,14 +244,37 @@ async def find_watcher_matches(
         and row.message_count >= _MIN_MESSAGES
     ]
 
+    # A row with no chat is the primary's, so both are one chat here.
+    member_chats = {
+        member.telegram_user_id: [
+            (channel, channel or settings.channel_id)
+            for channel in await _member_channels(session, member.telegram_user_id)
+        ]
+        for member in members
+    }
+    # Each chat compares with its own writers and sees the bans visible to it.
+    writers: dict[int, list[StylometryProfile]] = {}
+    visible: dict[int, set[int]] = {}
+    for chat in {chat for chats in member_chats.values() for _, chat in chats}:
+        # A writer with no record of a chat belongs to none, so it counts in each.
+        writers[chat] = [
+            member
+            for member in members
+            if any(
+                channel is None or other == chat
+                for channel, other in member_chats[member.telegram_user_id]
+            )
+        ]
+        visible[chat] = set(
+            await session.scalars(
+                select(Ban.id).where(Ban.status == "active", *_ban_visibility(chat))
+            )
+        )
+
     for member in members:
-        for member_channel in await _member_channels(session, member.telegram_user_id):
+        for member_channel, chat in member_chats[member.telegram_user_id]:
             for ban in bans:
-                if (
-                    not ban.shared
-                    and ban.channel_id is not None
-                    and ban.channel_id != (member_channel or settings.channel_id)
-                ):
+                if ban.id not in visible[chat]:
                     continue
                 writer = await _ban_writer(session, ban)
                 if writer is None or writer == member.telegram_user_id:
@@ -258,7 +285,7 @@ async def find_watcher_matches(
 
                 score = stylometry_similarity(member.feature_vector, ban_stylo.feature_vector)
                 if score >= settings.stylometry_similarity_threshold and _ban_is_nearest(
-                    member, ban_stylo.feature_vector, score, members, writer
+                    member, ban_stylo.feature_vector, score, writers[chat], writer
                 ):
                     if await _already_alerted(
                         session, member.telegram_user_id, _alert_key(ban), member_channel

@@ -72,6 +72,8 @@ def configure_environment(db_path: Path) -> None:
         ADMIN_OPS_CHAT_ID=str(OPS_CHAT),
         TRUSTED_PROXY_IPS=PEER_IP,
         PUBLIC_BASE_URL="https://verify.invalid",
+        # Personas submit at once: their typing time passes on a virtual clock only.
+        MIN_VERIFY_ELAPSED_MS="0",
     )
     get_settings.cache_clear()
 

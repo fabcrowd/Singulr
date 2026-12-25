@@ -58,6 +58,8 @@ def configure_environment(database_url: str) -> None:
         CHANNEL_ID=str(CHANNEL),
         TRUSTED_PROXY_IPS=PEER_IP,
         PUBLIC_BASE_URL="https://verify.invalid",
+        # The load posts precheck and submit back to back.
+        MIN_VERIFY_ELAPSED_MS="0",
     )
     get_settings.cache_clear()
 

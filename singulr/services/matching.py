@@ -391,6 +391,8 @@ async def check_known_bad(
     social_context: SocialProfileContext | None = None,
     device_token_hash: str | None = None,
     fingerprint_weak: bool = False,
+    legacy_ip_hash: str | None = None,
+    too_fast_by_server_clock: bool = False,
 ) -> MatchResult:
     """Apply the rule table in tests/e2e/EXPECTATIONS.md; the strongest outcome wins.
 
@@ -410,6 +412,8 @@ async def check_known_bad(
     attempt_count = 0
     ip_ban: Ban | None = None
     ip_velocity = False
+    # A ban recorded before IPv6 networks holds the hash of the whole address.
+    addresses = [value for value in (ip_hash, legacy_ip_hash) if value]
 
     if channel_id is not None:
         burst_factor = join_burst_risk_factor(peek_join_velocity(channel_id))
@@ -454,10 +458,10 @@ async def check_known_bad(
         )
     ).all()
     ban_by_fp = next(
-        (ban for ban in bans_by_fp if ip_hash and ban.ip_hash == ip_hash),
+        (ban for ban in bans_by_fp if ban.ip_hash in addresses),
         bans_by_fp[0] if bans_by_fp else None,
     )
-    same_ip = bool(ban_by_fp and ip_hash and ban_by_fp.ip_hash == ip_hash)
+    same_ip = bool(ban_by_fp and ban_by_fp.ip_hash in addresses)
     if same_ip and not fingerprint_weak:
         return MatchResult(
             Decision.BLOCK,
@@ -629,7 +633,7 @@ async def check_known_bad(
     if ip_hash:
         ip_ban = await session.scalar(
             select(Ban)
-            .where(Ban.ip_hash == ip_hash, *active, *own)
+            .where(Ban.ip_hash.in_(addresses), *active, *own)
             .order_by(Ban.banned_at.desc())
             .limit(1)
         )
@@ -649,6 +653,8 @@ async def check_known_bad(
 
     if keystroke_profile:
         factors.extend(keystroke_risk_factors_from_profile(keystroke_profile))
+    if too_fast_by_server_clock and "too_fast_verify" not in factors:
+        factors.append("too_fast_verify")
 
     # R9
     automation_signals = compute_automation_signals(env_flags, factors)

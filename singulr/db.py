@@ -151,6 +151,7 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS social_analyzed_at TIMESTAMPTZ",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS verify_challenge_secret VARCHAR(128)",
             "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS bound_visitor_id VARCHAR(128)",
+            "ALTER TABLE tokens ADD COLUMN IF NOT EXISTS first_precheck_at TIMESTAMPTZ",
             "ALTER TABLE chat_roles ADD COLUMN IF NOT EXISTS attached_channel_id BIGINT",
             "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS fingerprint_hash VARCHAR(66)",
             "ALTER TABLE ip_sessions ADD COLUMN IF NOT EXISTS shared BOOLEAN DEFAULT TRUE",
@@ -311,6 +312,8 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN verify_challenge_secret VARCHAR(128)"))
     if token_cols and "bound_visitor_id" not in token_cols:
         await conn.execute(text("ALTER TABLE tokens ADD COLUMN bound_visitor_id VARCHAR(128)"))
+    if token_cols and "first_precheck_at" not in token_cols:
+        await conn.execute(text("ALTER TABLE tokens ADD COLUMN first_precheck_at DATETIME"))
 
     # --- Indexes for the daily clean-up (services/retention.py) ------------------
     await _create_cleanup_indexes(conn)
@@ -324,8 +327,14 @@ _CLEANUP_INDEXES = (
 )
 
 
+_RHYTHM_POOL_INDEX = (
+    "CREATE INDEX IF NOT EXISTS ix_profiles_rhythm_pool "
+    "ON profiles(channel_id, status, device_type, created_at)"
+)
+
+
 async def _create_cleanup_indexes(conn) -> None:
     from sqlalchemy import text
 
-    for statement in _CLEANUP_INDEXES:
+    for statement in (*_CLEANUP_INDEXES, _RHYTHM_POOL_INDEX):
         await conn.execute(text(statement))
