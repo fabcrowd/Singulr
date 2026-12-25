@@ -136,3 +136,29 @@ async def test_a_warning_forgotten_in_a_restart_removes_nothing(app_db) -> None:
 
     assert await _get(CHAT_A) is not None, text
     assert "Nothing was removed" in text and "Alpha" in text and fresh
+
+
+# --- Approve on a banned account says what would lift the ban ---------------------
+
+
+@pytest.mark.parametrize("prefix", ["approve", "letin"])
+@pytest.mark.parametrize(
+    "banning", [(0,), (CHANNEL_B,), (CHANNEL_A, 0)], ids=["operator", "trusted", "own+operator"]
+)
+async def test_approve_does_not_send_the_admin_to_a_list_that_cannot_help(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, prefix: str, banning: tuple[int, ...]
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL_B))
+    get_settings.cache_clear()
+    await test_review_findings._add(db, _profile(BANNED, status="held"))
+    for chat_id in banning:
+        await record_ban(db, telegram_user_id=BANNED, channel_id=chat_id)
+    app = _admin_app("kicked" if CHANNEL_A in banning else "left")
+    update, context = test_review_findings._query(f"{prefix}_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
+
+    await handlers.on_callback(update, context)
+
+    [reply] = _replies(update)
+    app.bot.approve_chat_join_request.assert_not_awaited()
+    assert "Removed users" not in reply and "tap Approve again" not in reply, reply
+    assert "operator" in reply and "/appeal" in reply, reply
