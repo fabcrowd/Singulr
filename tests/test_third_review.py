@@ -576,8 +576,11 @@ async def test_joiner_does_not_wait_for_a_queued_alert(
 # --- 9: a Telegram unban lifts the primary chat's old bans ---------------------
 
 
-@pytest.mark.parametrize("old_chat", [None, 0])
-async def test_telegram_unban_lifts_bans_without_a_chat(db: AsyncSession, old_chat) -> None:
+# Channel id 0 is the operator's ban, which a chat admin cannot lift.
+@pytest.mark.parametrize(("old_chat", "status"), [(None, "overturned"), (0, "active")])
+async def test_telegram_unban_lifts_bans_without_a_chat(
+    db: AsyncSession, old_chat, status
+) -> None:
     await _add(
         db,
         Ban(telegram_user_id=BANNED, channel_id=old_chat, fingerprint_hash=FP, status="active"),
@@ -585,8 +588,8 @@ async def test_telegram_unban_lifts_bans_without_a_chat(db: AsyncSession, old_ch
     app = _app()
     await handlers.on_chat_member(_member_update(ChatMemberBanned, ChatMemberLeft), _context(app))
     await handlers.on_join_request(_join_request(BANNED), _context(app))
-    assert [ban.status for ban in await _bans(db)] == ["overturned"]
-    app.bot.decline_chat_join_request.assert_not_awaited()
+    assert [ban.status for ban in await _bans(db)][0] == status
+    assert app.bot.decline_chat_join_request.await_count == (status == "active")
 
 
 async def test_unban_elsewhere_leaves_the_old_bans(db: AsyncSession) -> None:
