@@ -749,9 +749,19 @@ function spanMs(events) {
   return events.length ? events[events.length - 1].up - events[0].down : 0;
 }
 
+/** True when the server would read these input timings as constant (its R9c floors). */
+function isConstant(events) {
+  const gaps = events.slice(1).map((e) => e.flight);
+  if (gaps.length < 3) return false;
+  const mean = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
+  const variance = gaps.reduce((sum, gap) => sum + (gap - mean) ** 2, 0) / gaps.length;
+  return Math.sqrt(variance) / mean < (gaps.length >= 10 ? 0.12 : 0.08);
+}
+
 /** The input events with their clock started when the box was tapped. */
 function sinceFocus(events) {
-  if (focusTime === null || !events.length) return events;
+  // The wait in front would be one outlier that makes constant timing look varied.
+  if (focusTime === null || !events.length || isConstant(events)) return events;
   const wait = events[0].down + startTime - focusTime;
   if (wait <= 0 || wait + spanMs(events) < MIN_TYPING_MS) return events;
   const shifted = events.map((e) => ({ ...e, down: e.down + wait, up: e.up + wait }));

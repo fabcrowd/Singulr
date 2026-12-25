@@ -97,6 +97,23 @@ def test_a_scripted_instant_entry_is_still_too_fast(fill_first, open_page) -> No
     assert "too_fast_verify" in _factors(tab.submits[-1])
 
 
+def test_pieces_entered_at_a_constant_interval_are_still_constant_timing(open_page) -> None:  # noqa: F811
+    tab = open_page()
+    tab.wait_for_form()
+    tab.page.click("#typed")
+    tab.page.wait_for_timeout(3_200)  # one long wait must not hide the even timing after it
+    words = VERIFICATION_SENTENCE.split(" ")
+    size = -(-len(words) // 8)
+    for start in range(0, len(words), size):
+        piece = " ".join(words[start : start + size])
+        tab.page.keyboard.insert_text(piece + (" " if start + size < len(words) else ""))
+        tab.page.wait_for_timeout(250)  # long enough that timer jitter stays under the floor
+
+    tab.press_continue()
+
+    assert "synthetic_keystroke" in _factors(tab.submits[-1])
+
+
 def test_a_paste_is_still_refused(open_page) -> None:  # noqa: F811
     tab = open_page()
     tab.wait_for_form()
