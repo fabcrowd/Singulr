@@ -25,6 +25,9 @@ from singulr.services.rate_limit import reset_verify_limiter
 from singulr.services.join_velocity import reset_join_velocity_tracker
 from singulr.services.telegram_actions import reset_private_alert_limits
 
+# Autouse in every test: it fails one that calls outside during a database write.
+from tests.outside_calls import outside_calls  # noqa: F401
+
 
 @pytest.fixture(autouse=True)
 def _clear_private_alert_limits() -> None:
