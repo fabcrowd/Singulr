@@ -179,3 +179,25 @@ async def test_alerts_that_still_reach_the_group_are_not_reported_lost(app_db, c
     told = await _tap(f"chatsetup_log_{STAFF}")
 
     assert told == ["Staff now keeps the record for Alpha."]
+
+
+# --- the administrator who taps Protect is the installer ------------------------
+
+
+async def test_protect_makes_the_tapping_admin_the_installer(app_db, chats) -> None:
+    await _add(_row(CHAT_A, "pending", "Alpha", by=ADDER))
+    bot = _admin_bot()
+    bot.get_chat_member = AsyncMock(
+        return_value=MagicMock(
+            status="administrator", can_invite_users=True, can_restrict_members=True
+        )
+    )
+    bot.create_chat_invite_link = AsyncMock(return_value=MagicMock(invite_link="L"))
+    bot.get_chat = AsyncMock(return_value=MagicMock(username=None))
+
+    await chat_setup.on_chat_setup_callback(
+        _query(f"chatsetup_channel_{CHAT_A}", bot), MagicMock(bot=bot)
+    )
+
+    row = await _get(CHAT_A)
+    assert (row.role, row.assigned_by) == ("channel", ADMIN)

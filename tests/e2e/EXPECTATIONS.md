@@ -170,3 +170,4 @@ Further rules:
 | X25 | An admin taps Skip on the setup message and then another button on the same message | the chat is stored with its title and type as Telegram gives them now; when Telegram cannot be read, nothing is stored and the admin is asked to tap again |
 | X26 | `/reset` cannot remove one of the admin's installs (the admin check fails at that moment) | only the removed chats are listed as reset; each other chat is named as not removed, with "send /reset again", and keeps its setup |
 | X27 | An admin taps Alerts group and then Log chat for the same chat, or the other way round | the chat takes the new role, and the reply says it no longer does the old job; for alerts that now have no chat, that they come to the admin in private |
+| X28 | A person who is not an administrator added the bot, and an administrator taps Protect this chat | the administrator who tapped is the installer: the removal notice and the missing-rights messages go to them |

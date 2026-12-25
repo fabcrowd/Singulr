@@ -1025,6 +1025,8 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                 return
             row.role = ROLE_CHANNEL
             row.attached_channel_id = None
+            # Whoever added the bot may not administer the chat; this person just passed the check.
+            row.assigned_by = query.from_user.id
             await session.commit()
             apply_role_to_settings(ROLE_CHANNEL, chat_id)
             if query.message:
