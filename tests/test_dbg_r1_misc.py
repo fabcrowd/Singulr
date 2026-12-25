@@ -19,7 +19,7 @@ from singulr.services import retention, waiting
 from singulr.services.bans import record_ban
 from singulr.services.matching import Decision, active_account_ban
 from singulr.services.waiting import NOT_REMOVED
-from tests import test_review_findings
+from tests import test_load_pool_hold, test_review_findings
 from tests.test_ban_scoping import (
     BANNED,
     CHANNEL_A,
@@ -30,11 +30,12 @@ from tests.test_ban_scoping import (
     _SessionContext,
 )
 from tests.test_e2e_findings import _appeal, _decide
-from tests.test_load_pool_hold import JOINER, _ban, _checked, _engine_says, world  # noqa: F401
+from tests.test_load_pool_hold import JOINER, _ban, _checked
 from tests.test_review_findings import ADMIN_A, ADMIN_B, _app, _channel, _sent
 from tests.test_waiting import _wait_row
 
 db = test_review_findings.db
+world = test_load_pool_hold.world
 
 
 # --- a hand-off while the configured bot is not running ---------------------------
