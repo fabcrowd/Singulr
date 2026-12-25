@@ -28,7 +28,11 @@ from singulr.config import get_settings
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.services.chat_migration import current_chat_id, hold_question, release_question
 from singulr.services.markers import owe_link, owed_link_recipient, take_owed_link
-from singulr.services.telegram_actions import tell_in_private
+from singulr.services.telegram_actions import (
+    resolve_admin_ops_chat_id,
+    resolve_log_chat_id,
+    tell_in_private,
+)
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
 
@@ -892,8 +896,14 @@ def _attached_text(role: str, channel: ChatRole, title: str) -> str:
 
 async def _attach_support_chat(
     session: AsyncSession, row: ChatRole, role: str, channel_id: int
-) -> None:
-    """Attach an ops/log chat to a protected channel, displacing any previous holder."""
+) -> tuple[str, int] | None:
+    """Attach an ops/log chat to a protected channel, displacing any previous holder.
+
+    A chat holds one role: returns the (role, channel id) it gives up for another role.
+    """
+    given_up = None
+    if row.role in (ROLE_OPS, ROLE_LOG) and row.role != role and row.attached_channel_id:
+        given_up = (row.role, row.attached_channel_id)
     others = (
         await session.scalars(
             select(ChatRole).where(
@@ -907,6 +917,26 @@ async def _attach_support_chat(
         await session.delete(other)
     row.role = role
     row.attached_channel_id = channel_id
+    return given_up
+
+
+async def _given_up_note(given_up: tuple[str, int] | None, chat_id: int, title: str) -> str:
+    """What a chat no longer does since it took its new role; empty when nothing stopped."""
+    if not given_up:
+        return ""
+    role, channel_id = given_up
+    resolve = resolve_admin_ops_chat_id if role == ROLE_OPS else resolve_log_chat_id
+    now = await resolve(channel_id)
+    # The primary chat's configured fallback can still name this chat.
+    if now == chat_id:
+        return ""
+    async with SessionLocal() as session:
+        channel = await session.get(ChatRole, channel_id)
+    protected = (channel.title if channel else None) or str(channel_id)
+    if role == ROLE_LOG:
+        return f"\n\n{title} no longer keeps the record for {protected}."
+    instead = "." if now else ": they now come to you in private."
+    return f"\n\nAlerts for {protected} no longer go to {title}{instead}"
 
 
 def _channel_pick_keyboard(role: str, chat_id: int, channels: list[ChatRole]) -> InlineKeyboardMarkup:
@@ -1026,11 +1056,12 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         channel = channels[0]
-        await _attach_support_chat(session, row, role, channel.chat_id)
+        given_up = await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel.chat_id)
         if query.message:
-            await query.message.reply_text(_attached_text(role, channel, title))
+            note = await _given_up_note(given_up, chat_id, title)
+            await query.message.reply_text(_attached_text(role, channel, title) + note)
 
 
 async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1069,12 +1100,13 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             if query.message:
                 await query.message.reply_text(_PROTECTED_STAYS_TEXT)
             return
-        await _attach_support_chat(session, row, role, channel_id)
+        given_up = await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel_id)
         if query.message:
-            await query.message.reply_text(_attached_text(role, channel, title))
+            note = await _given_up_note(given_up, chat_id, title)
+            await query.message.reply_text(_attached_text(role, channel, title) + note)
 
 
 def _channel_display_name(channel: ChatRole, *, duplicate_titles: set[str]) -> str:

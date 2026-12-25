@@ -106,3 +106,76 @@ async def test_reset_that_removed_nothing_does_not_say_complete(app_db) -> None:
     assert "reset complete" not in text and "already cleared" not in text, text
     assert "I could not remove" in text and "Alpha" in text
     assert await _get(CHAT_A) is not None
+
+
+# --- moving a chat from one job to the other ------------------------------------
+
+
+@pytest.fixture
+def chats(monkeypatch):
+    """No configured primary chat and no global alerts or log chat."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "channel_id", 0)
+    monkeypatch.setattr(settings, "admin_ops_chat_id", 0)
+    monkeypatch.setattr(settings, "log_channel_id", 0)
+    return settings
+
+
+async def _tap(data: str) -> list[str]:
+    bot = _admin_bot()
+    update = _query(data, bot)
+    handler = (
+        chat_setup.on_chat_attach_callback
+        if data.startswith("chatattach_")
+        else chat_setup.on_chat_setup_callback
+    )
+    await handler(update, MagicMock(bot=bot))
+    return [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
+
+
+async def test_log_after_alerts_says_alerts_moved(app_db, chats) -> None:
+    await _add(_row(CHAT_A, "channel", "Alpha"), _row(STAFF, "pending", "Staff"))
+
+    await _tap(f"chatsetup_ops_{STAFF}")
+    told = await _tap(f"chatsetup_log_{STAFF}")
+
+    assert told == [
+        "Staff now keeps the record for Alpha.\n\n"
+        "Alerts for Alpha no longer go to Staff: they now come to you in private."
+    ]
+
+
+async def test_alerts_after_log_says_the_record_stopped(app_db, chats) -> None:
+    await _add(_row(CHAT_A, "channel", "Alpha"), _row(STAFF, "pending", "Staff"))
+
+    await _tap(f"chatsetup_log_{STAFF}")
+    told = await _tap(f"chatsetup_ops_{STAFF}")
+
+    assert told == [
+        "Alerts for Alpha now go to Staff.\n\nStaff no longer keeps the record for Alpha."
+    ]
+
+
+async def test_the_channel_pick_names_the_chat_that_loses_its_alerts(app_db, chats) -> None:
+    await _add(
+        _row(CHAT_A, "channel", "Alpha"),
+        _row(CHAT_B, "channel", "Bravo"),
+        _row(STAFF, "ops", "Staff", attached=CHAT_A),
+    )
+
+    told = await _tap(f"chatattach_log_{STAFF}_{CHAT_B}")
+
+    assert told == [
+        "Staff now keeps the record for Bravo.\n\n"
+        "Alerts for Alpha no longer go to Staff: they now come to you in private."
+    ]
+
+
+async def test_alerts_that_still_reach_the_group_are_not_reported_lost(app_db, chats) -> None:
+    chats.channel_id = CHAT_A
+    chats.admin_ops_chat_id = STAFF
+    await _add(_row(CHAT_A, "channel", "Alpha"), _row(STAFF, "ops", "Staff", attached=CHAT_A))
+
+    told = await _tap(f"chatsetup_log_{STAFF}")
+
+    assert told == ["Staff now keeps the record for Alpha."]
