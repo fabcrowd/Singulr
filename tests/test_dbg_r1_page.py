@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,16 @@ BASE = "http://page.test"
 TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
 LIBRARY = """window.FingerprintJS = { load: async () => ({ get: async () =>
   ({ visitorId: "library-id", requestId: null, confidence: { score: 0.9 } }) }) };"""
+GENERIC_FAILURE = "Verification failed. Reload this page and try again."
+# Every plain-text refusal in the verify routes, with the status it comes with.
+SERVER_CODES = sorted(
+    set(
+        re.findall(
+            r'status_code=(\d+), detail="(\w+)"',
+            (REPO / "singulr" / "api" / "verify.py").read_text(encoding="utf-8"),
+        )
+    )
+)
 
 
 @pytest.fixture(scope="module")
@@ -145,3 +156,31 @@ def test_page_still_uses_a_fingerprint_script_that_arrives_late(open_page) -> No
     tab.wait_for_form()
 
     assert tab.prechecks[-1]["visitor_id"] == "library-id"
+
+
+@pytest.mark.parametrize(("status", "code"), SERVER_CODES)
+def test_a_refused_submit_is_explained_in_words(status, code, open_page) -> None:
+    tab = open_page(refusal=(int(status), code))
+    tab.wait_for_form()
+    tab.type(VERIFICATION_SENTENCE)
+
+    hint = tab.press_continue()
+
+    assert code not in hint
+    assert hint.endswith(".") and hint != GENERIC_FAILURE
+
+
+def test_an_out_of_date_page_says_to_reload(open_page) -> None:
+    tab = open_page(refusal=(400, "challenge_invalid"))
+    tab.wait_for_form()
+    tab.type(VERIFICATION_SENTENCE)
+
+    assert "Reload this page" in tab.press_continue()
+
+
+def test_a_second_browser_is_told_to_go_back_to_the_first(open_page) -> None:
+    tab = open_page(precheck_refusal=(400, "visitor_id_mismatch"))
+
+    tab.page.wait_for_selector("#error:not(.hidden)")
+
+    assert "first opened in another browser" in tab.page.text_content("#error-text")
