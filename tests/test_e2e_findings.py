@@ -67,6 +67,7 @@ def _private(user_id: int, app: MagicMock) -> tuple[MagicMock, MagicMock]:
     update.effective_user.first_name = "Sam"
     update.effective_user.last_name = None
     update.effective_user.username = "sam"
+    update.effective_user.language_code = "en"
     update.message.reply_text = AsyncMock()
     return update, _context(app)
 

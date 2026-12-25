@@ -340,19 +340,39 @@ async def _mark_missed_departure(channel_id: int, user_id: int) -> None:
         await session.commit()
 
 
-async def _send_verify_link(message, user_id: int, channel_id: int) -> None:
+async def _join_facts(app: Application, user, channel_id: int) -> dict:
+    """What a link records about the account, for the profile check and the admin cards."""
+    title = await get_channel_title(app, channel_id)
+    display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
+    has_profile_photo: bool | None = None
+    try:
+        photos = await app.bot.get_user_profile_photos(user.id, limit=1)
+        has_profile_photo = photos.total_count > 0
+    except Exception as exc:  # noqa: BLE001 — enrichment must not block joining
+        logger.info("Could not inspect profile photo for %s: %s", user.id, exc)
+    return {
+        "join_username": user.username,
+        "join_display_name": display_name or None,
+        "join_language_code": user.language_code,
+        "join_has_profile_photo": has_profile_photo,
+        "join_channel_title": title,
+    }
+
+
+async def _send_verify_link(app: Application, message, user, channel_id: int) -> None:
     """Create a verification token and reply with the verify URL."""
     settings = get_settings()
+    facts = await _join_facts(app, user, channel_id)
     try:
         async with SessionLocal() as session:
-            token = await create_token(session, user_id, channel_id)
+            token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as exc:
         await message.reply_text(_rate_limit_text(exc.retry_at))
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
     # The link got through, so an earlier "no link" wait is over.
-    await remove_waiting(channel_id, user_id)
+    await remove_waiting(channel_id, user.id)
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -390,7 +410,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             reply_markup=keyboard,
         )
         return
-    await _send_verify_link(update.message, update.effective_user.id, options[0][0])
+    await _send_verify_link(
+        context.application, update.message, update.effective_user, options[0][0]
+    )
 
 
 async def _own_verification_chats(user_id: int) -> set[int]:
@@ -429,7 +451,7 @@ async def on_verify_channel_callback(update: Update, context: ContextTypes.DEFAU
     if channel_id not in await _own_verification_chats(query.from_user.id):
         await query.message.reply_text(NOTHING_WAITING_TEXT)
         return
-    await _send_verify_link(query.message, query.from_user.id, channel_id)
+    await _send_verify_link(context.application, query.message, query.from_user, channel_id)
 
 
 def _is_bot_admin(user_id: int) -> bool:
@@ -782,16 +804,8 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _queue_stale_request(context.application, channel_id, user)
         return
 
-    title = await get_channel_title(context.application, channel_id)
-    display_name = " ".join(part for part in (user.first_name, user.last_name) if part)
-    has_profile_photo: bool | None = None
-    try:
-        photos = await context.application.bot.get_user_profile_photos(
-            user.id, limit=1
-        )
-        has_profile_photo = photos.total_count > 0
-    except Exception as exc:  # noqa: BLE001 — enrichment must not block joining
-        logger.info("Could not inspect profile photo for %s: %s", user.id, exc)
+    facts = await _join_facts(context.application, user, channel_id)
+    title = facts["join_channel_title"]
 
     velocity = record_join_request(channel_id)
     if velocity.burst_started:
@@ -808,16 +822,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     try:
         async with SessionLocal() as session:
-            token = await create_token(
-                session,
-                user.id,
-                channel_id,
-                join_username=user.username,
-                join_display_name=display_name or None,
-                join_language_code=user.language_code,
-                join_has_profile_photo=has_profile_photo,
-                join_channel_title=title,
-            )
+            token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as limit:
         try:
             await context.application.bot.send_message(
