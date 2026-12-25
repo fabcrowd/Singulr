@@ -15,6 +15,7 @@ from singulr.db import get_session
 from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import AppealClearance, Ban, IPSession
 from singulr.services import social_external
+from singulr.services.chain_reconcile import reconcile_chain_writes
 from singulr.services.channel_policy import upsert_channel_security_settings
 from singulr.services.hashing import hash_fingerprint, hash_ip
 from singulr.services.reinstatement import local_unban
@@ -186,3 +187,35 @@ async def test_unban_sends_the_overturn_after_saving_and_without_the_write_lock(
     assert (first.chain_tx, first.chain_overturn_pending) == (
         (sent, False) if sent else ("0xrecord", True)
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["0xoverturn", None], ids=["sent", "not_sent"])
+async def test_sweep_during_the_unban_send_does_not_send_the_overturn_again(
+    file_db,  # noqa: F811
+    sent: str | None,
+) -> None:
+    async with file_db() as session:
+        session.add(_chain_ban())
+        await session.commit()
+    calls = []
+    chain = AsyncMock()
+    chain.writes_available = True
+
+    async def overturn(fingerprint_hash, ban_index, channel_id=None):
+        calls.append(fingerprint_hash)
+        if len(calls) == 1:
+            async with file_db() as sweep:
+                await reconcile_chain_writes(sweep, chain)
+        return sent
+
+    chain.overturn_ban = AsyncMock(side_effect=overturn)
+
+    async with file_db() as session:
+        await local_unban(session, chain, telegram_user_id=7)
+
+    assert len(calls) == 1
+    # Once that send is over, one that failed is the sweep's to send.
+    async with file_db() as session:
+        await reconcile_chain_writes(session, chain)
+    assert len(calls) == (1 if sent else 2)
