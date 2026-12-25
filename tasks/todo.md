@@ -23,6 +23,35 @@ Bound: four cycles (measure, change, review, merge). The work stops after four c
 
 Audit of this goal before the start (independent reviewer): REVISE; its points are worked into the lines above. Known limits it named, accepted: a carrier that changes a phone's whole IPv6 /64 still breaks the network rules; old full-address hashes of IPv6 bans cannot be converted, so bans are matched by both the prefix hash and the old full hash.
 
+## Goal 2 status (2026-12-24, branch `detection-tuning`, pull request 4)
+
+End state, line by line:
+
+1. **Debug.** Done. All 18 findings below are fixed or decided, each with a test.
+2. **Enhance.** Done, measured by `scripts\balance.ps1` at balanced: IPv6 return denied (4 of 4); another browser on the banned machine held at 1, 10 and 25 days (4 of 4 each); fingerprint script blocked held or denied (8 of 8); a replayed typing sample held from the second account on (4 of 5 per kind, the first is judged on its own); original 72 legitimate joiners 64 no action, 2 with a note, 6 held, 0 denied. New legitimate personas: the ones that share both the address and the device with a banned person are held or denied (identical office computer, sibling on the family computer, identical phone on the carrier address or in one /64); the others get in. One exception stated as a cost: 1 of 4 strangers on a banned address in a community of 8 is held by a false typing link (measured rate 1 to 2.5 in 100).
+3. **Tune.** Done. `scripts\rhythm_eval.ps1`: the new typing link replaces the old rule for desktop samples with hold times at every community size and for all samples with 5 to 19 members; the old rule stays for phones and samples without hold times at 20 members and up, where neither written condition was met. Script threshold 0.12 from 10 gaps, 0.08 below: zero recorded humans flagged.
+4. **Fringe cases.** Done, each with a test (`tests/test_verify_hardening2.py`, `tests/test_review10.py`, `tests/test_device_profile.py`).
+5. **Speed.** Partly met. `scripts\bench.ps1 --label final --compare baseline.json`, Postgres, 95th percentile: banned address with typing 127.3 ms to 50.6 ms (target 64: met). Not met: "no kind above baseline". HTTP submit went from 27.4 ms to 42.1 ms because the copied-sample check reads up to 100 samples and compares each in two ways; kinds (b) and (d) are about 1 ms above baseline (one added statement for remembered browser tokens).
+6. **Gates.** `pytest -q`: 1687 passed. Ruff: clean. `scripts\verify.ps1`: ALL CHECKS PASSED (at `c65c206`). `scripts\e2e.ps1`: `E2E: PASS`, 237 rows (at `d7d8fa9`; later commits are covered by CI on the pull request). Postgres upgrade check: passed (helper run, spot-checked). Cold reviews: three rounds of REVISE, each reproduced finding fixed or written down as a limit (see below); the fourth round, on `5278dad`, is ACCEPT.
+
+Decisions taken without asking (owner rule: never ask):
+- A further ban record of an already banned account keeps its fingerprint, address and browser token as before this branch, but never a device profile.
+- No address is added to or changed on an active ban record.
+- Device profile limited to seven values that a capture of three browser engines showed to be equal on one machine.
+- Typing thresholds designed for a 2% false rate on the tuning people.
+- The copied-sample rule holds at every preset and is not chased further: it stops a lazy replay only.
+- R3b: fingerprint plus address of a ban holds instead of denies when members share the fingerprint (strict still denies).
+- The time zone and GPU names in the committed browser capture were replaced with neutral values because the repository is public.
+
+Known limits (also in `docs/BALANCE.md`, "What it costs"):
+- The copied-sample rule compares position by position: one event added or removed, or larger random changes, get past it. A denied attempt stores no sample.
+- An operator or trusted-chat ban counts as the account's first ban, so a later ban by this chat stores no device profile; if the other ban is lifted, R5b does not cover this one.
+- An identity-linked account's newer sample in this community can become "the ban's newest sample" for the typing link.
+- A dropped duplicate ban's own browser token column is not handed over in a chat move (pinned by an existing test); remembered tokens are.
+- A banned account that is declined without a link teaches no new browser token.
+- The Postgres upgrade check used a tiny data set: index build time at production size was not measured.
+- Typing numbers rest on the CMU data: one practiced password on one keyboard.
+
 ## Goal 2 findings (kept as they come in)
 
 - [x] IPv6 hashed whole: `singulr/services/hashing.py:29`, used by `singulr/api/verify.py:530,650`. Fixed in b36bcd7.

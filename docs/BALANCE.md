@@ -171,7 +171,7 @@ before, 42 ms after (the copy check reads up to 100 recent samples and compares 
   for 30 days in that one community** (R5b). Before, they were noted for 7 days. A banned account cannot add
   a device profile to its ban afterwards, so it cannot extend this to other networks. A ban made
   in Telegram's own interface, which the bot only learns about, uses the device values stored when that account
-  verified here; an account that never verified here has none, and another browser on that person's machine is
+  last opened the verify page here; an account that never opened it here has none, and another browser on that person's machine is
   then noted for 7 days as before, not held.
 - **A scripted client that invents all its telemetry, with a new account and a new network, is not covered**
   (rung E11). Every signal the page sends comes from the client.
