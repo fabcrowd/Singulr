@@ -13,7 +13,7 @@ from singulr.bot.appeals import on_appeal_callback
 from singulr.bot.handlers import on_chat_member
 from singulr.config import get_settings
 from singulr.models import AppealRecord, Ban
-from singulr.services.reinstatement import create_appeal
+from singulr.services.reinstatement import create_appeal, local_unban
 
 CHAT = -1001000000001
 OTHER = -1001000000002
@@ -95,6 +95,18 @@ async def test_a_telegram_unban_leaves_the_operator_ban(app_db):
     )
 
     assert await _statuses() == [(0, "active"), (CHAT, "overturned"), (None, "overturned")]
+
+
+@pytest.mark.asyncio
+async def test_unban_by_id_lifts_the_accounts_other_devices_from_that_source(app_db):
+    first, _, _ = await _add_bans(CHAT, CHAT, OTHER)
+    chain = MagicMock()
+
+    async with db.SessionLocal() as session:
+        lifted = await local_unban(session, chain, ban_id=first)
+
+    assert lifted.id == first
+    assert await _statuses() == [(CHAT, "overturned"), (CHAT, "overturned"), (OTHER, "active")]
 
 
 @pytest.mark.asyncio
