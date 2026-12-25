@@ -123,3 +123,27 @@ async def test_a_group_linked_after_the_first_lookup_is_watched(
 
     async with SessionLocal() as session:
         assert await session.scalar(select(func.count()).select_from(MessageLog)) == 1
+
+
+async def test_an_edited_message_is_not_counted_again(
+    two_chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BOT_TOKEN", "123456:" + "A" * 35)
+    get_settings.cache_clear()
+    app = handlers.build_bot_application()
+    handler = next(
+        h
+        for group in app.handlers.values()
+        for h in group
+        if getattr(h, "callback", None) is handlers.on_channel_message
+    )
+    context = _context()
+
+    edits = [_update(CHANNEL_B, text, edited=True) for text in _TEXTS[1:]]
+    for update in [_update(CHANNEL_B, _TEXTS[0]), *edits]:
+        if handler.check_update(update):
+            await handler.callback(update, context)
+
+    async with SessionLocal() as session:
+        assert (await session.get(StylometryProfile, WRITER)).message_count == 1
+        assert await session.scalar(select(func.count()).select_from(MessageLog)) == 1

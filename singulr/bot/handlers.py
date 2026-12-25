@@ -1750,7 +1750,11 @@ def build_bot_application() -> Application:
     )
     app.add_handler(
         MessageHandler(
-            (filters.ChatType.CHANNEL | filters.ChatType.GROUPS) & filters.TEXT & ~filters.COMMAND,
+            (filters.ChatType.CHANNEL | filters.ChatType.GROUPS)
+            & filters.TEXT
+            & ~filters.COMMAND
+            # An edit is the same message again.
+            & (filters.UpdateType.MESSAGE | filters.UpdateType.CHANNEL_POST),
             on_channel_message,
         ),
         group=1,

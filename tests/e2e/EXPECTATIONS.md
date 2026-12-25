@@ -93,6 +93,7 @@ Further rules:
 - The writing profile the watcher compares is the average over all of an account's messages, each counted once.
 - The watcher judges a writer who has no record in any chat in the chats they wrote in: they are compared only with the bans those chats can see, and a match is told to that chat's admins. A message in a linked discussion group counts for its channel.
 - A discussion group that is linked to a protected channel, or replaced, while the bot runs is watched within 5 minutes, without a restart.
+- An edit of a message is not another message: the watcher neither counts nor profiles it.
 - A confirmation to the admin that Telegram refuses or loses after Deny & Ban or Ban does not stop what follows: a person who could not be removed stays listed, and the linked accounts are still listed.
 - An approval that reports a failure is checked against the chat: the membership is read again, with a retry when the network fails. If Telegram shows the person in the chat, they are admitted (only the reply was lost).
 - View Profile always answers. The ban history on a card lists this community's 10 newest bans for that fingerprint and counts the older ones ("and X more"), and a reply that is still longer than Telegram accepts is cut.
