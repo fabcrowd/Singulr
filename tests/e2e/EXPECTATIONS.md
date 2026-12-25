@@ -43,7 +43,8 @@ API with invented values, a new account and a new address is not covered, and th
 |---|-----------|------|----------|--------|
 | R1 | The account is banned in this community | DENY | DENY | DENY |
 | R2 | The browser's device token belongs to a ban of this community | DENY | DENY | DENY |
-| R3 | Fingerprint of a ban and the IP address of the same ban | DENY | DENY | DENY |
+| R3 | Fingerprint of a ban and the IP address of the same ban, and no admitted member of this community shares that fingerprint | DENY | DENY | DENY |
+| R3b | Fingerprint of a ban and the IP address of the same ban, and at least one admitted member of this community (not the banned account) shares that fingerprint. Phones of one model give the same fingerprint and a carrier puts many of them behind one address, so these two values cannot tell such a stranger from the banned person; an admin decides | HOLD | HOLD | DENY |
 | R4a | Fingerprint of a ban only, and no admitted member shares that fingerprint | ADMIT+NOTE | HOLD | HOLD |
 | R4b | Fingerprint of a ban only, and at least one admitted member of this community (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
 | R5 | IP address of a ban of this community only | ADMIT; the score can add a note, never a hold | ADMIT+NOTE when the ban is at most 7 days old, else by score | HOLD when the ban is at most 7 days old, else by score |
@@ -98,7 +99,7 @@ Further rules:
 | L10 | Second try after an expired link or a typo; a fourth link in one day | ADMIT; the fourth request gets a clear message with the time to wait, or a link |
 | L11 | One person joining two protected chats on one day | ADMIT in both; one link does not cancel the other |
 | L12 | Names that merely contain "mod", "admin", "support" (Modi, Raymond, Adminov) | ADMIT |
-| L13 | Same IP as a banned person, own device | ADMIT+NOTE when the ban is at most 7 days old (a note asks nothing of the admins), ADMIT after that; while the ban is at most 30 days old other weak signs can still add up to a note (R5 "by score"), never to a hold on their own |
+| L13 | Same IP as a banned person, own device | ADMIT+NOTE when the ban is at most 7 days old (a note asks nothing of the admins), ADMIT after that; while the ban is at most 30 days old other weak signs can still add up to a note (R5 "by score"), never to a hold on their own. A typing link to that ban is not a weak sign: with it the score reaches a hold, which on recorded and simulated typists happens to about 1 to 2.5 of 100 such strangers |
 | L14 | Desktop Safari or Firefox with one language | ADMIT |
 | L15 | Sixty joiners in five minutes | ADMIT for each; one burst notice |
 
