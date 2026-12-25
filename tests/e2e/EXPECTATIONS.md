@@ -169,7 +169,7 @@ Further rules:
 | X11 | Another user's link opened by a third person | decision applies to the link's owner; the opener's banned device still gives DENY |
 | X12 | A non-admin presses admin buttons (Approve, Deny & Ban, retry, setup) | refused with a short answer, nothing changes |
 | X13 | Callback data forged for another community's chat | refused, nothing changes |
-| X14 | Admin API and `/api/internal/ban` without the key | 401 or 403 |
+| X14 | Admin API and `/api/internal/ban` without the key | 401 or 403; a key with characters outside ASCII that does not match gets 401, never 500 |
 | X15 | Community A's admin attaches A's bot setup to community B's alerts chat or channel | refused unless that admin is an admin of B's chat |
 | X16 | Community A bans someone; that person joins community B | R10: never a bare DENY in B |
 | X17 | A stranger sends `/start` or `/verify` to the bot | no list of other communities' chats; no admin alert |

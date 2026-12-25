@@ -54,3 +54,22 @@ def test_an_unknown_mode_stops_the_start(
 
     with pytest.raises(ValidationError, match=variable):
         get_settings()
+
+
+@pytest.mark.parametrize(
+    ("configured", "sent"),
+    [
+        ("a-long-random-key", b"cl\xe9"),
+        ("a-long-random-k\xe9y", b"wrong"),
+        ("a-long-random-k\xe9y", "a-long-random-k\xe9y".encode()),
+    ],
+)
+async def test_a_non_ascii_admin_key_is_refused_not_an_error(
+    api_client, monkeypatch: pytest.MonkeyPatch, configured: str, sent: bytes
+) -> None:
+    monkeypatch.setenv("ADMIN_API_KEY", configured)
+    get_settings.cache_clear()
+
+    response = await api_client.get("/api/admin/bans", headers={"X-Admin-Key": sent})
+
+    assert response.status_code == 401

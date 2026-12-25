@@ -18,5 +18,6 @@ def require_admin_key(x_admin_key: str | None = Header(default=None)) -> None:
             status_code=503,
             detail="admin_api_disabled: set ADMIN_API_KEY to a long random value and restart",
         )
-    if not x_admin_key or not secrets.compare_digest(x_admin_key, expected):
+    # Bytes: compare_digest raises on text with non-ASCII characters.
+    if not x_admin_key or not secrets.compare_digest(x_admin_key.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=401, detail="unauthorized")
