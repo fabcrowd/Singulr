@@ -46,7 +46,7 @@ def load_blocklist(path: str | Path) -> dict[int, BlocklistEntry]:
                     category=str(item.get("category", "other")),
                     reason=str(item.get("reason", "")),
                 )
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 logger.error("blocklist %s: entry %s is skipped (%r)", file_path, number, exc)
         if items and not entries:
             raise ValueError("no entry can be read")

@@ -141,7 +141,9 @@ async def test_blocklist_with_byte_order_mark_is_read(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "bad", [{"telegram_user_id": "@x"}, {"category": "other"}, "555"], ids=["text", "no_id", "str"]
+    "bad",
+    [{"telegram_user_id": "@x"}, {"category": "other"}, "555", {"telegram_user_id": float("inf")}],
+    ids=["text", "no_id", "str", "out_of_range"],
 )
 async def test_one_bad_entry_does_not_disable_the_rest(
     db_session: AsyncSession,
