@@ -61,7 +61,7 @@ def test_an_unknown_mode_stops_the_start(
     [
         ("a-long-random-key", b"cl\xe9"),
         ("a-long-random-k\xe9y", b"wrong"),
-        ("a-long-random-k\xe9y", "a-long-random-k\xe9y".encode()),
+        ("a-long-random-k\xe9y", "a-long-random-k\xe9y".encode("latin-1")),
     ],
 )
 async def test_a_non_ascii_admin_key_is_refused_not_an_error(
@@ -73,6 +73,19 @@ async def test_a_non_ascii_admin_key_is_refused_not_an_error(
     response = await api_client.get("/api/admin/bans", headers={"X-Admin-Key": sent})
 
     assert response.status_code == 401
+
+
+async def test_a_non_ascii_admin_key_sent_as_utf_8_is_accepted(
+    api_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_API_KEY", "a-long-random-k\xe9y")
+    get_settings.cache_clear()
+
+    response = await api_client.get(
+        "/api/admin/bans", headers={"X-Admin-Key": "a-long-random-k\xe9y".encode()}
+    )
+
+    assert response.status_code == 200
 
 
 @pytest.mark.parametrize("content", [None, "not json", '{"entires": []}'])
