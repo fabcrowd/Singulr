@@ -735,10 +735,10 @@ async def check_known_bad(
 
     # R10
     if own:
-        identifiers = [
-            Ban.telegram_user_id == telegram_user_id,
-            Ban.fingerprint_hash == fingerprint_hash,
-        ]
+        identifiers = [Ban.telegram_user_id == telegram_user_id]
+        # Many people share the fallback id, so it matches no other community's ban.
+        if not fingerprint_weak:
+            identifiers.append(Ban.fingerprint_hash == fingerprint_hash)
         if device_token_hash:
             identifiers.append(Ban.device_token_hash == device_token_hash)
         foreign_ban = await session.scalar(
