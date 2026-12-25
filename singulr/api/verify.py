@@ -336,9 +336,11 @@ class _ChainReads:
         """Ask everything ``check_known_bad`` will ask about one fingerprint."""
         try:
             listed = await self.is_banned(fingerprint_hash)
-            if not listed and reputation:
-                listed = (await self.get_reputation(fingerprint_hash))["active_bans"] > 0
             if listed:
+                await self.get_ban_history(fingerprint_hash)
+                # Asked about a listed fingerprint too, when the person was cleared on appeal.
+                await self.get_reputation(fingerprint_hash)
+            elif reputation and (await self.get_reputation(fingerprint_hash))["active_bans"] > 0:
                 await self.get_ban_history(fingerprint_hash)
         except Exception:  # noqa: BLE001 — kept, and raised when the check asks
             pass
