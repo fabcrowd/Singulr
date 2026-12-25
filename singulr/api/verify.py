@@ -283,6 +283,51 @@ def _reloaded_without_script(bound: str | None, visitor_id: str) -> bool:
     return bool(bound) and _allow_visitor_id_rebind(visitor_id, bound)
 
 
+class _ChainReads:
+    """The chain as the rule check sees it, with each answer asked for only once.
+
+    A submit asks before it claims the link, because the claim holds SQLite's write lock
+    until the commit. A read that failed raises again, so it decides as it would have.
+    """
+
+    def __init__(self, chain: ChainClient) -> None:
+        self._chain = chain
+        self._answers: dict[tuple[str, str], tuple[Any, Exception | None]] = {}
+
+    async def _read(self, name: str, fingerprint_hash: str) -> Any:
+        key = (name, fingerprint_hash)
+        if key not in self._answers:
+            try:
+                answer = await getattr(self._chain, name)(fingerprint_hash)
+                self._answers[key] = (answer, None)
+            except Exception as exc:  # noqa: BLE001 — raised again for the caller below
+                self._answers[key] = (None, exc)
+        value, error = self._answers[key]
+        if error is not None:
+            raise error
+        return value
+
+    async def is_banned(self, fingerprint_hash: str) -> bool:
+        return await self._read("is_banned", fingerprint_hash)
+
+    async def get_reputation(self, fingerprint_hash: str) -> dict[str, int]:
+        return await self._read("get_reputation", fingerprint_hash)
+
+    async def get_ban_history(self, fingerprint_hash: str) -> list[dict]:
+        return await self._read("get_ban_history", fingerprint_hash)
+
+    async def fetch(self, fingerprint_hash: str, *, reputation: bool) -> None:
+        """Ask everything ``check_known_bad`` will ask about one fingerprint."""
+        try:
+            listed = await self.is_banned(fingerprint_hash)
+            if not listed and reputation:
+                listed = (await self.get_reputation(fingerprint_hash))["active_bans"] > 0
+            if listed:
+                await self.get_ban_history(fingerprint_hash)
+        except Exception:  # noqa: BLE001 — kept, and raised when the check asks
+            pass
+
+
 def _stronger(first: MatchResult, second: MatchResult) -> MatchResult:
     """The more severe of two outcomes; the first on a tie."""
     return max(first, second, key=lambda r: _DECISION_SEVERITY[r.decision])
@@ -809,6 +854,20 @@ async def submit(
     if visitor_mismatch and policy.security_preset == "strict":
         raise HTTPException(status_code=400, detail="visitor_id_mismatch")
 
+    # Timed before the chain is asked: a slow RPC must not make a fast script look slow.
+    too_fast = _too_fast_by_server_clock(token_row)
+    # Asked before the claim: from the claim to the commit the database is being written.
+    chain_reads = _ChainReads(_chain)
+    checked_ids = [body.visitor_id]
+    if visitor_mismatch or reloaded:
+        checked_ids.append(token_row.bound_visitor_id)
+    for visitor_id in checked_ids:
+        if not _is_fallback_visitor_id(visitor_id):
+            await chain_reads.fetch(
+                hash_fingerprint(visitor_id, body.request_id),
+                reputation=policy.network_registry_mode != "off",
+            )
+
     token_row = await claim_verification_token(session, body.token)
     if not token_row:
         await _raise_link_expired(session, body.token)
@@ -827,7 +886,6 @@ async def submit(
     )
     keystroke_profile["down_gap_cv"] = down_gap_cv(body.keystrokes)
     typing_pattern = pattern_from_events(body.keystrokes)
-    too_fast = _too_fast_by_server_clock(token_row)
     env_flags = body.env_flags.model_dump()
     # Automation scoring discounts phone-normal signals (zero plugins,
     # single language), so it needs to know the device class.
@@ -836,7 +894,7 @@ async def submit(
     async def _check(checked_hash: str, visitor_id: str) -> MatchResult:
         return await check_known_bad(
             session,
-            _chain,
+            chain_reads,
             telegram_user_id=token_row.telegram_user_id,
             fingerprint_hash=checked_hash,
             fingerprint_confidence=body.fingerprint_confidence,
