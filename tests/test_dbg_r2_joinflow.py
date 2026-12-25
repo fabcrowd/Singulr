@@ -163,3 +163,63 @@ async def test_an_admission_ends_the_held_record_of_another_device(file_db: None
         ("mobile", "approved"),
         ("desktop", "held"),
     ]
+
+
+# --- a join request that is gone is not a rights problem -------------------------
+
+
+async def _submit(client: httpx.AsyncClient) -> dict:
+    async with SessionLocal() as session:
+        token = await create_token(session, USER, CHAT, join_display_name="Ann Lee")
+    proof = await challenge_proof_for(client, token, visitor_id="vis-gone")
+    gaps = (130, 210, 170, 320, 150, 260, 190, 110, 240, 180)
+    keys, at = [], 0
+    for index in range(60):
+        at += gaps[index % len(gaps)] + (index * 37) % 97
+        keys.append({"key": "abcdefgh"[index % 8], "down": at, "up": at + 60 + index % 40})
+    response = await client.post(
+        "/api/verify/submit",
+        json={
+            "token": token,
+            "visitor_id": "vis-gone",
+            "device_type": "desktop",
+            "typed_text": VERIFICATION_SENTENCE,
+            "keystrokes": keys,
+            "privacy_accepted": True,
+            "env_flags": {"plugins_count": 3, "languages_count": 2},
+            "challenge_proof": proof,
+        },
+    )
+    return response.json()
+
+
+async def test_a_gone_request_raises_no_alert_and_lists_nobody(
+    file_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_TELEGRAM_ID", "42")
+    get_settings.cache_clear()
+    bot = _bot_app()
+    bot.bot.approve_chat_join_request = AsyncMock(
+        side_effect=BadRequest("Hide_requester_missing")
+    )
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
+    transport = ASGITransport(app=web)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        answer = await _submit(client)
+    await drain_alerts()
+    get_settings.cache_clear()
+
+    assert answer == {"decision": "request_gone"}
+    assert [text for chat, text in _sent(bot) if chat != USER] == []
+    told = [text for chat, text in _sent(bot) if chat == USER]
+    assert "Ask to join the chat again" in told[-1]
+    assert not any("admins have been told" in text for text in told)
+    assert await _waiting() == []
+    assert await _statuses() == [("desktop", "left")]
+
+
+def test_the_page_says_to_ask_again_when_the_request_is_gone() -> None:
+    script = (Path(__file__).parents[1] / "static" / "verify.js").read_text(encoding="utf-8")
+    branch = script.split('result.decision === "request_gone"', 1)
+    assert len(branch) == 2
+    assert "Ask to join the chat again" in branch[1][:200]

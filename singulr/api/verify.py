@@ -673,6 +673,7 @@ async def _withdraw_admission(
     *,
     channel_id: int,
     previous_status: str | None,
+    otherwise: str = STATUS_HELD,
 ) -> None:
     """Undo the approved status of a profile the bot did not admit.
 
@@ -683,7 +684,7 @@ async def _withdraw_admission(
     )
     if profile is None:
         return
-    profile.status = previous_status if previous_status in MEMBER_STATUSES else STATUS_HELD
+    profile.status = previous_status if previous_status in MEMBER_STATUSES else otherwise
     if profile.status == STATUS_HELD:
         profile.held_at = datetime.now(UTC)
     await session.commit()
@@ -1014,19 +1015,25 @@ async def submit(
 
     # The engine admitted, but the user is only told so when Telegram admitted them.
     effective_decision = await _hand_off(payload, token_row)
-    if effective_decision in ("pending", "block", "unavailable"):
+    if effective_decision in ("pending", "block", "unavailable", "request_gone"):
+        # Without a join request there is nothing to hold for an admin.
+        gone = effective_decision == "request_gone"
         try:
             await _withdraw_admission(
                 session,
                 token_row.telegram_user_id,
                 body.device_type,
                 channel_id=token_row.channel_id,
-                previous_status=previous_status if effective_decision == "pending" else None,
+                previous_status=previous_status
+                if effective_decision in ("pending", "request_gone")
+                else None,
+                otherwise=STATUS_LEFT if gone else STATUS_HELD,
             )
         except Exception:  # noqa: BLE001 — not admitted: the request must stay visible
             logger.exception("Could not withdraw user %s", kept.telegram_user_id)
             await session.close()
-            await _keep_request(kept, "pending")
+            if not gone:
+                await _keep_request(kept, "pending")
         return {"decision": effective_decision}
 
     try:
