@@ -220,9 +220,15 @@ async def _close_one(
         latest = await _latest_activity(session, channel_id, user_id)
     if latest is not None and latest >= cutoff:
         return False
+    from singulr.bot.handlers import _bot_is_gone
+
     try:
         member = await is_in_chat(app, channel_id, user_id)
     except TelegramError as exc:
+        if await _bot_is_gone(app, channel_id):
+            # Nothing can be asked or done there again, so asking tomorrow would not help.
+            await _end_wait(session_factory, channel_id, user_id)
+            return True
         logger.info("Could not check membership of %s in %s: %s", user_id, channel_id, exc)
         await _count_again(session_factory, channel_id, user_id)
         return False
@@ -257,6 +263,14 @@ async def _close_one(
         )
     except TelegramError as exc:
         logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
+    await _end_wait(session_factory, channel_id, user_id)
+    return True
+
+
+async def _end_wait(
+    session_factory: async_sessionmaker, channel_id: int, user_id: int
+) -> None:
+    """The stored side of closing: nobody is held or waiting here any more."""
     async with session_factory() as session:
         await session.execute(
             update(Profile)
@@ -269,7 +283,6 @@ async def _close_one(
         )
         await forget_waiting(session, channel_id, user_id)
         await session.commit()
-    return True
 
 
 async def close_old_requests(

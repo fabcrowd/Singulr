@@ -93,3 +93,23 @@ def test_a_well_formed_trusted_list_is_read() -> None:
     settings = Settings(trusted_channel_ids=" -100111, -100222, ")
 
     assert settings.trusted_channel_id_list == [-100111, -100222]
+
+
+# --- old requests of a chat the bot was removed from ------------------------------
+
+
+async def test_old_requests_of_a_chat_without_the_bot_are_closed(db: AsyncSession) -> None:
+    old = datetime.now(UTC) - timedelta(days=15)
+    await _add(db, _channel(CHANNEL_A, ADMIN_A), _profile(1, status="held", created_at=old))
+    await _wait_row(db, 2, created_at=old)
+    app = _app()
+    app.bot.get_chat_member = AsyncMock(side_effect=Forbidden("bot was kicked"))
+
+    closed = await retention.close_old_requests(app, lambda: _SessionContext(db))
+
+    assert closed == 2
+    status = select(Profile.status).execution_options(populate_existing=True)
+    assert await db.scalar(status) == "left"
+    assert await waiting.waiting_people(db, [CHANNEL_A]) == []
+    app.bot.decline_chat_join_request.assert_not_awaited()
+    assert _sent(app) == []
