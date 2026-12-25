@@ -73,3 +73,42 @@ async def test_a_non_ascii_admin_key_is_refused_not_an_error(
     response = await api_client.get("/api/admin/bans", headers={"X-Admin-Key": sent})
 
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("content", [None, "not json", '{"entires": []}'])
+def test_a_blocklist_that_cannot_be_read_is_reported_at_start(
+    tmp_path: Path, content: str | None
+) -> None:
+    path = tmp_path / "blocklist.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+
+    [problem] = config_problems(Settings(bot_token="", social_blocklist_path=str(path)))
+
+    assert "SOCIAL_BLOCKLIST_PATH" in problem
+    assert str(path) in problem
+    assert "\n" not in problem
+
+
+def test_a_readable_blocklist_is_not_a_problem() -> None:
+    path = REPO / "data" / "social_blocklist.example.json"
+
+    assert config_problems(Settings(bot_token="", social_blocklist_path=str(path))) == []
+
+
+@pytest.mark.parametrize(
+    ("compose", "mount"),
+    [
+        ("docker-compose.prod.yml", "./data:/app/data:ro"),
+        ("deploy/docker-compose.shared-host.yml", "../data:/app/data:ro"),
+    ],
+)
+def test_the_app_container_sees_the_blocklist_folder(compose: str, mount: str) -> None:
+    app_service = _doc(compose).split("\n  app:\n")[1].split("\n  db:\n")[0]
+
+    # A folder, not the file: Docker makes a folder in place of a missing file.
+    assert f"volumes:\n      - {mount}\n" in app_service
+
+
+def test_the_deploy_step_gives_the_path_inside_the_container() -> None:
+    assert "SOCIAL_BLOCKLIST_PATH=data/social_blocklist.json" in _doc("docs/DEPLOY.md")

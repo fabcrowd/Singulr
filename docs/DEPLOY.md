@@ -102,7 +102,7 @@ Shares ban intelligence across independent deployments via `BanRegistry.sol` on 
 
 ## Social profiling (optional)
 
-35. Copy `data/social_blocklist.example.json` to a persistent path on the host; set `SOCIAL_BLOCKLIST_PATH` in `.env` (mounted into the app container if using Compose).
+35. Copy `data/social_blocklist.example.json` to `data/social_blocklist.json` on the host, fill it in, and set `SOCIAL_BLOCKLIST_PATH=data/social_blocklist.json` in `.env`. Both Compose setups mount the `data/` folder read-only into the app container, so keep the file there; it must be readable by other users (`chmod 644`), because the app runs as its own user. Recreate the app, then check the start-up log: a blocklist that cannot be read is reported there, and `/health` says `degraded`.
 36. Optionally set `SOCIAL_API_URL` and `SOCIAL_API_KEY` for an external scoring HTTP API. Each chat must opt in: step 3 of the `/security` wizard shows an **Outside risk service** switch when the URL is set.
 37. Chat admins run `/security` in a private chat. Step 3 turns name checks on or off and, when a blocklist is loaded, picks the instant-ban categories. The wizard stores `instant_ban_categories`, `social_profiling_enabled`, and `social_external_api_enabled`.
 

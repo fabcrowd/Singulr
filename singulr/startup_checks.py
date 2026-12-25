@@ -6,6 +6,8 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from singulr.config import Settings
+from singulr.services.social_blocklist import load_blocklist
+from singulr.services.social_profile import SocialProfileProviderError
 
 # Compared in lower case. Anything written as <...> counts as a placeholder too.
 PLACEHOLDER_ADMIN_KEYS = frozenset(
@@ -59,4 +61,13 @@ def config_problems(settings: Settings) -> list[str]:
             "ADMIN_API_KEY is empty, so the operator API is off. Set a long random value "
             "and restart."
         )
+    if settings.social_blocklist_path.strip():
+        try:
+            load_blocklist(settings.social_blocklist_path)
+        except SocialProfileProviderError:
+            problems.append(
+                f"SOCIAL_BLOCKLIST_PATH is set to {settings.social_blocklist_path} but the blocklist there "
+                "cannot be read, so nobody is checked against it. In Docker the file must be in the data/ "
+                "folder and the value data/<file name>."
+            )
     return problems
