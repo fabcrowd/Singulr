@@ -334,7 +334,9 @@ async def _appeal(user: int) -> str:
     message = MagicMock()
     message.reply_text = AsyncMock()
     update = SimpleNamespace(
-        effective_user=SimpleNamespace(id=user),
+        effective_user=SimpleNamespace(
+            id=user, username=None, first_name="Al", last_name=None, full_name="Al"
+        ),
         effective_chat=SimpleNamespace(type="private"),
         message=message,
     )
@@ -382,3 +384,19 @@ async def test_a_departed_communitys_private_ban_is_no_ban(file_db, monkeypatch)
 
     assert await _appeal(ALICE) == NO_BAN_TEXT
     assert await _appeals() == 0
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "unshared"])
+async def test_appeal_about_a_departed_trusted_chats_ban_goes_to_the_operator(
+    file_db, monkeypatch, shared  # noqa: F811
+) -> None:
+    monkeypatch.setattr(get_settings(), "trusted_channel_ids", str(GONE))
+    await _ban_then_leave(monkeypatch, shared=shared)
+    cards = AsyncMock()
+    monkeypatch.setattr("singulr.bot.appeals.log_to_ops_channel", cards)
+
+    reply = await _appeal(ALICE)
+
+    assert "I saved your request" in reply
+    assert "no longer uses this bot" in reply
+    cards.assert_not_awaited()

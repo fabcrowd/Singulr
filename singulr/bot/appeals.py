@@ -126,22 +126,29 @@ async def _banning_chats(session: AsyncSession, user_id: int) -> list[int]:
     primary = get_settings().channel_id
     if primary and primary not in protected:
         protected.append(primary)
+    trusted = [c for c in get_settings().trusted_channel_id_list if c in protected]
     owners: list[int] = []
     for channel_id in protected:
         ban = await active_account_ban(session, user_id, channel_id)
+        # A departed trusted chat's ban still holds, but it has no admin to ask; another
+        # chat's ban can be behind it.
+        if ban and ban.channel_id and ban.channel_id not in protected:
+            here = Ban.channel_id.in_([channel_id, *trusted])
+            ban = next(iter(await _active_bans(session, user_id, here)), None)
         if ban and ban.channel_id and ban.channel_id not in owners:
             owners.append(ban.channel_id)
     return owners
 
 
 async def _departed_bans(session: AsyncSession, user_id: int) -> list[Ban]:
-    """Shared bans of chats no longer protected: they still hold, and no admin can lift them."""
+    """Bans of chats no longer protected that still hold: no chat admin can lift them."""
     protected = await get_registered_channel_ids(session)
     protected.append(get_settings().channel_id)
     return await _active_bans(
         session,
         user_id,
-        Ban.shared.is_(True),
+        # A trusted chat's ban holds elsewhere also when it is not shared.
+        or_(Ban.shared.is_(True), Ban.channel_id.in_(get_settings().trusted_channel_id_list)),
         Ban.channel_id.not_in([chat_id for chat_id in protected if chat_id]),
     )
 
