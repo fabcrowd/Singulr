@@ -84,6 +84,9 @@ Further rules:
 - A name check source other than the Telegram profile (the blocklist, the outside service) that cannot answer is an unavailable check, also when the profile rules did answer. With `DEFAULT_SOCIAL_API_FAIL_MODE=fail_closed` the join is HOLD; with `fail_open` it is decided on what did answer and the record says the check was unavailable (`social_provider_error`). A DENY from a source that did answer stays a DENY. A partial answer is never kept for the next attempt. `/security` has no control for this choice, so running it leaves the operator's `fail_closed` in force.
 - The blocklist file may start with a UTF-8 byte order mark. An entry that cannot be read is skipped and logged as an error; the other entries still apply. A file that cannot be read at all (missing, not JSON, not an object with an `entries` list, or with entries of which none can be read) is logged as an error and is an unavailable check.
 - The name check reads a disguised name as the plain one: compatibility forms (fullwidth, mathematical letters) as ordinary letters, invisible format characters as absent, and in a word that mixes Latin with Cyrillic or Greek letters, a look-alike letter as the Latin one. A word written wholly in one script is not changed.
+- The page waits at most a few seconds for the fingerprint script. When the script has not loaded by then, the page goes on with the fallback id.
+- A refusal is never shown as a code. The page says in a plain sentence what happened and what to do: a page whose link was opened again since it loaded says to reload it, and a link first opened in another browser says to go back to that browser or ask to join again.
+- The typing sample starts again when the box is emptied, and the page sends at most its last 500 events, which is the most the server takes. A person who retypes many times is never refused for it.
 - A join burst produces one notice for the chat, not one per joiner.
 - A link asked for with `/verify` or `/start` carries the account's name, username, language, photo and the chat title, as the join request's own link does, so both are judged alike.
 - `/reverify` flags a member to be checked again. The member gets a link by sending `/verify`, also when they have not asked to join recently; the bot does not message them itself, and the operator is told so.
@@ -107,7 +110,7 @@ Further rules:
 | L5 | Same phone model as a banned person, other IP, own browser | HOLD when no member has that phone (R4a), ADMIT+NOTE once one does (R4b). This is the price of catching E3, and the table counts it. |
 | L6 | No username, no photo | ADMIT |
 | L7 | Fastest and slowest recorded typists | ADMIT |
-| L8 | Ad-blocker user (the fingerprint script is blocked) | ADMIT |
+| L8 | Ad-blocker user (the fingerprint script is blocked, or its server never answers) | ADMIT |
 | L9 | Phone keyboard that delivers a word per input event | ADMIT |
 | L10 | Second try after an expired link or a typo; a fourth link in one day | ADMIT; the fourth request gets a clear message with the time to wait, or a link |
 | L11 | One person joining two protected chats on one day | ADMIT in both; one link does not cancel the other |

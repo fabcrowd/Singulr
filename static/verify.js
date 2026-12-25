@@ -97,6 +97,22 @@ const SERVER_ERROR_MESSAGE =
 const SUBMIT_SERVER_ERROR_MESSAGE =
   "Something went wrong on our side. Tap Continue to try again.";
 
+const OTHER_BROWSER_MESSAGE =
+  "This link was first opened in another browser. Go back to that browser and reload the page there, or ask to join the chat again in Telegram for a new link.";
+// The server's refusal codes, in words with a way out. A code is never shown.
+const SUBMIT_REFUSAL_MESSAGES = {
+  challenge_invalid:
+    "This link was opened again, so this page is out of date. Reload this page and type the sentence again.",
+  visitor_id_mismatch: OTHER_BROWSER_MESSAGE,
+  privacy_required:
+    "Tick the box to accept the privacy policy and terms of service, then tap Continue.",
+  sentence_mismatch: "The sentence did not match. Reload this page and type it again.",
+  typing_required: "No typing was recorded. Clear the box and type the sentence by hand.",
+  payload_too_large:
+    "The page had too much to send. Reload this page and type the sentence again.",
+};
+const SUBMIT_FAILED_MESSAGE = "Verification failed. Reload this page and try again.";
+
 function showError(message) {
   $("error-text").textContent = message;
   show("error");
@@ -112,6 +128,8 @@ async function handlePrecheckFailure(res) {
     showError(RATE_LIMIT_MESSAGE);
   } else if (res.status >= 500) {
     showError(SERVER_ERROR_MESSAGE);
+  } else if (detail === "visitor_id_mismatch") {
+    showError(OTHER_BROWSER_MESSAGE);
   } else {
     showError("This page could not check your link. Reload it, or request to join again in Telegram.");
   }
@@ -431,6 +449,18 @@ function rotr(x, n) {
 }
 
 
+const FINGERPRINT_WAIT_MS = 4000;
+
+/** The library is a third-party request that may never be answered: wait only so long. */
+function fingerprintScriptSettled() {
+  // The window's load event follows every script that loaded or failed.
+  if (window.FingerprintJS || document.readyState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    window.addEventListener("load", resolve, { once: true });
+    setTimeout(resolve, FINGERPRINT_WAIT_MS);
+  });
+}
+
 async function loadFingerprint() {
   const deviceToken = getOrCreateDeviceToken();
 
@@ -474,6 +504,8 @@ async function loadFingerprint() {
 
   let requestId = null;
   let fingerprintConfidence = null;
+
+  await fingerprintScriptSettled();
 
 
 
@@ -579,6 +611,7 @@ async function loadFingerprint() {
 const keystrokes = [];
 const inputTimings = [];
 const MIN_KEY_EVENTS_FOR_RHYTHM = 8;
+const MAX_SENT_EVENTS = 500; // the server refuses a longer list
 
 let startTime = null;
 
@@ -643,7 +676,20 @@ function attachKeystrokeCapture(input) {
 
   });
 
+  // What was typed before the box was emptied is not part of the sample that is sent.
+  const restart = () => {
+    keystrokes.length = 0;
+    inputTimings.length = 0;
+    startTime = null;
+    lastUp = null;
+    lastInput = null;
+  };
+
   input.addEventListener("input", () => {
+    if (!input.value) {
+      restart();
+      return;
+    }
     const now = performance.now();
     if (!startTime) startTime = now;
     inputTimings.push({
@@ -668,9 +714,18 @@ function attachKeystrokeCapture(input) {
     $("match-hint").className = "hint match-bad";
 
     input.value = "";
+    restart(); // emptying the box from here fires no input event
 
   });
 
+}
+
+/** The newest events the server takes, with their clock starting at the first one kept. */
+function newestEvents(events) {
+  if (events.length <= MAX_SENT_EVENTS) return events;
+  const kept = events.slice(-MAX_SENT_EVENTS);
+  const start = kept[0].down;
+  return kept.map((e) => ({ ...e, down: e.down - start, up: e.up - start }));
 }
 
 function selectedKeystrokeCapture() {
@@ -678,9 +733,9 @@ function selectedKeystrokeCapture() {
     (event) => event.up !== null && Number.isFinite(event.flight),
   );
   if (usableKeyEvents.length >= MIN_KEY_EVENTS_FOR_RHYTHM) {
-    return { events: usableKeyEvents, method: "key_events" };
+    return { events: newestEvents(usableKeyEvents), method: "key_events" };
   }
-  return { events: inputTimings, method: "input_timing" };
+  return { events: newestEvents(inputTimings), method: "input_timing" };
 }
 
 
@@ -789,9 +844,9 @@ async function submit(session) {
         showExpiredLink(detail);
         return;
       }
-      let msg = "Verification failed. Please try again.";
+      let msg = SUBMIT_FAILED_MESSAGE;
       if (typeof detail === "string") {
-        msg = detail;
+        msg = SUBMIT_REFUSAL_MESSAGES[detail] || SUBMIT_FAILED_MESSAGE;
       } else if (detail && typeof detail === "object" && detail.message) {
         msg = String(detail.message);
       }
