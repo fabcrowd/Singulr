@@ -25,13 +25,22 @@ _chain = ChainClient()
 # Bound gas spend and job latency per sweep; stragglers catch the next run.
 RECONCILE_BATCH_LIMIT = 20
 
+# The last owed overturn tried, so that ones that can never go out take turns with the rest.
+_owed_cursor = 0
+
 
 async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit: int) -> None:
+    global _owed_cursor
     owed = (
         await session.scalars(
-            select(Ban).where(Ban.chain_overturn_pending.is_(True)).order_by(Ban.id).limit(limit)
+            select(Ban)
+            .where(Ban.chain_overturn_pending.is_(True))
+            .order_by(Ban.id <= _owed_cursor, Ban.id)
+            .limit(limit)
         )
     ).all()
+    if owed:
+        _owed_cursor = owed[-1].id
     sent = 0
     for ban in owed:
         # One that keeps failing must not stop the others.
