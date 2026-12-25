@@ -13,10 +13,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import singulr.api.verify as verify_api
 from singulr.bot.handlers import _stored_evidence
-from singulr.config import VERIFICATION_SENTENCE
+from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import Base, SessionLocal, _apply_schema_patches
+from singulr.domain.ban_taxonomy import BanCategory
 from singulr.models import Ban, BanDeviceToken, IPSession, Profile
-from singulr.services.bans import record_ban
+from singulr.services import bans, matching
+from singulr.services.bans import TELEGRAM_BAN_REASON, record_ban
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import get_effective_channel_policy
 from singulr.services.chat_migration import move_chat
@@ -197,6 +199,59 @@ async def test_a_ban_of_another_community_never_counts(db_session) -> None:
     assert "device_profile_match" not in result.risk_factors
 
 
+# --- whose ban counts as the first ---------------------------------------------
+
+
+async def _record(session, channel: int, fingerprint: str) -> None:
+    await record_ban(
+        session, telegram_user_id=1, channel_id=channel,
+        fingerprint_hash=hash_fingerprint(fingerprint),
+        ip_hash=hash_ip(IP), device_profile_hash=PROFILE,
+    )
+
+
+async def _lift(session, channel: int) -> None:
+    ban = await session.scalar(select(Ban).where(Ban.channel_id == channel))
+    ban.status = "overturned"
+    await session.commit()
+
+
+@pytest.mark.parametrize("earlier", [0, B], ids=["operator", "trusted-chat"])
+async def test_a_chats_own_first_ban_keeps_the_profile_after_another_ban(
+    db_session, monkeypatch, earlier
+) -> None:
+    monkeypatch.setattr(get_settings(), "trusted_channel_ids", str(B))
+    await _record(db_session, earlier, "banned")
+    await _record(db_session, A, "banned")
+    await _lift(db_session, earlier)
+
+    result = await _check(db_session)
+
+    assert result.decision.value == "pending"
+    assert "device_profile_match" in result.risk_factors
+
+
+async def test_the_operators_first_ban_keeps_the_profile_after_a_chats(
+    db_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "trusted_channel_ids", str(B))
+    await _record(db_session, B, "banned")
+    await _record(db_session, 0, "banned")
+
+    stored = select(Ban.device_profile_hash).where(Ban.channel_id == 0)
+    assert await db_session.scalar(stored) == PROFILE
+
+
+async def test_the_operators_further_record_has_no_profile(db_session) -> None:
+    await _record(db_session, 0, "banned")
+    await _record(db_session, 0, "another")
+
+    stored = select(Ban.device_profile_hash).where(
+        Ban.fingerprint_hash == hash_fingerprint("another")
+    )
+    assert await db_session.scalar(stored) is None
+
+
 # --- API, page and storage ----------------------------------------------------
 
 
@@ -330,6 +385,83 @@ async def test_an_auto_deny_stores_the_value_on_the_ban(api_client, db_session, 
     assert decision == "denied at precheck"
     ban = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 2))
     assert ban.device_profile_hash == PROFILE
+
+
+async def _refused_for_a_ban_elsewhere(api_client, session, monkeypatch, source: int) -> None:
+    """Account 1, banned by the operator or a trusted chat, tries chat A and is refused."""
+    monkeypatch.setattr(get_settings(), "trusted_channel_ids", str(B))
+    await record_ban(session, telegram_user_id=1, channel_id=source)
+    decision = await _visit(
+        api_client, session, 1, "first", device_profile=MACHINE, device_token=TOK1
+    )
+    assert decision == "denied at precheck"
+
+
+def _record_of_a(column):
+    return select(column).where(Ban.telegram_user_id == 1, Ban.channel_id == A)
+
+
+@pytest.mark.parametrize("source", [0, B], ids=["operator", "trusted-chat"])
+async def test_a_refusal_for_an_existing_ban_stores_no_profile(
+    api_client, db_session, address, monkeypatch, source
+) -> None:
+    await _refused_for_a_ban_elsewhere(api_client, db_session, monkeypatch, source)
+
+    assert await db_session.scalar(_record_of_a(Ban.ip_hash)) == hash_ip(IP)
+    assert await db_session.scalar(_record_of_a(Ban.device_profile_hash)) is None
+    stranger = await _check(db_session)
+    assert stranger.decision.value != "pending"
+    assert "device_profile_match" not in stranger.risk_factors
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [{"reason": "admin_ban"}, {"reason": TELEGRAM_BAN_REASON, "share": False}],
+    ids=["button", "telegram"],
+)
+@pytest.mark.parametrize("source", [0, B], ids=["operator", "trusted-chat"])
+async def test_an_admins_ban_after_that_refusal_stores_the_profile(
+    api_client, db_session, address, monkeypatch, source, decision
+) -> None:
+    await _refused_for_a_ban_elsewhere(api_client, db_session, monkeypatch, source)
+
+    evidence = await _stored_evidence(db_session, 1, A)
+    await record_ban(db_session, telegram_user_id=1, channel_id=A, **decision, **evidence)
+
+    assert await db_session.scalar(_record_of_a(Ban.device_profile_hash)) == PROFILE
+
+
+def test_matching_and_bans_share_the_refusal_reason() -> None:
+    assert matching.EXISTING_BAN_REASON is bans.EXISTING_BAN_REASON
+    source = Path(matching.__file__).read_text(encoding="utf-8")
+    assert bans.EXISTING_BAN_REASON not in source
+
+
+@pytest.mark.parametrize(
+    ("decision", "category"),
+    [
+        ({"reason": "admin_ban", "category": BanCategory.SPAM}, "spam"),
+        ({"reason": TELEGRAM_BAN_REASON, "share": False}, "other"),
+    ],
+    ids=["button", "telegram"],
+)
+async def test_an_admins_ban_takes_over_the_refusal_record(
+    api_client, db_session, address, monkeypatch, decision, category
+) -> None:
+    await _refused_for_a_ban_elsewhere(api_client, db_session, monkeypatch, 0)
+    assert not await bans._banned_by_this_source(db_session, 1, A)
+
+    evidence = await _stored_evidence(db_session, 1, A)
+    await record_ban(db_session, telegram_user_id=1, channel_id=A, **decision, **evidence)
+
+    assert await db_session.scalar(_record_of_a(Ban.reason)) == decision["reason"]
+    assert await db_session.scalar(_record_of_a(Ban.category)) == category
+    assert await bans._banned_by_this_source(db_session, 1, A)
+
+    later = {**evidence, "device_profile_hash": hash_device_profile(OTHER_MACHINE)}
+    await record_ban(db_session, telegram_user_id=1, channel_id=A, **decision, **later)
+
+    assert await db_session.scalar(_record_of_a(Ban.device_profile_hash)) == PROFILE
 
 
 @pytest.mark.parametrize(
@@ -570,7 +702,19 @@ async def test_a_moved_chat_keeps_the_tokens_on_the_ban_that_stays(app_db) -> No
     async with SessionLocal() as session:
         [ban] = (await session.scalars(select(Ban))).all()
         assert ban.device_token_hash == "own-old"
-        assert await _tokens_by_ban(session) == {ban.id: {"both", "old", "new"}}
+        assert await _tokens_by_ban(session) == {ban.id: {"both", "old", "own-new", "new"}}
+
+
+async def test_a_moved_chat_does_not_repeat_the_kept_bans_own_token(app_db) -> None:
+    async with SessionLocal() as session:
+        await _banned_in_both(session, ["same"], ["same"])
+
+    await move_chat(A, B)
+
+    async with SessionLocal() as session:
+        [ban] = (await session.scalars(select(Ban))).all()
+        assert ban.device_token_hash == "same"
+        assert await _tokens_by_ban(session) == {}
 
 
 async def test_a_moved_chat_keeps_at_most_twenty_tokens(app_db) -> None:
@@ -587,6 +731,8 @@ async def test_a_moved_chat_keeps_at_most_twenty_tokens(app_db) -> None:
         [ban] = (await session.scalars(select(Ban))).all()
         found = await _tokens_by_ban(session)
         assert list(found) == [ban.id] and len(found[ban.id]) == 20
+        # The dropped row's own browser is handed over before its remembered ones.
+        assert "new0" in found[ban.id]
 
 
 async def test_a_moved_chat_does_not_revive_an_overturned_bans_tokens(app_db) -> None:

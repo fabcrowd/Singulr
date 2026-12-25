@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
+from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanCategory, BanSeverity
 from singulr.models import Ban, BanDeviceToken, Profile, StylometryProfile
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import EffectivePolicy, get_effective_channel_policy
 from singulr.services.hashing import hash_fingerprint
 from singulr.services.chat_scope import of_this_chat
-from singulr.services.matching import active_account_ban
 from singulr.services.stylometry import stylometry_hash
 from singulr.services.waiting import forget_waiting
 
@@ -24,7 +23,6 @@ _chain = ChainClient()
 # The reason stored for a ban made in Telegram's own interface. It marks a ban that no
 # admin has categorised yet.
 TELEGRAM_BAN_REASON = "Banned in Telegram by an admin"
-
 
 # Further browser tokens kept per ban, so one account cannot grow the table without end.
 MAX_REMEMBERED_TOKENS = 20
@@ -113,6 +111,15 @@ async def _upsert_ban_for_fingerprint(
                 await _mirror_to_chain(session, existing, policy)
         else:
             changed = False
+            # A decision on a record that only a refusal wrote: it is the first one here.
+            if device_profile_hash and existing.reason == EXISTING_BAN_REASON:
+                changed = existing.device_profile_hash != device_profile_hash
+                existing.device_profile_hash = device_profile_hash
+            # From now on it is this chat's ban, under the new ban's reason and category.
+            if existing.reason == EXISTING_BAN_REASON and reason != EXISTING_BAN_REASON:
+                existing.reason = reason
+                existing.category = category.value
+                changed = True
             if device_token_hash and not existing.device_token_hash:
                 existing.device_token_hash = device_token_hash
                 changed = True
@@ -216,6 +223,32 @@ async def _categorise_telegram_bans(
         await _mirror_to_chain(session, ban, policy)
 
 
+async def _banned_by_this_source(
+    session: AsyncSession, telegram_user_id: int, channel_id: int
+) -> bool:
+    """True when this community, or for channel 0 the operator, has an active ban on the account.
+
+    Another community's ban, also a trusted one, and the operator's do not count for a chat.
+    Nor does a record that only a refusal for an existing ban wrote.
+    """
+    source = (
+        Ban.channel_id == channel_id
+        if channel_id
+        else or_(Ban.channel_id == 0, Ban.channel_id.is_(None))
+    )
+    found = await session.scalar(
+        select(Ban.id)
+        .where(
+            Ban.telegram_user_id == telegram_user_id,
+            Ban.status == BAN_STATUS_ACTIVE,
+            Ban.reason != EXISTING_BAN_REASON,
+            source,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def record_ban(
     session: AsyncSession,
     *,
@@ -231,6 +264,7 @@ async def record_ban(
     username_snapshot: str | None = None,
     display_name_snapshot: str | None = None,
     share: bool = True,
+    further: bool = False,
 ) -> str:
     """Ban one account and its own devices; returns the primary fingerprint hash.
 
@@ -246,11 +280,13 @@ async def record_ban(
     A community's ban uses only its own profile rows; devices known only from another
     community are left out. The operator's ban (``channel_id`` 0) covers every row.
 
-    Only an account's first ban in a community stores a device profile. A banned account
-    chooses what a later attempt sends, and R5b would hold strangers on it.
+    Only the first ban of an account by one source (a community, or the operator) stores a
+    device profile. A banned account chooses what a later attempt sends, and R5b would hold
+    strangers on it. ``further=True`` marks a record written only because the account was
+    refused for an existing ban: it never stores one.
     """
     # Read before anything is written: the records of one first ban all keep their profile.
-    already_banned = await active_account_ban(session, telegram_user_id, channel_id) is not None
+    already_banned = further or await _banned_by_this_source(session, telegram_user_id, channel_id)
     # A banned person no longer waits. Committed with the ban below.
     await forget_waiting(session, channel_id, telegram_user_id)
     if share:

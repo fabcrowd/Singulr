@@ -52,6 +52,37 @@ Known limits (also in `docs/BALANCE.md`, "What it costs"):
 - The Postgres upgrade check used a tiny data set: index build time at production size was not measured.
 - Typing numbers rest on the CMU data: one practiced password on one keyboard.
 
+## Goal 2 follow-up (2026-12-25, branch `detection-followup`): the open items closed
+
+The owner did not accept the open items of the status above. Targets, written before any number was measured:
+
+1. **Copy rule (R9d).** A copy with 1, 2 or 3 key events added or removed (on top of exact, another speed, and small random changes) is found, every one in the evaluation set of `scripts\rhythm_eval.ps1`. At the same setting no pair of different recorded human samples is flagged: 0 same-person pairs and 0 different-people pairs, both capture kinds. If no setting gives both, the tolerance drops to the largest number of events for which both hold; if that is 0, the rule stays as it was and the specification line is restored. The sample of a denied attempt is found too (a pattern is kept for 7 days for every decided attempt).
+2. **Speed.** `scripts\bench.ps1`, Postgres, same quiet machine, median of three runs: the HTTP submit request and decision kinds (b) and (d) are at or below the baseline of before the tuning (submit 25.6 ms median, 27.4 ms at the 95th percentile; (b) 11.7 / 12.6; (d) 10.3 / 10.8), and no other kind gets slower than the `final` numbers. A miss is reported with its numbers.
+3. **Ban records.** A community's own first ban of an account that already has an operator or other-community ban carries the stored device profile. The ban's typing sample is the banned account's own; a linked account's sample is used only when the banned account left none. A duplicate ban row dropped in a chat move hands its browser token to the kept row's remembered tokens.
+4. **Upgrade at size.** The schema upgrade from `a63b74e` runs on the benchmark data (50,000 profiles, 5,000 bans, 200,000 address sessions) in Postgres 16; the time of each index build and the whole start are reported, and the app answers `/health` with `db_ok: true` afterwards.
+5. **Load.** A committed stress run drives the real app (own process, Postgres, the fake Telegram server) with at least 300 joiners, bans and rejoin attempts at the same time. It must show: no banned account admitted, no join request lost or decided twice, no server error, and the request times.
+6. **Live sandbox.** The join, ban and rejoin run against Telegram's test servers with throwaway test accounts, by whichever route works without a key from the owner; if none does, the evidence of what was tried.
+7. Gates as before: unit suite, ruff, `scripts\verify.ps1`, `scripts\e2e.ps1` ends `E2E: PASS`, balance report with the original 72 legitimate joiners no worse (64 no action, at most 6 held, 0 denied), cold review ACCEPT, pull request merged with CI green, image on the VPS.
+
+Not changed, and why: "a banned account that is declined without a link teaches no new browser token" is not a defect (no page is opened, so there is no browser to learn); the typing numbers still rest on the CMU data.
+
+Status of the follow-up (numbers and tables in `docs/BALANCE.md`, "Follow-up of 25 December 2026"):
+
+1. **Copy rule.** Met with 3 events. Every edited copy found; 0 of 748,476 recorded human pairs per capture kind flagged. Added after the first cold review: an account keeps its first and newest pattern, so repeated attempts cannot push another sample out; a sample with fewer than 40 gaps counts only at 0.998 (highest recorded pair 0.9942 of 1,000,000 per length).
+2. **Speed.** Met for every kind except the submit request: 28.2 / 31.1 ms against 25.6 / 27.4 (it was 39.2 / 42.1). Not taken, by decision: merging the commit that makes the spent link durable into the profile commit (about 1.7 ms), and writing the identity record after the response (about 4 ms); both would change what is durable when.
+3. **Ban records.** Done, each with a test. The builder found and closed a hole in its own first version: a record written for a refusal on an existing ban would have stored a device profile the account chose.
+4. **Upgrade at size.** 0.56 s in all, longest wait of another connection 0.26 s, second run changes nothing, app healthy.
+5. **Load.** The run found a defect: the deny path kept its database connection while the bot action took a second one, so the pool ran dry (23 and 16 requests without an outcome, waits up to 210 s). Fixed on every decision path; 666 joiners now pass all seven invariants with 0 server errors.
+6. **Live sandbox.** Not possible with throwaway accounts: Telegram disabled test accounts (login code refused on nine numbers; tdlib/td issue 3083). The driver is kept on local branch `live-sandbox`, unverified after sign-in, and is not part of this pull request.
+
+Cold review round 1 (REVISE): the failed-write recovery crashed on a real refused write (high); one account could push a sample out of the copy window (medium); a failed ban write was listed with Decline only (low). All three fixed with tests that use a write that is really refused.
+
+Cold review round 2 on `c8f283f`: ACCEPT, no high or medium defect; all five earlier fixes confirmed with the reviewer's own probes (writes really refused by triggers on eight tables). Its low findings: fixed in `6c0295b` (the refusal marker text defined once; an admin's ban takes a refusal record over; tests that a refused attempt write leaves the link unspent; privacy text; specification rows), or written down below.
+
+Gates on `c8f283f`, run by the lead: `scripts\verify.ps1` ALL CHECKS PASSED (1795 passed); `scripts\e2e.ps1` `E2E: PASS`, 237 rows, 972 s; `scripts\balance.ps1` 64 of 72 with no admin action, 2 with a note, 6 held, 0 denied, every E13 kind 4 of 5 held; `scripts\stress.ps1` all seven invariants, 0 server errors; `scripts\upgrade_at_size.py` 0.57 s; `scripts\bench.ps1` three runs. After the cleanup `6c0295b`: `pytest -q` 1800 passed, ruff clean; the browser suite on that commit is CI's.
+
+Known limits of the follow-up: an account's sample that lies between its first and newest attempt is not kept, so its replay is not recognized; 50 accounts with two patterns each can push an original out of the 100-pattern window; a replay cut to fewer than 40 events falls under the stricter short-sample bar; the ban offered again after a failed ban write records the account only, not the browser or address of the refused attempt; a join request is still lost if the app process is killed, or the database is down, while a decision is carried out or recovered; a database error while a join request arrives still drops it (as before); the copy rule's margin for two honest people who copy the same sentence rests on synthetic typists and the CMU data, not on recordings of sentence typing on phones; the load run was on a Windows development machine, not on the 1 vCPU Linux host.
+
 ## Goal 2 findings (kept as they come in)
 
 - [x] IPv6 hashed whole: `singulr/services/hashing.py:29`, used by `singulr/api/verify.py:530,650`. Fixed in b36bcd7.

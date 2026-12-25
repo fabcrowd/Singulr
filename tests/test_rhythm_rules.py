@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from singulr.services.copy_match import pattern_from_profile
 from singulr.services.keystroke import build_keystroke_profile
 from singulr.services.keystroke_validation import (
     FULL_SAMPLE_MIN_GAPS,
@@ -17,6 +18,7 @@ from singulr.services.keystroke_validation import (
     keystroke_risk_factors,
     keystroke_risk_factors_from_profile,
 )
+from singulr.services.pattern_store import backfill_patterns, pattern_row
 from singulr.services.telegram_actions import _humanize_risk_factor
 from tests.test_engine_rules import (
     ADMIT,
@@ -160,6 +162,71 @@ async def test_the_link_alone_never_holds_or_denies(db_session: AsyncSession, pr
     assert not any(LINK in factor for factor in result.risk_factors)
 
 
+# --- Whose sample is the ban's ------------------------------------------------
+
+IDENTITY = 7
+LINKED_USER = 1001
+
+
+async def _linked_world(
+    session: AsyncSession, members: int, *, own: dict, linked: dict, holds: bool = True
+) -> None:
+    """`_world` where the banned account left ``own`` and a linked one a newer ``linked``."""
+    old = _days_ago(10)
+    await _add(
+        session,
+        _ban(banned_at=old),
+        _member(
+            BANNED_USER, fingerprint_hash=FP, identity_id=IDENTITY, keystroke_profile=own,
+            status="banned", created_at=_days_ago(12),
+        ),
+        _member(LINKED_USER, identity_id=IDENTITY, keystroke_profile=linked, created_at=old),
+        *[
+            _member(
+                2000 + i,
+                keystroke_profile=_profile(_habit(100 + i), 200 + i, holds=holds),
+                created_at=old,
+            )
+            for i in range(members)
+        ],
+    )
+
+
+async def test_a_linked_accounts_newer_sample_does_not_replace_the_banned_ones(
+    db_session: AsyncSession,
+) -> None:
+    await _linked_world(
+        db_session, 10, own=_profile(BANNED_HABIT, 3), linked=_profile(_habit(9), 3)
+    )
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=_returning())
+    assert LINK in result.risk_factors
+
+
+@pytest.mark.parametrize("members", [10, 25])
+async def test_a_linked_sample_is_not_used_when_the_banned_account_left_one(
+    db_session: AsyncSession, members: int
+) -> None:
+    holds = members < 20
+    await _linked_world(
+        db_session, members, holds=holds,
+        own=_profile(_habit(9), 3, holds=holds), linked=_returning(holds),
+    )
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=_returning(holds))
+    assert LINK not in result.risk_factors
+
+
+@pytest.mark.parametrize("members", [10, 25])
+async def test_a_linked_sample_stands_in_when_the_banned_account_left_none(
+    db_session: AsyncSession, members: int
+) -> None:
+    holds = members < 20
+    await _linked_world(
+        db_session, members, holds=holds, own={}, linked=_profile(BANNED_HABIT, 3, holds=holds)
+    )
+    result = await _check(db_session, ip_hash=IP, keystroke_profile=_returning(holds))
+    assert LINK in result.risk_factors
+
+
 # --- R9d: a copied typing sample ---------------------------------------------
 
 
@@ -191,6 +258,12 @@ async def _sent(
             channel_id=channel_id,
             status=status,
             keystroke_profile=_profile(habit, 2),
+            created_at=_days_ago(days),
+        ),
+        pattern_row(
+            pattern_from_profile(_profile(habit, 2)),
+            telegram_user_id=user_id,
+            channel_id=channel_id,
             created_at=_days_ago(days),
         ),
     )
@@ -258,7 +331,7 @@ async def test_two_people_of_different_declared_kinds_are_not_a_copy(
 
 
 @pytest.mark.parametrize(("held", "copied"), [(1, True), (8, False)])
-async def test_a_later_held_write_dates_the_sample(
+async def test_a_later_held_write_dates_a_sample_stored_before_patterns(
     db_session: AsyncSession, held: int, copied: bool
 ) -> None:
     await _add(
@@ -271,6 +344,7 @@ async def test_a_later_held_write_dates_the_sample(
             held_at=_days_ago(held),
         ),
     )
+    await backfill_patterns(db_session)
     result = await _check(db_session, keystroke_profile=_profile(BANNED_HABIT, 2))
     assert (COPY in result.risk_factors) is copied
 

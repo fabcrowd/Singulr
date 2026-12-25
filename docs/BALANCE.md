@@ -141,7 +141,85 @@ none of about 750,000 pairs of different people's samples reached the copy thres
 Speed, measured with `powershell -File scripts\bench.ps1` on Postgres 16 with 50,000 profiles, 5,000 bans and
 200,000 address sessions (95th percentile of one decision): a joiner on a recent ban's address with a typing
 profile 127 ms before, 51 ms after; a clean newcomer 12 ms at the median before and after; the whole submit request 27 ms
-before, 42 ms after (the copy check reads up to 100 recent samples and compares each in two ways).
+before, 42 ms after (the copy check reads up to 100 recent samples and compares each in two ways). The follow-up
+below brought these down again.
+
+## Follow-up of 25 December 2026: the open items
+
+**The copy rule.** A replayed typing sample is now also held when up to 3 key events were added or removed, and
+when the account that sent it first was denied: every decided attempt leaves a small timing pattern (two lists
+of gaps with the speed taken out, no keys) for 7 days, and an account keeps two of them per community, its first
+and its newest. Measured with `scripts\rhythm_eval.ps1`: every copy with 1, 2 or 3 events added or removed, on
+top of exact, another speed and 2% random change, was found; of 748,476 pairs of different recorded human
+samples per capture kind, none was flagged. A sample with fewer than 40 gaps (a phone keyboard that enters whole
+words) counts as a copy only at a similarity of 0.998: of 1,000,000 recorded pairs per length the highest
+reached 0.9942, and none was flagged. In the simulator the second to fifth account of each replay kind are held
+(4 of 5; the first is judged on its own), including the kinds with added or removed events, and the second
+account after a denied first one.
+
+**How alike two honest people may be.** Two synthetic typists who share the sentence's structure (long pauses
+between words) and each vary around it by a given share, flagged as copies of each other, long samples:
+
+| Each person's variation | 10% | 12% | 15% | 17% | 20% and more |
+|---|---|---|---|---|---|
+| Pairs flagged | 96% | 19% | 0.08% | 0% | 0% |
+
+So two honest people would be held only if both kept every gap within about one eighth of a common pattern. In
+the recorded data two samples of the same practiced person reach at most 0.96 against the 0.98 line, which
+corresponds to more variation than that. No recording of people copying a full sentence on a phone was
+available, so this margin is the evidence for that case, not a measurement of it.
+
+**Ban records.** A community's own first ban of an account stores the device profile also when the operator or
+another community banned the account before; the record the bot writes only because an account was refused for
+an existing ban never stores one. The ban's typing sample is the banned account's own. A group that becomes a
+supergroup keeps the browser token of a duplicate ban row that is folded away.
+
+**Under load.** `powershell -File scripts\stress.ps1` drives the real app as its own process with Postgres 16 and
+the fake Telegram server: 666 joiners in 3 chats, 345 verifying at once, with bans, rejoin attempts, held
+joiners that an admin decides, double submits and a restart in the middle. Before: when many joiners were
+denied at once the app ran out of database connections; 23 and 16 join requests in two runs were left with no
+outcome, and others waited up to 210 seconds. Cause: the request kept its connection while the bot action took a
+second one. After: no connection is held across a bot action or a Telegram call, on any decision path.
+
+| Run of 666 joiners | Before | After |
+|---|---|---|
+| Join requests without exactly one outcome | 23 and 16 | 0 |
+| Server errors | 1,144 and 2,242 | 0 |
+| Join request to decision, median / 95th percentile / worst | 14 s / 205 s / 210 s | 12 s / 18 s / 19 s |
+| Banned or must-deny accounts admitted | 0 | 0 |
+| Clean newcomers admitted with no admin action | all | all |
+
+The remaining seconds are one busy processor core on the test machine, not waiting: a single app process serves
+every joiner. If carrying out a decision fails after the link is spent (a refused database write, a Telegram
+error, a flood wait), the request is decided in Telegram or listed under `/held` with buttons that act on it.
+A page request that cannot get a database connection within 20 seconds (`VERIFY_BUSY_AFTER_SECONDS`) is told to
+try again before its link is spent.
+
+**Upgrade at size.** `python scripts\upgrade_at_size.py`: the schema upgrade from the release before the tuning,
+on 50,000 profiles, 5,000 bans and 200,000 address sessions in Postgres 16, takes 0.56 seconds in all; the
+longest that a read or write of another connection waited was 0.26 seconds; a second run changes nothing.
+
+**Speed after the follow-up** (`scripts\bench.ps1`, Postgres 16, median of three runs on a quiet machine,
+median / 95th percentile in ms):
+
+| Request | Before the tuning | After the tuning | After the follow-up |
+|---|---|---|---|
+| Clean newcomer | 11.7 / 18.9 | 11.9 / 12.5 | 10.9 / 11.3 |
+| Shared phone fingerprint of a ban | 11.7 / 12.6 | 12.7 / 13.3 | 11.5 / 11.9 |
+| Recent ban's address with a typing profile | 98.8 / 127.3 | 44.3 / 50.6 | 27.2 / 35.9 |
+| Member's browser token | 10.3 / 10.8 | 11.2 / 11.9 | 10.0 / 10.3 |
+| Precheck request | 17.7 / 19.0 | 17.0 / 17.7 | 16.7 / 17.4 |
+| Submit request | 25.6 / 27.4 | 39.2 / 42.1 | 28.2 / 31.1 |
+
+Every kind is at or below its speed from before the tuning except the submit request, which is 2.6 ms slower at
+the median. What is left there is the copy check itself (about 2 ms and two statements) and one commit that
+makes the spent link durable before the decision is carried out; both were kept on purpose.
+
+**A live test with throwaway Telegram accounts was not possible.** Telegram's test servers no longer accept the
+documented test numbers: the fixed login code was refused on nine numbers across three data centers, and a
+Telegram maintainer states that test accounts were disabled and a real phone number is now required
+(tdlib/td issue 3083, 2026-01-05). The load run above, against the fake Telegram server, stands in for it. A
+live joiner-side run needs real phone numbers.
 
 ## What it costs, stated plainly
 
@@ -161,12 +239,19 @@ before, 42 ms after (the copy check reads up to 100 recent samples and compares 
   also held instead of denied. At the strict level both are denied.
 - **About 1 to 2.5 of 100 strangers on a banned person's address are held instead of noted**, because their
   typing falsely links to the ban. An admin clears each with one tap.
-- **Every submit is about 15 ms slower** (42 ms against 27 ms at the 95th percentile), the price of the
-  copied-sample check. A person submits once per join.
-- **A replayed typing sample is only recognized against samples this community stored in the last 7 days.**
-  A denied attempt stores no sample, so a replay of a denied attempt's sample is not recognized. Nor is a copy
-  with one event added or removed, or with larger random changes. The rule stops the lazy replay, not a
-  careful one: a script that edits its sample gets past it.
+- **Every submit is about 3 ms slower than before the tuning** (28 ms against 26 ms at the median, 31 ms
+  against 27 ms at the 95th percentile), the price of the copied-sample check. A person submits once per join.
+- **A replayed typing sample is only recognized against patterns this community stored in the last 7 days**,
+  the newest 100 of other accounts. A copy with more than 3 key events added or removed is not recognized, nor
+  one with random changes of roughly an eighth and more, which looks like a person typing the sentence again. A
+  word-at-a-time sample is recognized only when nearly identical (2% random change is still found, 5% in about
+  two of three cases). An account that sends a second and a third different sample leaves its second one forgotten. A script
+  that types differently each time is not a replay and is not covered by this rule.
+- **A timing pattern of every decided attempt is kept for 7 days**, also of people who were held or denied:
+  two lists of gaps with the speed taken out, no keys and no text.
+- **A join request can still be lost in two cases**: the app process is killed, or the database is down, at the
+  moment a decision is being carried out or recovered. The next start does not find such a request; the person
+  can ask to join again.
 - **A person who gets banned on purpose from a shared network leaves that network's identical machines held
   for 30 days in that one community** (R5b). Before, they were noted for 7 days. A banned account cannot add
   a device profile to its ban afterwards, so it cannot extend this to other networks. A ban made

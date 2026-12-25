@@ -3,7 +3,19 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -242,6 +254,32 @@ class IPSession(Base):
     # Whether this attempt feeds cross-channel intel (channel sharing snapshot).
     shared: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TypingPattern(Base):
+    """The timing of one submitted sample, kept 7 days for the copy check (R9d).
+
+    Two lists of gaps with the speed taken out (``services.copy_match``); no keys.
+    """
+
+    __tablename__ = "typing_patterns"
+    __table_args__ = (
+        # The copy check reads the newest patterns of one chat.
+        Index("ix_typing_patterns_chat", "channel_id", "created_at"),
+        # The daily clean-up reads the oldest ones.
+        Index("ix_typing_patterns_created_at", "created_at"),
+        # Each attempt drops the account's patterns between its first and its newest.
+        Index("ix_typing_patterns_account", "channel_id", "telegram_user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    down_gaps: Mapped[bytes] = mapped_column(LargeBinary, default=b"")
+    client_gaps: Mapped[bytes] = mapped_column(LargeBinary, default=b"")
+    # Taken from an older stored sample that had been thinned to 64 positions.
+    sampled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class ChatRole(Base):

@@ -17,9 +17,17 @@ from telegram.ext import Application, ContextTypes
 
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.models import IPSession, MessageLog, Profile, VerificationToken, WaitingPerson
+from singulr.models import (
+    IPSession,
+    MessageLog,
+    Profile,
+    TypingPattern,
+    VerificationToken,
+    WaitingPerson,
+)
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.markers import ALERT_MARK
+from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
 from singulr.services.reverification import STATUS_HELD, STATUS_LEFT
 from singulr.services.telegram_actions import is_in_chat
 from singulr.services.waiting import APPEAL, forget_announced, forget_waiting, utc
@@ -68,6 +76,12 @@ def _expired_rules() -> list[tuple]:
         .exists()
     )
     return [
+        (
+            TypingPattern,
+            TypingPattern.id,
+            TypingPattern.created_at,
+            [TypingPattern.created_at < now - timedelta(days=PATTERN_WINDOW_DAYS)],
+        ),
         (VerificationToken, VerificationToken.token, VerificationToken.expires_at, token_rules),
         (
             IPSession,

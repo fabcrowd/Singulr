@@ -12,9 +12,10 @@ from sqlalchemy import select
 from singulr.config import get_settings
 from singulr.models import Ban
 from singulr.services.bans import record_ban
+from singulr.services.copy_match import pattern_from_events
 from singulr.services.hashing import hash_payload
 from singulr.services.keystroke import build_keystroke_profile
-from singulr.services.rhythm_match import copied_sample
+from singulr.services.pattern_store import pattern_row
 from singulr.services.verify_session import compute_challenge_proof
 from tests.test_device_profile import (
     A,
@@ -42,7 +43,7 @@ from tests.test_engine_rules import (
     _check,
     _member,
 )
-from tests.test_rhythm_match import BANNED_HABIT, _events, _habit, _profile
+from tests.test_rhythm_match import BANNED_HABIT, _events, _habit, _profile, copied_sample
 from tests.test_rhythm_rules import BANNED_USER, COPY, LINK, _returning, _sent, _world
 
 THIRD_CHANNEL = -100777
@@ -271,6 +272,12 @@ async def _sent_original(session, events: list[dict]) -> None:
         _member(
             5000,
             keystroke_profile=build_keystroke_profile(events, "desktop"),
+            created_at=_days_ago(1),
+        ),
+        pattern_row(
+            pattern_from_events(events),
+            telegram_user_id=5000,
+            channel_id=CHANNEL,
             created_at=_days_ago(1),
         ),
     )
@@ -503,6 +510,8 @@ async def test_a_further_record_has_no_device_profile(db_session, ban_chat) -> N
         db_session, telegram_user_id=1, channel_id=A,
         fingerprint_hash="0x" + "22" * 32, ip_hash="0x" + "33" * 32,
         device_token_hash="0x" + "44" * 32, device_profile_hash=PROFILE,
+        # A refusal for the operator's ban; without this it is this chat's own decision.
+        further=ban_chat == 0,
     )
 
     rows = {b.fingerprint_hash: b for b in (await db_session.scalars(select(Ban))).all()}

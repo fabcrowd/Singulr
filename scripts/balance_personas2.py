@@ -311,6 +311,25 @@ async def _replayed_sample(crew: Crew, stage: Stage) -> None:
             device = crew.browser(f"{group}-{account}", "chromium")
             who = crew.back(source, group, device=device, ip=crew.cast.ip(), person=person)
             await stage.run(group, replace(who, label=f"{group} account {account}"))
+    for keys in (1, 2, 3):
+        await _replay_accounts(crew, stage, source, base, f"E13-ins{keys}", [{}] + [
+            {"inserted": keys} for _ in range(4)
+        ])
+    # The first account is refused for its browser token; the second shares only the sample.
+    await _replay_accounts(crew, stage, source, base, "E13-denied-first", [
+        {"submit_token": source.device.token}, {},
+    ])
+
+
+async def _replay_accounts(
+    crew: Crew, stage: Stage, source, base, group: str, changes: list[dict]
+) -> None:
+    """New accounts on new devices and networks send the source's sample, each with its change."""
+    await stage.reset(base)
+    for account, change in enumerate(changes, start=1):
+        device = crew.browser(f"{group}-{account}", "chromium")
+        who = crew.back(source, group, device=device, ip=crew.cast.ip(), **change)
+        await stage.run(group, replace(who, label=f"{group} account {account}"))
 
 
 async def _retries_then_new_account(crew: Crew, stage: Stage) -> None:
@@ -539,7 +558,8 @@ def limits_lines() -> list[str]:
         "- Plugin counts are not captured (5 assumed). WebKit on Windows stands in for Safari.",
         "- A privacy browser is modelled as sending seven nulls; no real one was measured.",
         "- E13 replays a banned person's later, not yet submitted sample. Account 1 sends it "
-        "as is; accounts 2 to 5 send the variant.",
+        "as is; accounts 2 to 5 send the variant. E13-ins sends it with 1 to 3 more key "
+        "events; E13-denied-first has its first account refused for its browser token.",
         "- E14: the retries of a denied account are declined at the join request, so the page "
         "never opens and the second and third browser's tokens never reach the server.",
         "",

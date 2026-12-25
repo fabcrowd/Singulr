@@ -133,12 +133,37 @@ async def bulk(model, rows: list[dict]) -> None:
         await session.commit()
 
 
+def pattern_rows(profile_rows: list[dict], now: datetime) -> list[dict]:
+    """The timing patterns a week of joins leaves, for the copy check to read."""
+    from singulr.config import VERIFICATION_SENTENCE
+    from singulr.services.copy_match import pattern_from_events
+
+    # Its own generator, so the rest of the seed stays the one earlier results used.
+    rng = random.Random(SEED + 1)
+    rows = []
+    for profile in profile_rows:
+        if profile["created_at"] < now - timedelta(days=7):
+            continue
+        events = keystrokes(rng, profile["device_type"], len(VERIFICATION_SENTENCE))
+        pattern = pattern_from_events(events)
+        rows.append(
+            {
+                "channel_id": profile["channel_id"],
+                "telegram_user_id": profile["telegram_user_id"],
+                "created_at": profile["created_at"],
+                "down_gaps": pattern.down,
+                "client_gaps": pattern.client,
+            }
+        )
+    return rows
+
+
 async def seed(profiles: int, bans: int, sessions: int) -> dict:
     """Fill the database; return the facts the scenarios are built from."""
     from sqlalchemy import text
 
     from singulr.db import SessionLocal, engine, init_db
-    from singulr.models import Ban, Identity, IPSession, Profile
+    from singulr.models import Ban, Identity, IPSession, Profile, TypingPattern
     from singulr.services.channel_policy import upsert_channel_security_settings
     from singulr.services.hashing import hash_device_token, hash_fingerprint, hash_ip
 
@@ -238,6 +263,7 @@ async def seed(profiles: int, bans: int, sessions: int) -> dict:
     await bulk(Profile, profile_rows)
     await bulk(Ban, ban_rows)
     await bulk(IPSession, session_rows)
+    await bulk(TypingPattern, pattern_rows(profile_rows, now))
     if engine.dialect.name == "postgresql":
         async with engine.connect() as conn:
             autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")

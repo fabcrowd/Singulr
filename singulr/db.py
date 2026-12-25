@@ -33,9 +33,11 @@ async def init_db() -> None:
         await _apply_schema_patches(conn)
 
     from singulr.services.identity import backfill_identities
+    from singulr.services.pattern_store import backfill_patterns
 
     async with SessionLocal() as session:
         await backfill_identities(session)
+        await backfill_patterns(session)
 
 
 async def _has_old_profile_key(conn) -> bool:
@@ -350,6 +352,15 @@ _SAMPLE_WRITTEN_INDEX = (
 )
 
 
+_TYPING_PATTERN_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_typing_patterns_chat "
+    "ON typing_patterns(channel_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_typing_patterns_created_at ON typing_patterns(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_typing_patterns_account "
+    "ON typing_patterns(channel_id, telegram_user_id)",
+)
+
+
 _DEVICE_PROFILE_INDEXES = tuple(
     f"CREATE INDEX IF NOT EXISTS ix_{table}_device_profile_hash ON {table}(device_profile_hash)"
     for table in ("profiles", "ip_sessions", "bans")
@@ -363,6 +374,7 @@ async def _create_cleanup_indexes(conn) -> None:
         *_CLEANUP_INDEXES,
         _RHYTHM_POOL_INDEX,
         _SAMPLE_WRITTEN_INDEX,
+        *_TYPING_PATTERN_INDEXES,
         *_DEVICE_PROFILE_INDEXES,
     ):
         await conn.execute(text(statement))

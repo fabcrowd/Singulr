@@ -35,10 +35,11 @@ from balance import (  # noqa: E402
 )
 
 from singulr.config import VERIFICATION_SENTENCE  # noqa: E402
+from singulr.services import copy_match, rhythm_match  # noqa: E402
 from singulr.services import keystroke_validation as validation  # noqa: E402
-from singulr.services import rhythm_match  # noqa: E402
 from singulr.services.keystroke import (  # noqa: E402
     MIN_RHYTHM_POSITIONS,
+    _derived_flights,
     build_keystroke_profile,
     comparable_rhythm_similarity,
 )
@@ -541,7 +542,7 @@ def copied_events(
 
 
 def down_gap_similarity(first: dict, second: dict) -> float | None:
-    """The similarity `copied_sample` takes of two profiles' key-down gaps."""
+    """The position-by-position similarity of two profiles' key-down gaps."""
     return comparable_rhythm_similarity(
         {"rhythm": first["down_gaps"]}, {"rhythm": second["down_gaps"]}
     )
@@ -568,9 +569,346 @@ def quantiles(values: list[float]) -> dict:
     }
 
 
+EDIT_COUNTS = (1, 2, 3)
+# What each edit does to the later keys of the replayed sample.
+EDIT_KINDS = (
+    "removed, gaps joined",
+    "removed, rest moved up",
+    "added inside a gap",
+    "added, rest moved back",
+    "some added, some removed",
+)
+# (label, speed factor, small random change) each edited copy starts from.
+EDIT_BASES = (("exact", 1.0, 0.0), ("x1.25", 1.25, 0.0), ("noise 2%", 1.0, 0.02))
+SHORT_LENGTHS = (20, 25, 30, 40, 60)
+SHORT_PAIRS = 100_000
+
+
+def _remove_key(keys: list[list[float]], rng: random.Random, *, move_up: bool) -> None:
+    index = rng.randrange(1, len(keys) - 1)
+    gap = keys[index][0] - keys[index - 1][0]
+    del keys[index]
+    if move_up:
+        for later in keys[index:]:
+            later[0] -= gap
+
+
+def _add_key(keys: list[list[float]], rng: random.Random, *, move_back: bool) -> None:
+    index = rng.randrange(1, len(keys))
+    before, after = keys[index - 1][0], keys[index][0]
+    if move_back:
+        other = rng.randrange(1, len(keys))
+        gap = keys[other][0] - keys[other - 1][0]
+        for later in keys[index:]:
+            later[0] += gap
+        down = before + gap
+    else:
+        down = before + (after - before) * rng.uniform(0.2, 0.8)
+    keys.insert(index, [down, keys[index - 1][1]])
+
+
+def edited_events(events: list[dict], kind: str, count: int, rng: random.Random) -> list[dict]:
+    """``count`` keys added to or removed from a sample; the page's own gaps follow."""
+    keys = [[event["down"], event["up"] - event["down"]] for event in events]
+    for number in range(count):
+        removes = kind.startswith("removed") or (kind.startswith("some") and number % 2 == 0)
+        if removes:
+            _remove_key(keys, rng, move_up=kind == "removed, rest moved up")
+        else:
+            _add_key(keys, rng, move_back=kind == "added, rest moved back")
+    out = [
+        {"key": "input", "down": round(down, 1), "up": round(down + hold, 1)}
+        for down, hold in keys
+    ]
+    for event, flight in zip(out, _derived_flights(out), strict=True):
+        event["flight"] = round(flight, 1)
+    return out
+
+
+def edit_copies(job: tuple) -> dict:
+    """Of one typist's samples: how many edited copies are found, per kind and count."""
+    person, split, device = job
+    rng = random.Random(f"{SEED} {person.name} {device}")
+    found: dict[tuple, list[int]] = {}
+    for session in range(1, 9):
+        for offset in DISJOINT_OFFSETS:
+            events = sample_events(person, session, offset, device)
+            original = copy_match.pattern_from_events(events)
+            for _, scale, noise in EDIT_BASES:
+                base = copied_events(events, scale, noise, 0.0, rng)
+                for kind in EDIT_KINDS:
+                    for count in EDIT_COUNTS:
+                        probe = copy_match.pattern_from_events(
+                            edited_events(base, kind, count, rng)
+                        )
+                        counts = found.setdefault((kind, count), [0, 0, 0])
+                        counts[0] += copy_match.is_copy(probe, original)
+                        # A client that leaves its own gaps out or garbles them.
+                        down_only = copy_match.Pattern(down=probe.down)
+                        counts[1] += copy_match.is_copy(down_only, original)
+                        counts[2] += 1
+    return {"device": device, "split": split, "found": found}
+
+
+def short_copy_pairs(job: tuple) -> dict:
+    """Human pairs flagged when samples are cut short, with and without lining up."""
+    people, device, length = job
+    rng = random.Random(SEED + length)
+    patterns = [
+        (p.name, copy_match.pattern_from_events(events[: length + 1]))
+        for p in people
+        for session in range(1, 9)
+        for offset in DISJOINT_OFFSETS
+        for events in [sample_events(p, session, offset, device)]
+    ]
+    pairs = [tuple(rng.sample(range(len(patterns)), 2)) for _ in range(SHORT_PAIRS)]
+    flagged = []
+    saved = copy_match.MIN_ALIGNED_GAPS
+    try:
+        # Patched in this process only: position by position, then lined up at any length.
+        for minimum in (10**6, MIN_RHYTHM_POSITIONS):
+            copy_match.MIN_ALIGNED_GAPS = minimum
+            flagged.append(
+                sum(copy_match.is_copy(patterns[a][1], patterns[b][1]) for a, b in pairs)
+            )
+    finally:
+        copy_match.MIN_ALIGNED_GAPS = saved
+    return {
+        "capture": CAPTURES[device],
+        "gaps": length,
+        "pairs": len(pairs),
+        "in_place": flagged[0],
+        "lined_up": flagged[1],
+    }
+
+
+# --- short samples: the stricter similarity (R9d below FULL_GAPS gaps) --------
+
+STRICT_LENGTHS = (10, 15, 20, 25, 30, 39)
+STRICT_PAIRS = 1_000_000
+# Random change of each gap in a replayed short sample.
+SHORT_NOISE = (0.005, 0.01, 0.02, 0.03, 0.05, 0.10)
+
+
+def _short_patterns(people: list[Person], device: str, gaps: int, per_word: bool) -> list:
+    """(person, events, pattern) of samples that share no recorded repetition."""
+    out = []
+    reps = math.ceil((gaps + 1) / 10) if not per_word else REPS_PER_SENTENCE
+    for person in people:
+        for session in range(1, 9):
+            for offset in range(0, REPS_PER_SESSION - reps + 1, reps):
+                if per_word:
+                    shifted = Person(person.name, person.reps[offset:] + person.reps[:offset])
+                    events = input_events(shifted, session, VERIFICATION_SENTENCE, per_word=True)
+                else:
+                    events = sample_events(person, session, offset, device)
+                events = events[: gaps + 1]
+                out.append((person.name, events, copy_match.pattern_from_events(events)))
+    return out
+
+
+def _list_similarity(first: bytes, second: bytes) -> float:
+    present = [(x, y) for x, y in zip(first, second, strict=False) if x and y]
+    score = copy_match._similarity([x for x, _ in present], [y for _, y in present])
+    return 0.0 if score is None else score
+
+
+def short_human_pairs(job: tuple) -> dict:
+    """The highest similarity of two different people's short samples, over random pairs."""
+    people, device, length, per_word, pairs = job
+    samples = _short_patterns(people, device, length, per_word)
+    rng = random.Random(f"{SEED} strict {device} {length} {per_word}")
+    highest, flagged, done = 0.0, 0, 0
+    while done < pairs:
+        first, second = rng.sample(samples, 2)
+        if first[0] == second[0]:
+            continue
+        done += 1
+        a, b = first[2], second[2]
+        score = max(_list_similarity(a.down, b.down), _list_similarity(a.client, b.client))
+        highest = max(highest, score)
+        flagged += copy_match.is_copy(a, b)
+    return {
+        "capture": CAPTURES[device],
+        "input": "word per event" if per_word else "per character",
+        "gaps": min(length, len(samples[0][1]) - 1),
+        "pairs": done,
+        "max_similarity": highest,
+        "flagged": flagged,
+    }
+
+
+def short_replays(job: tuple) -> dict:
+    """Replayed short samples that are still found, exact, rescaled and randomly changed."""
+    people, device, length, per_word = job
+    rng = random.Random(f"{SEED} replay {device} {length} {per_word}")
+    samples = _short_patterns(people, device, length, per_word)
+    kinds = [("exact", 1.0, 0.0), ("x0.8", 0.8, 0.0), ("x1.25", 1.25, 0.0)]
+    kinds += [(f"noise {noise:.1%}", 1.0, noise) for noise in SHORT_NOISE]
+    found = {}
+    for label, scale, noise in kinds:
+        found[label] = sum(
+            copy_match.is_copy(
+                copy_match.pattern_from_events(copied_events(events, scale, noise, 0.0, rng)),
+                original,
+            )
+            for _, events, original in samples
+        ) / len(samples)
+    return {
+        "capture": CAPTURES[device],
+        "input": "word per event" if per_word else "per character",
+        "gaps": min(length, len(samples[0][1]) - 1),
+        "samples": len(samples),
+        "found": found,
+    }
+
+
+HONEST_VARIATION = (0.01, 0.02, 0.03, 0.05, 0.10, 0.12, 0.15, 0.17, 0.20, 0.30, 0.40)
+HONEST_PAIRS = 5000
+# (label, sample): two made-up people who share only what the sentence gives everyone.
+HONEST_SAMPLES = (
+    ("per character, long pauses between words, long sample", "characters", None),
+    ("per character, long pauses between words, 30 gaps", "characters", 30),
+    ("word at a time, time by word length", "words", None),
+)
+
+
+def honest_events(kind: str, variation: float, gaps: int | None, rng: random.Random) -> list:
+    """One honest typist: the sentence's shared shape, each gap changed by the person."""
+    if kind == "words":
+        base = [120.0 * len(word) for word in VERIFICATION_SENTENCE.split()[1:]]
+    else:
+        base = [
+            700.0 if before == " " or after == " " else 150.0
+            for before, after in zip(VERIFICATION_SENTENCE, VERIFICATION_SENTENCE[1:])
+        ]
+    down, events = 0.0, []
+    for gap in [0.0, *base[:gaps]]:
+        down += gap * rng.lognormvariate(0, variation)
+        stamp = round(down, 1)
+        events.append({"key": "input", "down": stamp, "up": stamp})
+    for event, flight in zip(events, _derived_flights(events), strict=True):
+        event["flight"] = round(flight, 1)
+    return events
+
+
+def honest_pairs(job: tuple) -> dict:
+    """Share of pairs of honest typists the rule flags, with the old and the new threshold."""
+    label, kind, gaps, variation, pairs = job
+    rng = random.Random(f"{SEED} honest {label} {variation}")
+    drawn = [
+        tuple(
+            copy_match.pattern_from_events(honest_events(kind, variation, gaps, rng))
+            for _ in range(2)
+        )
+        for _ in range(pairs)
+    ]
+    new = sum(copy_match.is_copy(a, b) for a, b in drawn)
+    saved = copy_match.SHORT_COPY_SIMILARITY
+    try:
+        # Patched in this process only.
+        copy_match.SHORT_COPY_SIMILARITY = copy_match.COPY_SIMILARITY
+        old = sum(copy_match.is_copy(a, b) for a, b in drawn)
+    finally:
+        copy_match.SHORT_COPY_SIMILARITY = saved
+    return {
+        "sample": label,
+        "gaps": len(drawn[0][0].down) - 1,
+        "variation": variation,
+        "old": old / pairs,
+        "new": new / pairs,
+    }
+
+
+def strict_analysis(people: list[Person], executor=None) -> dict:
+    """The numbers behind ``SHORT_COPY_SIMILARITY``, and what it means for honest typists."""
+    human_jobs = [
+        (people, device, length, False, STRICT_PAIRS)
+        for device in CAPTURES
+        for length in STRICT_LENGTHS
+    ]
+    human_jobs += [(people, "phone", length, True, STRICT_PAIRS) for length in (20, 24)]
+    replay_jobs = [
+        (people, device, length, False)
+        for device in CAPTURES
+        for length in STRICT_LENGTHS
+        if length >= MIN_RHYTHM_POSITIONS
+    ]
+    replay_jobs.append((people, "phone", 24, True))
+    honest_jobs = [
+        (label, kind, gaps, variation, HONEST_PAIRS)
+        for label, kind, gaps in HONEST_SAMPLES
+        for variation in HONEST_VARIATION
+    ]
+    run = executor.map if executor else map
+    humans = run(short_human_pairs, human_jobs)
+    replays = run(short_replays, replay_jobs)
+    honest = run(honest_pairs, honest_jobs)
+    return {"humans": list(humans), "replays": list(replays), "honest": list(honest)}
+
+
+def render_strict(report: dict) -> list[str]:
+    strict = report["short_strict"]
+    lines = [
+        "",
+        f"## Short samples: the stricter similarity ({copy_match.SHORT_COPY_SIMILARITY}, "
+        f"below {copy_match.FULL_GAPS} gaps)",
+        "",
+        "| capture | input | gaps | different-person pairs | highest similarity | flagged |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in strict["humans"]:
+        lines.append(
+            f"| {r['capture']} | {r['input']} | {r['gaps']} | {r['pairs']} "
+            f"| {r['max_similarity']:.5f} | {r['flagged']} |"
+        )
+    lines += ["", "Replayed short samples still found:", ""]
+    for r in strict["replays"]:
+        shares = ", ".join(f"{label} {share:.1%}" for label, share in r["found"].items())
+        lines.append(
+            f"- {r['capture']}, {r['input']}, {r['gaps']} gaps ({r['samples']} samples): {shares}"
+        )
+    lines += [
+        "",
+        "Two honest synthetic typists who share the sentence's shape, share of pairs flagged",
+        "(for the documentation, not a rule):",
+        "",
+        "| sample | gaps | per-person variation | old threshold | new threshold |",
+        "|---|---|---|---|---|",
+    ]
+    for r in strict["honest"]:
+        lines.append(
+            f"| {r['sample']} | {r['gaps']} | {r['variation']:.0%} "
+            f"| {r['old']:.2%} | {r['new']:.2%} |"
+        )
+    return lines
+
+
+def merged_edit_rows(jobs: list[dict]) -> list[dict]:
+    totals: dict[tuple, list[int]] = {}
+    for job in jobs:
+        for (kind, count), counts in job["found"].items():
+            key = (CAPTURES[job["device"]], job["split"], kind, count)
+            total = totals.setdefault(key, [0, 0, 0])
+            for index, value in enumerate(counts):
+                total[index] += value
+    return [
+        {
+            "capture": capture,
+            "split": split,
+            "kind": kind,
+            "edits": count,
+            "found": hits,
+            "found_down_only": down,
+            "copies": copies,
+        }
+        for (capture, split, kind, count), (hits, down, copies) in totals.items()
+    ]
+
+
 def copy_analysis(job: tuple) -> dict:
     """How close two different human samples get, against how close a copy stays."""
-    people, device = job
+    people, tuning, device = job
     method = CAPTURES[device]
     kind = "desktop" if device == "desktop" else "mobile"
 
@@ -591,14 +929,20 @@ def copy_analysis(job: tuple) -> dict:
     flagged = checked = 0
     # [flagged, pairs]; the same person counts across sessions too.
     by_person = {"same person": [0, 0], "different people": [0, 0]}
+    by_split = {"tuning": [0, 0], "heldout": [0, 0], "one of each": [0, 0]}
+    patterns = [copy_match.pattern_from_events(events) for _, _, events, _ in samples]
     for i, (name, session, _, first) in enumerate(samples):
-        for other_name, other_session, _, second in samples[i + 1 :]:
+        for j, (other_name, other_session, _, second) in enumerate(samples[i + 1 :], i + 1):
             checked += 1
-            hit = rhythm_match.copied_sample(first, [second]) is not None
+            hit = copy_match.is_copy(patterns[j], patterns[i])
             flagged += hit
-            counts = by_person["same person" if name == other_name else "different people"]
-            counts[0] += hit
-            counts[1] += 1
+            sides = (name in tuning) + (other_name in tuning)
+            for counts in (
+                by_person["same person" if name == other_name else "different people"],
+                by_split[("heldout", "one of each", "tuning")[sides]],
+            ):
+                counts[0] += hit
+                counts[1] += 1
             if name != other_name:
                 group = groups["different subjects"]
             elif session == other_session:
@@ -628,9 +972,10 @@ def copy_analysis(job: tuple) -> dict:
     for label, scale, noise, offset_ms in COPY_KINDS:
         similarity, difference, downs = [], [], []
         caught = 0
-        for _, _, events, original in samples:
-            copy = profile(copied_events(events, scale, noise, offset_ms, rng))
-            caught += rhythm_match.copied_sample(copy, [original]) is not None
+        for (_, _, events, original), pattern in zip(samples, patterns, strict=True):
+            replayed = copied_events(events, scale, noise, offset_ms, rng)
+            copy = profile(replayed)
+            caught += copy_match.is_copy(copy_match.pattern_from_events(replayed), pattern)
             downs.append(down_gap_similarity(original, copy))
             similarity.append(comparable_rhythm_similarity(original, copy))
             difference.append(relative_difference(original["rhythm"], copy["rhythm"]))
@@ -655,6 +1000,7 @@ def copy_analysis(job: tuple) -> dict:
         "shipped_human_pairs": checked,
         "shipped_human_flagged": flagged,
         "shipped_flagged_by_person": by_person,
+        "shipped_flagged_by_split": by_split,
         "samples": len(samples),
         "reps_per_sentence": REPS_PER_SENTENCE,
         "human": human,
@@ -762,7 +1108,18 @@ def run_evaluation(
 ) -> dict:
     common = (people, tuning, heldout)
     jobs = [(*common, device, returning, innocent, designs) for device in CAPTURES]
-    copy_jobs = [(people, device) for device in CAPTURES]
+    copy_jobs = [(people, set(tuning), device) for device in CAPTURES]
+    edit_jobs = [
+        (person, "tuning" if person.name in tuning else "heldout", device)
+        for device in CAPTURES
+        for person in people
+        if person.name in tuning or person.name in heldout
+    ]
+    short_jobs = [
+        ([p for p in people if p.name in tuning], device, length)
+        for device in CAPTURES
+        for length in SHORT_LENGTHS
+    ]
     # Desktop without holds is the fallback for profiles stored before holds were.
     shipped_jobs = [
         (*common, device, returning, innocent, pool, with_holds)
@@ -774,12 +1131,19 @@ def run_evaluation(
             running = executor.map(evaluate, jobs)
             copying = executor.map(copy_analysis, copy_jobs)
             shipping = executor.map(shipped, shipped_jobs)
+            editing = executor.map(edit_copies, edit_jobs)
+            shortening = executor.map(short_copy_pairs, short_jobs)
+            strict = strict_analysis(people, executor)
             results, copies = list(running), list(copying)
             shipped_rows = list(shipping)
+            edits, short_pairs = list(editing), list(shortening)
     else:
+        strict = strict_analysis(people)
         results = [evaluate(job) for job in jobs]
         copies = [copy_analysis(job) for job in copy_jobs]
         shipped_rows = [shipped(job) for job in shipped_jobs]
+        edits = [edit_copies(job) for job in edit_jobs]
+        short_pairs = [short_copy_pairs(job) for job in short_jobs]
     rows = [row for device_rows in results for row in device_rows] + shipped_rows
     thresholds = script_thresholds(people)
     return {
@@ -798,7 +1162,51 @@ def run_evaluation(
         "short_samples": short_samples(people),
         "scripted": scripted_catch(thresholds),
         "copies": copies,
+        "edited_copies": merged_edit_rows(edits),
+        "short_copy_pairs": short_pairs,
+        "short_strict": strict,
+        "copy_setting": {
+            "max_edits": copy_match.MAX_EDITS,
+            "min_aligned_gaps": copy_match.MIN_ALIGNED_GAPS,
+            "similarity": copy_match.COPY_SIMILARITY,
+        },
     }
+
+
+def render_edited(report: dict) -> list[str]:
+    lines = [
+        "",
+        "## Copies with key events added or removed",
+        "",
+        f"Setting: {report['copy_setting']}. Each row covers exact, x1.25 and 2% noise bases.",
+        "",
+        "| capture | split | edit | events | found | found from the server gaps alone |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in report["edited_copies"]:
+        lines.append(
+            f"| {r['capture']} | {r['split']} | {r['kind']} | {r['edits']} "
+            f"| {r['found']} of {r['copies']} | {r['found_down_only']} of {r['copies']} |"
+        )
+    lines.append("")
+    for c in report["copies"]:
+        flagged = ", ".join(
+            f"{split} {hits} of {pairs}"
+            for split, (hits, pairs) in c["shipped_flagged_by_split"].items()
+        )
+        lines.append(f"Human pairs flagged ({c['capture']}), by split: {flagged}.")
+    lines += [
+        "",
+        "Samples cut short (tuning subjects, random human pairs):",
+        "",
+        "| capture | gaps | pairs | flagged position by position | flagged when lined up too |",
+        "|---|---|---|---|---|",
+    ]
+    for r in report["short_copy_pairs"]:
+        lines.append(
+            f"| {r['capture']} | {r['gaps']} | {r['pairs']} | {r['in_place']} | {r['lined_up']} |"
+        )
+    return lines + render_strict(report)
 
 
 def render(report: dict) -> str:
@@ -930,7 +1338,7 @@ def render(report: dict) -> str:
             f"human pair {c['similarity_margin']:.4f}); or if difference <= "
             f"{c['difference_threshold']:.4f} (margin {c['difference_margin']:.4f}).",
             "",
-            f"`copied_sample` flags {c['shipped_human_flagged']} of "
+            f"`is_copy` flags {c['shipped_human_flagged']} of "
             f"{c['shipped_human_pairs']} pairs of different human samples; share of each copy "
             "caught: "
             + ", ".join(f"{r['copy']} {r['shipped_caught']:.1%}" for r in c["copies"])
@@ -955,6 +1363,7 @@ def render(report: dict) -> str:
                 f"| {r['similarity_caught']:.1%} | {r['difference_median']:.4f} "
                 f"| {r['difference_max']:.4f} | {r['difference_caught']:.1%} |"
             )
+    lines += render_edited(report)
     return "\n".join(lines) + "\n"
 
 

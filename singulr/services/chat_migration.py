@@ -22,10 +22,12 @@ from singulr.models import (
     IPSession,
     MessageLog,
     Profile,
+    TypingPattern,
     VerificationToken,
     WaitingPerson,
 )
 from singulr.services.bans import remember_token
+from singulr.services.pattern_store import trim_patterns
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
 
 # The service messages and a refused call can report the same move at once.
@@ -106,6 +108,7 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             Ban.channel_id,
             MessageLog.channel_id,
             IPSession.channel_id,
+            TypingPattern.channel_id,
             ChatRole.attached_channel_id,
             ChannelSecuritySettings.channel_id,
             ChannelSecuritySettings.admin_ops_chat_id,
@@ -113,6 +116,7 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             await session.execute(
                 update(column.class_).where(column == old_id).values({column.key: new_id})
             )
+        await trim_patterns(session, new_id)
         await session.commit()
         _moved_ids[old_id] = new_id
         if len(_moved_ids) > MOVED_IDS_KEPT:
@@ -175,7 +179,7 @@ async def _drop_duplicate_profiles(session: AsyncSession, old_id: int, new_id: i
 async def _move_remembered_tokens(session: AsyncSession, goes: int, stays: int) -> None:
     """Hand a dropped ban's browsers to the one that stays; no row outlives its ban.
 
-    A later ban can get the dropped id. The browsers of a lifted ban are not handed to an
+    The dropped ban's own token comes first. A later ban can get the dropped id. The browsers of a lifted ban are not handed to an
     active one, which would make them block again.
     """
     going, staying = await session.get(Ban, goes), await session.get(Ban, stays)
@@ -185,7 +189,8 @@ async def _move_remembered_tokens(session: AsyncSession, goes: int, stays: int) 
             .where(BanDeviceToken.ban_id == goes)
             .order_by(BanDeviceToken.id)
         )
-        for token in tokens.all():
+        own = [going.device_token_hash] if going.device_token_hash else []
+        for token in [*own, *tokens.all()]:
             await remember_token(session, staying, token)
     await session.execute(delete(BanDeviceToken).where(BanDeviceToken.ban_id == goes))
 

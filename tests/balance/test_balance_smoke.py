@@ -21,14 +21,15 @@ def _write_fixture(path: Path) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=header)
         writer.writeheader()
-        # Opposite rhythms, so the app can tell the two apart.
-        for person, slow_pairs in (("made_up_1", 0), ("made_up_2", 1)):
+        # Different rhythms, so the app can tell the two apart. Not merely opposite: one shifted
+        # by a key would be the other, which the copy check reads as a copy.
+        for person, slow in (("made_up_1", {0, 2, 4, 6, 8}), ("made_up_2", {0, 1, 5})):
             for session in range(1, 9):
                 for rep in range(1, 3):
                     row = {"subject": person, "sessionIndex": session, "rep": rep}
                     row.update({f"H.{key}": 0.08 + 0.001 * rep for key in KEYS})
                     for index, (a, b) in enumerate(pairs):
-                        gap = 0.60 if index % 2 == slow_pairs else 0.12
+                        gap = 0.60 if index in slow else 0.12
                         row[f"DD.{a}.{b}"] = gap
                         row[f"UD.{a}.{b}"] = gap - 0.08
                     writer.writerow(row)
