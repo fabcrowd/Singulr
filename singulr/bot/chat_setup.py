@@ -774,6 +774,7 @@ async def _is_chat_admin(query, chat_id: int) -> bool:
 async def _owned_channels(session: AsyncSession, query, user_id: int) -> list[ChatRole]:
     """Protected channels this user may attach ops/log chats to."""
     rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
+    await session.commit()
     admined = []
     for row in rows:
         if await _is_chat_admin(query, row.chat_id):
@@ -925,6 +926,8 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
 
     async with SessionLocal() as session:
         row = await session.get(ChatRole, chat_id)
+        # No connection is held while Telegram is called.
+        await session.commit()
         if not await _is_chat_admin(query, chat_id):
             if query.message:
                 await query.message.reply_text(
@@ -958,6 +961,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             if row.role == ROLE_CHANNEL:
                 if query.message:
                     body = _tenant_status_text(row, *await _support_names(session, chat_id))
+                    await session.commit()
                     await query.message.reply_text(
                         f'"{title}" is already your protected channel.\n\n{body}'
                     )
@@ -975,7 +979,9 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
 
         # ops/log chats must attach to one of the clicker's protected channels
         user_id = query.from_user.id if query.from_user else 0
-        channels = await _owned_channels(session, query, user_id)
+        # Read apart, so that a row added above is not written before it is wanted.
+        async with SessionLocal() as lookup:
+            channels = await _owned_channels(lookup, query, user_id)
         if not channels:
             if query.message:
                 await query.message.reply_text(
@@ -1021,6 +1027,7 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
     async with SessionLocal() as session:
         row = await session.get(ChatRole, chat_id)
         channel = await session.get(ChatRole, channel_id)
+        await session.commit()
         if not row or not channel or channel.role != ROLE_CHANNEL:
             return
         if not (

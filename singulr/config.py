@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     fingerprint_secret_key: str = ""
 
     database_url: str = "sqlite+aiosqlite:///./singulr.db"
+    # Longest wait of a page request for a database connection before it is told to retry.
+    verify_busy_after_seconds: float = 20.0
 
     chain_rpc: str = "https://rpc.telcoin.network"
     chain_id: int = 2017

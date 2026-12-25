@@ -85,6 +85,8 @@ from singulr.services.waiting import (
     HELD,
     LATE_REQUEST,
     LINK_NOT_SENT,
+    NOT_REMOVED,
+    UNDECIDED,
     Waiting,
     mark_announced,
     record_waiting,
@@ -149,6 +151,8 @@ _CLOSE_STARTUP_DELAY_SECONDS = 60
 _WAITING_REASONS = {
     LINK_NOT_SENT: "I could not send this person a link.",
     LATE_REQUEST: "This person asked to join while I was not running.",
+    UNDECIDED: "This person finished the check, but I could not carry out the result.",
+    NOT_REMOVED: "This person was refused, but their join request is still open.",
 }
 DECLINED_TEXT = "Declined. They can ask to join again and will get a link."
 NOT_WAITING_TEXT = "This person is no longer waiting. They can ask to join again."
@@ -544,12 +548,11 @@ async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineK
         f"{who}.\nUser ID: {person.user_id}\n{_WAITING_REASONS[person.kind]}"
     )
     target = f"{person.channel_id}_{person.user_id}"
-    return text, InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("Let in without a check", callback_data=f"letin_{target}")],
-            [InlineKeyboardButton("Decline", callback_data=f"decline_{target}")],
-        ]
-    )
+    rows = [[InlineKeyboardButton("Decline", callback_data=f"decline_{target}")]]
+    if person.kind != NOT_REMOVED:
+        let_in = InlineKeyboardButton("Let in without a check", callback_data=f"letin_{target}")
+        rows.insert(0, [let_in])
+    return text, InlineKeyboardMarkup(rows)
 
 
 async def _card_delivered(person: Waiting, sent_to: int | None) -> None:
@@ -1019,7 +1022,9 @@ async def no_record_text(channel_id: int) -> str:
 async def _remove_banned(query, app: Application, channel_id: int, user_id: int) -> bool:
     """Remove someone whose ban is recorded; when Telegram refuses, say so to the admin."""
     refused = await _removal_refusal(app, channel_id, user_id, tap_again=True)
-    if refused and query.message:
+    if refused is None:
+        await remove_waiting(channel_id, user_id)
+    elif query.message:
         await query.message.reply_text(refused)
     return refused is None
 
@@ -1241,7 +1246,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             "Admin review denied your verification.",
         )
         removed = await _remove_banned(query, context.application, channel_id, user_id)
-        if removed and query.message:
+        if not removed:
+            await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
+        elif query.message:
             await query.message.reply_text(
                 f"User {user_id} denied and banned from the channel."
             )
@@ -1263,6 +1270,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 "fingerprint_hash"
             ]
             policy = await get_effective_channel_policy(session, channel_id)
+            # No connection is held while Telegram and the profile service are asked.
+            await session.commit()
             ctx = SocialProfileContext(
                 telegram_user_id=user_id,
                 channel_id=channel_id,
@@ -1528,6 +1537,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await get_registered_channel_ids(session)
         ):
             return
+        # The steps below open their own sessions and call Telegram.
+        await session.commit()
         if gone and not newly_banned:
             await _mark_member_left(channel_id, user_id)
         if newly_banned:
@@ -1754,6 +1765,34 @@ async def _list_linked_accounts(
         )
 
 
+async def keep_for_admins(
+    app: Application | None,
+    channel_id: int,
+    user_id: int,
+    decision: str,
+    name: str | None,
+    username: str | None,
+) -> str:
+    """After a decision that failed part way: what took effect, with any open request listed.
+
+    Nothing is changed in Telegram. Someone Telegram does not show as dealt with waits for
+    an admin.
+    """
+    status = await _member_status(app, channel_id, user_id) if app else None
+    if decision == "block":
+        if status != ChatMemberStatus.BANNED:
+            await record_waiting(channel_id, user_id, NOT_REMOVED, name or "", username)
+        return "block"
+    if decision != "pending" and status in (
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.ADMINISTRATOR,
+        ChatMemberStatus.OWNER,
+    ):
+        return "approve"
+    await record_waiting(channel_id, user_id, UNDECIDED, name or "", username)
+    return "pending"
+
+
 async def apply_verification_decision(
     app: Application,
     *,
@@ -1848,6 +1887,7 @@ async def apply_verification_decision(
         await notify_user_result(app, telegram_user_id, approved=False)
         refused = await _removal_refusal(app, channel_id, telegram_user_id)
         if refused:
+            await record_waiting(channel_id, telegram_user_id, NOT_REMOVED, "", None)
             await send_to_admins(
                 app,
                 channel_id,

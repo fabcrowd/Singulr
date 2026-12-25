@@ -129,6 +129,8 @@ async def _banning_chats(session: AsyncSession, user_id: int) -> list[int]:
 async def _appeal_to_operator(session: AsyncSession, message, user_id: int, bans: list[Ban]) -> None:
     """A ban without a chat is the operator's: saved for their appeals list, no card."""
     until = await _asked_until(session, bans)
+    # No connection is held while Telegram is called, here and in the handlers below.
+    await session.commit()
     if until:
         await message.reply_text(
             f"The operator already has your request. You can ask again after {_date(until)}."
@@ -158,12 +160,14 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await _appeal_to_operator(session, message, user.id, operator)
             return
         owners = await _banning_chats(session, user.id)
+        await session.commit()
         if not owners:
             await message.reply_text(NO_BAN_TEXT)
             return
         for channel_id in owners:
             bans = await _active_bans(session, user.id, Ban.channel_id == channel_id)
             until = await _asked_until(session, bans)
+            await session.commit()
             if until:
                 await message.reply_text(
                     "The admins already have your request. You can ask again after "
@@ -171,6 +175,7 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 )
                 continue
             row = await session.get(ChatRole, channel_id)
+            await session.commit()
             title = (row.title if row else "") or await get_channel_title(app, channel_id)
             appeal = await create_appeal(
                 session, telegram_user_id=user.id, reason=_APPEAL_REASON, ban_id=bans[0].id
@@ -234,6 +239,7 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     async with db.SessionLocal() as session:
         appeal = await session.get(AppealRecord, appeal_id)
         ban = await session.get(Ban, appeal.ban_id) if appeal and appeal.ban_id else None
+        await session.commit()
         if ban is None or ban.channel_id != channel_id:
             if query.message:
                 await query.message.reply_text(await no_record_text(channel_id))
@@ -243,11 +249,14 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await query.message.reply_text(ALREADY_DECIDED_TEXT)
             return
         user_id = appeal.telegram_user_id
-        if predates(appeal, await current_ban_since(session, user_id, channel_id)):
+        since = await current_ban_since(session, user_id, channel_id)
+        await session.commit()
+        if predates(appeal, since):
             if query.message:
                 await query.message.reply_text(OUT_OF_DATE_TEXT)
             return
         row = await session.get(ChatRole, channel_id)
+        await session.commit()
         title = (row.title if row else "") or await get_channel_title(app, channel_id)
         if action != "ok":
             await _decide_all(session, user_id, channel_id, APPEAL_STATUS_DENIED)

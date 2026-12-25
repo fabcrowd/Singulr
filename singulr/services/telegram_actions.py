@@ -506,6 +506,8 @@ async def notify_linked_accounts(
     """List members linked to a banned account in the alerts chat, for the admins to judge."""
     try:
         linked = await find_linked_members(session, user_id, channel_id)
+        # The caller's connection is given back before anyone is messaged.
+        await session.commit()
         if not linked:
             return
         lines = [f"🔗 Linked accounts of banned user {user_id}. They are still members:"]
