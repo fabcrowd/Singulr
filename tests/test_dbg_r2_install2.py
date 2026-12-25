@@ -85,9 +85,22 @@ def _bot_that_stops_confirming(failing: set[int]) -> MagicMock:
     return bot
 
 
-async def _confirm_reset(bot, user_data: dict | None = None) -> str:
-    update = _query("reset_confirm", bot)
-    context = MagicMock(bot=bot, user_data={} if user_data is None else user_data)
+async def _warn() -> dict:
+    """Send /reset while every admin check works."""
+    message = MagicMock()
+    message.reply_text = AsyncMock()
+    update = MagicMock(message=message)
+    update.effective_chat.type = "private"
+    update.effective_user.id = ADMIN
+    user_data: dict = {}
+    await tenant_reset.reset_command(update, MagicMock(bot=_admin_bot(), user_data=user_data))
+    return user_data
+
+
+async def _confirm_reset(bot, user_data: dict) -> str:
+    warned = user_data.get("reset_listed")
+    update = _query(warned[0] if warned else "reset_confirm", bot)
+    context = MagicMock(bot=bot, user_data=user_data)
     await tenant_reset.on_reset_callback(update, context)
     return update.callback_query.edit_message_text.await_args.args[0]
 
@@ -95,7 +108,7 @@ async def _confirm_reset(bot, user_data: dict | None = None) -> str:
 async def test_reset_names_a_chat_it_could_not_remove(app_db) -> None:
     await _add(_row(CHAT_A, "channel", "Alpha"), _row(CHAT_B, "channel", "Bravo"))
 
-    text = await _confirm_reset(_bot_that_stops_confirming({CHAT_B}))
+    text = await _confirm_reset(_bot_that_stops_confirming({CHAT_B}), await _warn())
 
     removed, _, failed = text.partition("I could not remove")
     assert "Alpha" in removed and "Bravo" not in removed, text
@@ -106,7 +119,7 @@ async def test_reset_names_a_chat_it_could_not_remove(app_db) -> None:
 async def test_reset_that_removed_nothing_does_not_say_complete(app_db) -> None:
     await _add(_row(CHAT_A, "channel", "Alpha"))
 
-    text = await _confirm_reset(_bot_that_stops_confirming({CHAT_A}))
+    text = await _confirm_reset(_bot_that_stops_confirming({CHAT_A}), await _warn())
 
     assert "reset complete" not in text and "already cleared" not in text, text
     assert "I could not remove" in text and "Alpha" in text
@@ -131,15 +144,8 @@ def _bot_that_cannot_check(failing: set[int]) -> MagicMock:
 async def test_reset_names_a_listed_chat_it_cannot_check_at_confirm(app_db, failing) -> None:
     # Bravo was installed by someone else, so only the warning shows it is this admin's.
     await _add(_row(CHAT_A, "channel", "Alpha"), _row(CHAT_B, "channel", "Bravo", by=ADDER))
-    message = MagicMock()
-    message.reply_text = AsyncMock()
-    update = MagicMock(message=message)
-    update.effective_chat.type = "private"
-    update.effective_user.id = ADMIN
-    user_data: dict = {}
-    await tenant_reset.reset_command(update, MagicMock(bot=_admin_bot(), user_data=user_data))
 
-    text = await _confirm_reset(_bot_that_cannot_check(failing), user_data)
+    text = await _confirm_reset(_bot_that_cannot_check(failing), await _warn())
 
     removed, _, failed = text.partition("I could not remove")
     assert "Bravo" in failed and "/reset again" in failed, text
@@ -148,13 +154,13 @@ async def test_reset_names_a_listed_chat_it_cannot_check_at_confirm(app_db, fail
     assert await _get(CHAT_B) is not None
 
 
-async def test_reset_after_a_restart_names_the_installers_unchecked_chat(app_db) -> None:
+async def test_reset_after_a_restart_with_unchecked_chats_removes_nothing(app_db) -> None:
     await _add(_row(CHAT_A, "channel", "Alpha"), _row(CHAT_B, "channel", "Bravo", by=ADDER))
 
-    text = await _confirm_reset(_bot_that_cannot_check({CHAT_A, CHAT_B}))
+    text = await _confirm_reset(_bot_that_cannot_check({CHAT_A, CHAT_B}), {})
 
-    assert "I could not remove" in text and "Alpha" in text, text
-    assert "Bravo" not in text, text
+    assert "Nothing was removed" in text and "/reset again" in text, text
+    assert await _get(CHAT_A) is not None and await _get(CHAT_B) is not None
 
 
 # --- moving a chat from one job to the other ------------------------------------
