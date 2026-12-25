@@ -778,7 +778,8 @@ function selectedKeystrokeCapture(text) {
 
 function validateTyping(input, expected) {
 
-  const typed = input.value;
+  // What is sent is trimmed, so white space around the sentence is not a mistake.
+  const typed = input.value.trim();
 
   if (typed === expected) {
 

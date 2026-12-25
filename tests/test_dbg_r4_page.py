@@ -100,3 +100,16 @@ def test_a_paste_is_still_refused(open_page) -> None:  # noqa: F811
 
     assert tab.page.input_value("#typed") == ""
     assert tab.page.is_disabled("#submit")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [("", " "), ("", "\n"), (" ", "")], ids=["space", "enter", "leading"]
+)
+def test_white_space_around_the_sentence_is_not_a_mistake(before, after, open_page) -> None:  # noqa: F811
+    tab = open_page()
+    tab.wait_for_form()
+    tab.page.check("#privacy")
+    tab.page.fill("#typed", before + VERIFICATION_SENTENCE + after)
+
+    assert tab.page.text_content("#match-hint") == "Sentence matches."
+    assert not tab.page.is_disabled("#submit")
