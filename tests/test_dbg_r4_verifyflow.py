@@ -14,7 +14,7 @@ from telegram.error import Forbidden
 
 from singulr.bot.handlers import on_verify_channel_callback, start_command
 from singulr.config import get_settings
-from singulr.copy.member import BANNED_DM
+from singulr.copy.member import BANNED_DM, BANNED_IN_DM
 from singulr.db import SessionLocal
 from singulr.main import app as web
 from singulr.models import Ban, ChatRole
@@ -102,7 +102,7 @@ async def test_a_banned_account_with_no_earlier_link_is_told(file_db: None, comm
 
     await start_command(update, SimpleNamespace(application=app, bot=app.bot))
 
-    assert _replies(update) == [BANNED_DM]
+    assert _replies(update) == [BANNED_IN_DM.format(chats="Harbor")]
     assert await _tokens() == 0
 
 

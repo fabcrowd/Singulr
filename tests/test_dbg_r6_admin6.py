@@ -162,3 +162,53 @@ async def test_approve_does_not_send_the_admin_to_a_list_that_cannot_help(
     app.bot.approve_chat_join_request.assert_not_awaited()
     assert "Removed users" not in reply and "tap Approve again" not in reply, reply
     assert "operator" in reply and "/appeal" in reply, reply
+
+
+# --- /start when the only ban is another chat's -----------------------------------
+
+
+@pytest.fixture
+def two_chats(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CHANNEL_ID", "0")
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def _start_replies(*banned_in: int) -> list[str]:
+    await test_dbg_r2_joinflow._add(
+        ChatRole(chat_id=CHAT, role="channel", title="Harbor", assigned_by=42),
+        ChatRole(chat_id=OTHER, role="channel", title="Lagoon", assigned_by=43),
+    )
+    async with test_dbg_r2_joinflow.SessionLocal() as session:
+        for chat_id in banned_in:
+            await record_ban(session, telegram_user_id=USER, channel_id=chat_id)
+    app = _bot_app()
+    message = MagicMock()
+    message.reply_text = AsyncMock()
+    user = SimpleNamespace(
+        id=USER, username="ann", first_name="Ann", last_name=None, language_code="en"
+    )
+    await start_command(
+        SimpleNamespace(effective_user=user, message=message),
+        SimpleNamespace(application=app, bot=app.bot),
+    )
+    assert await _tokens() == 0
+    return [call.args[0] for call in message.reply_text.await_args_list]
+
+
+async def test_start_names_the_chat_that_banned(file_db: None, two_chats: None) -> None:
+    (reply,) = await _start_replies(CHAT)
+
+    assert "this chat" not in reply, reply
+    assert "Harbor" in reply and "Lagoon" not in reply, reply
+    assert APPEAL_HINT in reply and "invite link" in reply, reply
+
+
+async def test_start_after_an_operator_ban_names_no_chat(file_db: None, two_chats: None) -> None:
+    (reply,) = await _start_replies(0)
+
+    assert "this chat" not in reply and APPEAL_HINT in reply, reply
+    assert "Harbor" not in reply and "Lagoon" not in reply, reply
+    assert "invite link" not in reply, reply

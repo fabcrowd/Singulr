@@ -49,7 +49,7 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
-from singulr.copy.member import BANNED_DM, CHAT_UNAVAILABLE_DM
+from singulr.copy.member import BANNED_DM, BANNED_IN_DM, BANNED_NO_CHAT_DM, CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import (
     DEVICE_MATCH_REASONS,
     EXISTING_BAN_REASON,
@@ -444,6 +444,26 @@ async def _send_verify_link(app: Application, message, user, channel_id: int) ->
     await end_wait_for_link(channel_id, user.id)
 
 
+async def _banned_from_text(app: Application, user_id: int, protected: list[int]) -> str:
+    """Name the protected chats whose own bans are on the account."""
+    async with SessionLocal() as session:
+        banning = (
+            await session.scalars(
+                select(Ban.channel_id)
+                .where(
+                    Ban.telegram_user_id == user_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                    Ban.channel_id.in_(protected),
+                )
+                .distinct()
+            )
+        ).all()
+    if not banning:
+        return BANNED_NO_CHAT_DM
+    names = [await get_channel_title(app, chat_id) for chat_id in banning]
+    return BANNED_IN_DM.format(chats=" and ".join(names))
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Manual /verify for members; first-contact install guide when nothing is linked."""
     from singulr.bot.chat_setup import admin_install_guide_text
@@ -473,7 +493,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             # A ban removes the waiting record, so a banned account can have nothing here.
             for chat_id in protected:
                 if await _has_active_ban(update.effective_user.id, chat_id):
-                    await update.message.reply_text(BANNED_DM)
+                    await update.message.reply_text(
+                        await _banned_from_text(
+                            context.application, update.effective_user.id, protected
+                        )
+                    )
                     return
             if not pending:
                 await update.message.reply_text(NOTHING_WAITING_TEXT)
