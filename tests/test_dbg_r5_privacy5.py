@@ -67,3 +67,21 @@ async def test_the_notices_say_what_admission_publishes(api_client: httpx.AsyncC
     for name, text in (await _notices(api_client)).items():
         assert "let into a community that shares its bans" in text, name
         assert "public and cannot be deleted" in text, name
+
+
+async def test_the_notices_name_the_browser_identifier(api_client: httpx.AsyncClient) -> None:
+    for name, text in (await _notices(api_client)).items():
+        assert "random identifier" in text, name
+        assert "browser's storage" in text, name
+        assert "second account in the same browser" in text, name
+        assert "until you clear the site's data" in text, name
+        assert "with your profile and any ban record" in text, name
+
+
+async def test_the_notices_say_what_outlasts_the_usual_periods(
+    api_client: httpx.AsyncClient,
+) -> None:
+    for name, text in (await _notices(api_client)).items():
+        assert "newest logged message of each person in each chat" in text, name
+        assert "until your account is banned again" in text, name
+        assert "link you never use is closed after 14 days" in text, name

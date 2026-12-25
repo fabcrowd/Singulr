@@ -28,7 +28,9 @@
   <li><strong>IP address hash</strong> — a one-way hash; the raw IP is never stored.</li>
   <li><strong>Telegram account details</strong> — user ID, username, and display name as provided by Telegram.</li>
   <li><strong>Verification attempts</strong> — the outcome (approved, held, denied) of each verification you make, including in other participating communities.</li>
+  <li><strong>Browser identifier</strong> — a random identifier that the verification page keeps in your browser's storage and sends with each check. Only its hash is stored on the server. It is used to recognise a banned device that returns and a second account in the same browser. It stays on your device until you clear the site's data; on the server the hash is kept with your profile and any ban record, which are not deleted automatically.</li>
 </ul>
+<p>Logged messages (writing-style summaries, never the text) are removed after 30 days, except the newest logged message of each person in each chat, which is kept longer with the username and display name of that time. When an admin approves your appeal, the record that clears your account of those bans is kept until your account is banned again. A request to join whose link you never use is closed after 14 days.</p>
 
 <h2>3. One profile across communities</h2>
 <p>Your verification profile is shared across all communities protected by this Singulr deployment. Verifying in one community builds the same profile consulted by others. Accounts and devices that demonstrably belong to the same person are <strong>linked</strong> internally — banning one linked account may restrict all of them.</p>
