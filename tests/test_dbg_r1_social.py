@@ -10,6 +10,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
+from singulr.services.channel_policy import (
+    get_effective_channel_policy,
+    upsert_channel_security_settings,
+)
 from singulr.services.matching import Decision, check_known_bad
 from singulr.services.social_profile import SocialProfileContext, TelegramNativeProvider
 from singulr.services.tokens import create_token
@@ -250,3 +254,32 @@ async def test_non_latin_title_and_name_are_not_folded() -> None:
     result = await _native("\u0413\u0430\u0432\u0430\u043d\u044c support", title=title)
 
     assert result.risk_score == 50
+
+
+# social:3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "fail_open"], ids=["new_chat", "stored_by_old_wizard"])
+async def test_security_keeps_the_operators_fail_closed_default(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    stored: str | None,
+) -> None:
+    monkeypatch.setenv("DEFAULT_SOCIAL_API_FAIL_MODE", "fail_closed")
+    get_settings.cache_clear()
+
+    row = await upsert_channel_security_settings(
+        db_session,
+        channel_id=42,
+        preset="balanced",
+        evasion_mode="balanced",
+        admin_ops_chat_id=None,
+    )
+    if stored is not None:
+        row.social_api_fail_mode = stored
+        await db_session.commit()
+
+    policy = await get_effective_channel_policy(db_session, 42)
+
+    assert policy.social_api_fail_mode == "fail_closed"
