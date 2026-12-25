@@ -14,6 +14,7 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import AppealRecord, Ban, Profile
 from singulr.services.blockchain import ChainClient
+from singulr.services.chain_reconcile import send_overturn
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reverification import STATUS_LEFT
 
@@ -120,6 +121,7 @@ async def local_unban(
     if not bans:
         return None
 
+    owed: list[Ban] = []
     for ban in bans:
         ban.status = BAN_STATUS_OVERTURNED
         ban.overturned_at = datetime.now(UTC)
@@ -144,18 +146,19 @@ async def local_unban(
                 sibling.chain_overturn_pending = ban.chain_overturn_pending
                 ban.chain_tx, ban.chain_overturn_pending = None, False
             else:
-                tx = await chain.overturn_ban(
-                    ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
-                )
-                if tx:
-                    ban.chain_tx, ban.chain_overturn_pending = tx, False
-                else:
-                    ban.chain_overturn_pending = True
+                ban.chain_overturn_pending = True
+                owed.append(ban)
 
     for ban in bans:
         await _mark_left(session, ban)
 
+    # Saved before the chain is asked: its answer can take long, and nothing is held for it.
     await session.commit()
+    for ban in owed:
+        await session.refresh(ban)
+        # Banned again or already sent while earlier ones waited: the sweep's to settle.
+        if ban.status == BAN_STATUS_OVERTURNED and ban.chain_overturn_pending:
+            await send_overturn(session, chain, ban)
     await session.refresh(bans[0])
     return bans[0]
 
