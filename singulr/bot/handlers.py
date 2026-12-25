@@ -18,6 +18,7 @@ from telegram.request import HTTPXRequest
 from singulr.bot.chat_setup import (
     ROLE_CHANNEL,
     ROLE_PENDING,
+    ask_pending_setups,
     get_registered_channel_ids,
     on_chat_attach_callback,
     on_chat_setup_callback,
@@ -445,16 +446,28 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     settings = get_settings()
     async with SessionLocal() as session:
         rows = (await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))).all()
+        pending = (
+            await session.scalars(
+                select(ChatRole).where(
+                    ChatRole.role == ROLE_PENDING,
+                    ChatRole.assigned_by == update.effective_user.id,
+                )
+            )
+        ).all()
     options = [(row.chat_id, row.title or str(row.chat_id)) for row in rows]
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
         options.insert(0, (settings.channel_id, "your channel"))
+    await ask_pending_setups(update.message, pending)
     if options:
         own = await _own_verification_chats(update.effective_user.id)
         options = [option for option in options if option[0] in own]
         if not options:
-            await update.message.reply_text(NOTHING_WAITING_TEXT)
+            if not pending:
+                await update.message.reply_text(NOTHING_WAITING_TEXT)
             return
     if not options:
+        if pending:
+            return
         bot = await context.bot.get_me()
         await update.message.reply_text(admin_install_guide_text(bot_username=bot.username))
         return

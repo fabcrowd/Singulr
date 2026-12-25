@@ -220,3 +220,53 @@ async def test_an_alert_that_reached_nobody_is_tried_again(installed: None) -> N
     await _ask_to_join(app, CHAT)
 
     assert len(_cards(app)) == 1
+
+
+# --- an owner who added the bot before pressing Start ----------------------------
+
+
+@pytest.mark.parametrize("other_community", [False, True], ids=["first", "shared"])
+async def test_start_asks_the_pending_setup_question(
+    file_db: None, monkeypatch: pytest.MonkeyPatch, other_community: bool
+) -> None:
+    monkeypatch.delenv("CHANNEL_ID")
+    get_settings.cache_clear()
+    await _add(
+        ChatRole(
+            chat_id=OTHER, role="pending", title="News", chat_type="channel", assigned_by=USER
+        )
+    )
+    if other_community:
+        await _add(ChatRole(chat_id=CHAT, role="channel", title="Harbor", assigned_by=1234))
+    app = _bot_app()
+    app.bot.get_me = AsyncMock(return_value=MagicMock(username="singulr_bot"))
+    update = _command()
+
+    await start_command(update, SimpleNamespace(application=app, bot=app.bot))
+    await drain_alerts()
+
+    (call,) = update.message.reply_text.await_args_list
+    assert "News" in call.args[0]
+    buttons = [
+        button.callback_data
+        for row in call.kwargs["reply_markup"].inline_keyboard
+        for button in row
+    ]
+    assert f"chatsetup_channel_{OTHER}" in buttons
+
+
+async def test_a_pending_owner_who_is_also_a_joiner_gets_both(file_db: None) -> None:
+    await _add(
+        ChatRole(
+            chat_id=OTHER, role="pending", title="News", chat_type="channel", assigned_by=USER
+        )
+    )
+    await _link()
+    app = _bot_app()
+    update = _command()
+
+    await start_command(update, SimpleNamespace(application=app, bot=app.bot))
+
+    question, link = _replies(update)
+    assert "News" in question
+    assert "token=" in link
