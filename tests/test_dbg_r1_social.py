@@ -164,8 +164,28 @@ async def test_one_bad_entry_does_not_disable_the_rest(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "content",
-    ["{not json", "[1, 2]", '{"entries": [{"telegram_user_id": "@x"}]}'],
-    ids=["not_json", "wrong_shape", "no_usable_entry"],
+    [
+        "{not json",
+        "[1, 2]",
+        "{}",
+        '{"users": [{"telegram_user_id": 1}]}',
+        '{"Entries": [{"telegram_user_id": 1}]}',
+        '{"telegram_user_id": 1}',
+        '{"entries": ""}',
+        '{"entries": {}}',
+        '{"entries": [{"telegram_user_id": "@x"}]}',
+    ],
+    ids=[
+        "not_json",
+        "top_level_list",
+        "empty_object",
+        "wrong_key",
+        "capital_key",
+        "entry_without_wrapper",
+        "entries_text",
+        "entries_object",
+        "no_usable_entry",
+    ],
 )
 async def test_blocklist_that_cannot_be_loaded_is_logged_as_error(
     db_session: AsyncSession,

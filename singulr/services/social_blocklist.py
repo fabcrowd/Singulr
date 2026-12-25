@@ -33,7 +33,10 @@ def load_blocklist(path: str | Path) -> dict[int, BlocklistEntry]:
             raise FileNotFoundError("file not found")
         # utf-8-sig: Windows editors and PowerShell 5.1 save with a byte order mark.
         raw = json.loads(file_path.read_text(encoding="utf-8-sig"))
-        items = raw.get("entries", [])
+        items = raw.get("entries")
+        # A mistyped or missing key must not read as an empty list: that admits everyone listed.
+        if not isinstance(items, list):
+            raise ValueError("expected an object with an 'entries' list")
         entries: dict[int, BlocklistEntry] = {}
         for number, item in enumerate(items, 1):
             try:
