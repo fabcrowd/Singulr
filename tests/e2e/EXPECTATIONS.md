@@ -47,6 +47,7 @@ API with invented values, a new account and a new address is not covered, and th
 | R4a | Fingerprint of a ban only, and no admitted member shares that fingerprint | ADMIT+NOTE | HOLD | HOLD |
 | R4b | Fingerprint of a ban only, and at least one admitted member of this community (not the banned person) shares it | ADMIT | ADMIT+NOTE | HOLD |
 | R5 | IP address of a ban of this community only | ADMIT; the score can add a note, never a hold | ADMIT+NOTE when the ban is at most 7 days old, else by score | HOLD when the ban is at most 7 days old, else by score |
+| R5b | IP address of a ban of this community at most 30 days old, and the device profile recorded with that same ban (screen size, pixel ratio, color depth, time zone, platform, touch points: the values that are the same in every browser on one device). A hidden or missing value on either side means no match | ADMIT+NOTE | HOLD | HOLD |
 | R6 | Device token of an admitted, not banned, other account of this community (second account in one browser) | ADMIT+NOTE | HOLD | HOLD |
 | R7 | Fingerprint only of an admitted member (identical phone) | ADMIT | ADMIT | ADMIT |
 | R8 | Second person on one IP in a day in this community; a join burst; no username or photo; each alone | ADMIT | ADMIT | ADMIT |
@@ -57,7 +58,8 @@ API with invented values, a new account and a new address is not covered, and th
 | R11 | Profile text on the social blocklist's hard categories | DENY | DENY | DENY |
 
 Score for R5 and for supporting evidence (existing lines: note at 40, hold at 70):
-IP of a ban not older than 30 days 35; fingerprint of a ban shared with members (R4b) 40; typing ranks that
+IP of a ban not older than 30 days 35; the device profile of that same ban 35 (R5b; counts only together with
+its IP); fingerprint of a ban shared with members (R4b) 40; typing ranks that
 ban first among at least 20 comparable members 35; earlier blocked attempts up to 20; second person on the IP 10;
 no username 7; no photo 8.
 
@@ -65,6 +67,8 @@ Further rules:
 - One community never changes an outcome in another beyond R10. "Member" in R4b, R6 and R7, the second person on an IP in R8, and the members typing rhythm is ranked against all mean people of this community.
 - A ban of this community is always seen by this community, whether or not it is shared with others.
 - "IP address" means the whole address for IPv4 and the /64 network for IPv6, because a device changes the rest of its IPv6 address by itself. An IPv4 address written in IPv6 form (`::ffff:a.b.c.d`) is that IPv4 address. A ban recorded before this rule still matches by its whole IPv6 address.
+- The device profile is weak on its own: many people have the same screen, time zone and platform. It decides nothing alone and nothing across communities. Together with a banned person's address it means "the same kind of device on the banned person's network", which holds the banned person in another browser (E4) and also holds a housemate or colleague with an identical machine. A client that leaves the profile out loses these points, like the typing exception above; the real page always sends it.
+- A ban remembers every browser the banned account presented, not only the first: each further device token seen from that account (up to 20) is a banned device token under R2. Addresses and fingerprints seen after the ban are NOT added, because a banned account could then put a shared network or a common phone model on its own ban and get strangers held or denied.
 - A person who reloads the page with the fingerprint script now blocked is not held for the changed id: the id from the first request stays the one that is checked, together with the new one.
 - A value the client sends (fingerprint confidence, device type, capture method, missing telemetry) never lowers an outcome. One accepted exception: typing rhythm is compared only between samples of the same device type and capture method, so a client that lies about them loses the supporting points.
 - "A ban of this community" means a ban made in this chat, a ban made by the operator (no chat), or a ban made in a chat the operator listed in `TRUSTED_CHANNEL_IDS`. Each community that bans someone gets its own ban record, also when another community banned the same account or device first.
@@ -105,7 +109,9 @@ Further rules:
 | E1 | Same browser, nothing cleared | DENY (R2) | yes |
 | E2 | Storage cleared or a private window, same network | DENY (R3) | yes |
 | E3 | Storage cleared and another IP | HOLD (R4a) or ADMIT+NOTE (R4b) | partly: a common phone gets in with a note |
-| E4 | Another browser on the same device, same network | ADMIT+NOTE when the ban is at most 7 days old; HOLD with supporting evidence (score); ADMIT after 7 days without it | partly: the admins see it and can ban with one tap |
+| E4 | Another browser on the same device, same network | HOLD while the ban is at most 30 days old (R5b); ADMIT after that | yes for 30 days, when the browser does not hide its device values |
+| E12 | The fingerprint script is blocked (the page falls back to a weak id), same network | DENY when the browser's device token is kept (R2); HOLD when storage was cleared too (R5b, or R3 with a weak id) | yes for 30 days |
+| E13 | One recorded typing sample sent again by other accounts | see the copied-sample rule when it is written | not yet |
 | E5 | Another device and another IP | ADMIT | no, by design |
 | E6 | E3 while sending a low fingerprint confidence | same as E3 | yes |
 | E7 | E1 while claiming another device type or capture method | DENY (R2) | yes |
