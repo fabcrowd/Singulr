@@ -479,6 +479,33 @@ async def test_the_rhythm_pool_index_exists_after_migration_and_is_used(tmp_path
         await engine.dispose()
 
 
+async def test_the_sample_index_exists_after_migration_and_is_used(tmp_path) -> None:
+    index = "ix_profiles_sample_written"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'old.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text(f"DROP INDEX {index}"))
+        for _ in range(2):
+            async with engine.begin() as conn:
+                await _apply_schema_patches(conn)
+        async with engine.connect() as conn:
+            columns = (await conn.execute(text(f"PRAGMA index_info({index})"))).fetchall()
+            plan = (
+                await conn.execute(
+                    text(
+                        "EXPLAIN QUERY PLAN SELECT keystroke_profile FROM profiles "
+                        "WHERE channel_id = -1 AND held_at >= '2026-01-01' "
+                        "ORDER BY held_at DESC LIMIT 100"
+                    )
+                )
+            ).fetchall()
+        assert [row[2] for row in columns] == ["channel_id", "held_at", "created_at"]
+        assert index in " ".join(str(row[-1]) for row in plan)
+    finally:
+        await engine.dispose()
+
+
 # --- 7. two submits of one link -----------------------------------------------
 
 

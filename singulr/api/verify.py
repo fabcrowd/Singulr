@@ -90,6 +90,7 @@ MAX_EVENT_TEXT_LENGTH = 32
 # Page timings are milliseconds since the first key press.
 MAX_EVENT_TIME_MS = 1e12
 MAX_WPM = 10_000
+_UNREAD = object()
 _DECISION_SEVERITY = {
     Decision.APPROVE: 0,
     Decision.FLAG: 1,
@@ -513,17 +514,20 @@ async def _store_profile(
     ip_hash: str,
     fingerprint_confidence: float | None,
     device_profile_hash: str | None = None,
+    profile: Profile | None | object = _UNREAD,
 ) -> None:
     """Create or refresh the user's profile for one device type in the token's chat.
 
-    A held submission never overwrites a member's profile.
+    ``profile`` is the stored row when the caller has just read it for this person,
+    device type and chat. A held submission never overwrites a member's profile.
     """
-    profile = await get_profile(
-        session,
-        token_row.telegram_user_id,
-        device_type=device_type,
-        channel_id=token_row.channel_id,
-    )
+    if profile is _UNREAD:
+        profile = await get_profile(
+            session,
+            token_row.telegram_user_id,
+            device_type=device_type,
+            channel_id=token_row.channel_id,
+        )
     if profile is None:
         profile = Profile(
             telegram_user_id=token_row.telegram_user_id,
@@ -842,6 +846,7 @@ async def submit(
         keystroke_profile=keystroke_profile,
         ip_hash=ip_hash,
         fingerprint_confidence=body.fingerprint_confidence,
+        profile=previous,
     )
     payload = _decision_payload(
         decision=decision_name,

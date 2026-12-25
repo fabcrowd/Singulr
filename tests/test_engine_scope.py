@@ -316,6 +316,53 @@ async def test_the_pool_is_the_same_as_the_one_selected_in_sql(
     assert [profile.id for profile in pool] == expected
 
 
+@pytest.mark.parametrize("channel", [CHANNEL, OTHER_CHANNEL, None])
+async def test_copied_sample_candidates_are_those_of_one_coalesce_query(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, channel: int | None
+) -> None:
+    monkeypatch.setattr(get_settings(), "channel_id", CHANNEL)
+    monkeypatch.setattr(matching, "COPIED_SAMPLE_ROWS", 30)
+    rng = random.Random(9)
+    now = datetime.now(UTC)
+    rows = []
+    for index in range(600):
+        created = now - timedelta(minutes=rng.randrange(20 * 24 * 60))
+        held = now - timedelta(minutes=rng.randrange(20 * 24 * 60))
+        rows.append(
+            _member(
+                MEMBER + index,
+                channel_id=rng.choice([CHANNEL, None, 0, OTHER_CHANNEL]),
+                keystroke_profile={"row": index},
+                created_at=created,
+                held_at=held if rng.random() < 0.3 else None,
+            )
+        )
+    await _add(db_session, *rows)
+    written = func.coalesce(Profile.held_at, Profile.created_at)
+    here = [] if channel is None else [of_this_chat(Profile.channel_id, channel)]
+    expected = list(
+        await db_session.scalars(
+            select(Profile.keystroke_profile)
+            .where(
+                *here,
+                Profile.telegram_user_id != MEMBER,
+                written >= now - timedelta(days=matching.COPIED_SAMPLE_WINDOW_DAYS),
+            )
+            .order_by(written.desc(), Profile.id.desc())
+            .limit(matching.COPIED_SAMPLE_ROWS)
+        )
+    )
+    seen: list[dict] = []
+    monkeypatch.setattr(matching, "copied_sample", lambda _probe, others: seen.extend(others))
+
+    await matching._sample_was_copied(
+        db_session, keystroke_profile={}, telegram_user_id=MEMBER, channel_id=channel
+    )
+
+    assert len(expected) == matching.COPIED_SAMPLE_ROWS
+    assert seen == expected
+
+
 async def test_the_pool_query_is_bounded_and_reads_no_json(db_session: AsyncSession) -> None:
     banned, _ = await _rhythm_world(db_session)
     statements: list[str] = []

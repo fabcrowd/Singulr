@@ -135,7 +135,9 @@ async def claim_verification_token(session: AsyncSession, token: str) -> Verific
     )
     if result.rowcount == 0:
         return None
-    row = await session.scalar(select(VerificationToken).where(VerificationToken.token == token))
+    # A row this session already read is returned without reading it again: a second select
+    # would not overwrite its loaded values either, and the update above set ``used`` on it.
+    row = await session.get(VerificationToken, token)
     if row is None:
         return None
     expires = row.expires_at.replace(tzinfo=UTC) if row.expires_at.tzinfo is None else row.expires_at

@@ -76,6 +76,8 @@ class Profile(Base):
         ),
         # The rhythm pool: the newest members of one chat on one device type.
         Index("ix_profiles_rhythm_pool", "channel_id", "status", "device_type", "created_at"),
+        # R9d: the latest written samples of one chat, held ones and never-held ones.
+        Index("ix_profiles_sample_written", "channel_id", "held_at", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

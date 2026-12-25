@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import Row, Select, and_, func, not_, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
@@ -17,7 +17,7 @@ from singulr.services.automation_score import (
     resolve_automation_outcome,
 )
 from singulr.services.blockchain import ChainClient, ChainUnavailableError
-from singulr.services.chat_scope import of_this_chat
+from singulr.services.chat_scope import chat_values, of_this_chat
 from singulr.services.evasion_score import compute_evasion_signals
 from singulr.services.channel_policy import (
     DEFAULT_INSTANT_BAN_CATEGORIES,
@@ -266,6 +266,47 @@ async def _resolve_effective_policy(
     )
 
 
+def _newest_profiles(
+    columns: list,
+    *,
+    parts: list[tuple],
+    channel_id: int | None,
+    limit: int,
+) -> Select:
+    """``columns`` of the newest ``limit`` profiles of this chat among all ``parts``.
+
+    A part is (filters, index columns they hold fixed, time column); rows are ordered by
+    that time, then id. Each part and stored chat value is one ordered, limited read, and
+    the reads are merged: one read with OR over them cannot follow an index and sorts
+    every matching row. The parts must not overlap.
+    """
+    # A leading column that is one value within a read changes no order there; Postgres
+    # needs it in the order to read NULL values in index order.
+    chats = (
+        [([], [])]
+        if channel_id is None
+        else [
+            ([value], [Profile.channel_id])
+            for value in chat_values(Profile.channel_id, channel_id)
+        ]
+    )
+    reads = [
+        select(*columns, written.label("written_at"), Profile.id.label("row_id"))
+        .where(*chat, *filters)
+        .order_by(*(column.desc() for column in (*chat_column, *fixed, written, Profile.id)))
+        .limit(limit)
+        .subquery()
+        for filters, fixed, written in parts
+        for chat, chat_column in chats
+    ]
+    merged = reads[0] if len(reads) == 1 else union_all(*map(select, reads)).subquery()
+    return (
+        select(*(merged.c[column.key] for column in columns))
+        .order_by(merged.c.written_at.desc(), merged.c.row_id.desc())
+        .limit(limit)
+    )
+
+
 async def _rhythm_member_pool(
     session: AsyncSession,
     *,
@@ -273,22 +314,31 @@ async def _rhythm_member_pool(
     capture_method: str,
     excluded: set[int],
     channel_id: int | None,
-) -> list[Profile]:
+) -> list[Row]:
     """The newest comparable member records of this chat, one per person.
 
     The JSON checks run here, on a bounded set of rows: in SQL they read every
     member profile.
     """
-    candidates = await session.scalars(
-        select(Profile)
-        .where(
-            *_in_community(Profile.channel_id, channel_id),
-            Profile.status.in_(MEMBER_STATUSES),
-            Profile.device_type == device_type,
-            Profile.telegram_user_id.not_in(excluded),
+    # One part per status: the index is in creation order only within one.
+    candidates = await session.execute(
+        _newest_profiles(
+            [Profile.id, Profile.telegram_user_id, Profile.keystroke_profile],
+            parts=[
+                (
+                    [
+                        Profile.status == status,
+                        Profile.device_type == device_type,
+                        Profile.telegram_user_id.not_in(excluded),
+                    ],
+                    [],
+                    Profile.created_at,
+                )
+                for status in MEMBER_STATUSES
+            ],
+            channel_id=channel_id,
+            limit=RHYTHM_CANDIDATE_ROWS,
         )
-        .order_by(Profile.created_at.desc(), Profile.id.desc())
-        .limit(RHYTHM_CANDIDATE_ROWS)
     )
     comparable = []
     for row in candidates:
@@ -408,16 +458,23 @@ async def _sample_was_copied(
 ) -> bool:
     """R9d: this sample is a near-copy of one another account sent here lately."""
     # A held write rewrites the sample and sets held_at; no column dates other rewrites.
-    written_at = func.coalesce(Profile.held_at, Profile.created_at)
+    # So a row is dated by held_at, or by created_at while that is empty.
+    since = datetime.now(UTC) - timedelta(days=COPIED_SAMPLE_WINDOW_DAYS)
+    other = Profile.telegram_user_id != telegram_user_id
     others = await session.scalars(
-        select(Profile.keystroke_profile)
-        .where(
-            *_in_community(Profile.channel_id, channel_id),
-            Profile.telegram_user_id != telegram_user_id,
-            written_at >= datetime.now(UTC) - timedelta(days=COPIED_SAMPLE_WINDOW_DAYS),
+        _newest_profiles(
+            [Profile.keystroke_profile],
+            parts=[
+                ([other, Profile.held_at >= since], [], Profile.held_at),
+                (
+                    [other, Profile.held_at.is_(None), Profile.created_at >= since],
+                    [Profile.held_at],
+                    Profile.created_at,
+                ),
+            ],
+            channel_id=channel_id,
+            limit=COPIED_SAMPLE_ROWS,
         )
-        .order_by(written_at.desc(), Profile.id.desc())
-        .limit(COPIED_SAMPLE_ROWS)
     )
     return copied_sample(keystroke_profile, list(others)) is not None
 
@@ -550,6 +607,8 @@ async def check_known_bad(
 
     # R4a / R4b
     shared_with_member = False
+    # Whether a member here uses this fingerprint; None until something has read it.
+    fp_member: bool | None = None
     if ban_by_fp:
         factors.append("exact_fingerprint_match")
         if same_ip:
@@ -571,6 +630,9 @@ async def check_known_bad(
             member_filters.append(Profile.telegram_user_id.not_in(banned_ids))
         member = await session.scalar(select(Profile.id).where(*member_filters).limit(1))
         shared_with_member = fingerprint_weak or member is not None
+        # Only a find settles it: this read leaves out the banned accounts.
+        if member is not None:
+            fp_member = True
         if not shared_with_member:
             decision = Decision.FLAG if preset == "open" else Decision.PENDING
         elif preset == "strict":
@@ -613,7 +675,8 @@ async def check_known_bad(
             )
         )
     elif not ban_by_fp:
-        if await session.scalar(member_with_fp) is not None:
+        fp_member = await session.scalar(member_with_fp) is not None
+        if fp_member:
             factors.append("shared_fingerprint_with_member")
 
     # R10
@@ -694,7 +757,9 @@ async def check_known_bad(
         if attempt_count:
             factors.append(f"prior_blocks:{attempt_count}")
             # A phone that members here share is common: the attempts decide nothing.
-            if await session.scalar(member_with_fp) is not None:
+            if fp_member is None:
+                fp_member = await session.scalar(member_with_fp) is not None
+            if fp_member:
                 attempt_count = 0
             elif (
                 attempt_count >= get_settings().attempt_escalation_threshold

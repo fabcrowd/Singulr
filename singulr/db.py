@@ -344,6 +344,12 @@ _RHYTHM_POOL_INDEX = (
 )
 
 
+_SAMPLE_WRITTEN_INDEX = (
+    "CREATE INDEX IF NOT EXISTS ix_profiles_sample_written "
+    "ON profiles(channel_id, held_at, created_at)"
+)
+
+
 _DEVICE_PROFILE_INDEXES = tuple(
     f"CREATE INDEX IF NOT EXISTS ix_{table}_device_profile_hash ON {table}(device_profile_hash)"
     for table in ("profiles", "ip_sessions", "bans")
@@ -353,5 +359,10 @@ _DEVICE_PROFILE_INDEXES = tuple(
 async def _create_cleanup_indexes(conn) -> None:
     from sqlalchemy import text
 
-    for statement in (*_CLEANUP_INDEXES, _RHYTHM_POOL_INDEX, *_DEVICE_PROFILE_INDEXES):
+    for statement in (
+        *_CLEANUP_INDEXES,
+        _RHYTHM_POOL_INDEX,
+        _SAMPLE_WRITTEN_INDEX,
+        *_DEVICE_PROFILE_INDEXES,
+    ):
         await conn.execute(text(statement))
