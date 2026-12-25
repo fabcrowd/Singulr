@@ -16,6 +16,9 @@ from singulr.models import ChannelSecuritySettings, ChatRole
 
 logger = logging.getLogger(__name__)
 
+# user_data key: the protected chats the last /reset warning named.
+_LISTED_KEY = "reset_listed"
+
 
 def _confirm_keyboard() -> InlineKeyboardMarkup:
     """Yes / cancel buttons for tenant reset."""
@@ -72,15 +75,18 @@ def _reset_warning_text(channels: list[ChatRole]) -> str:
 
 
 def _reset_complete_text(
-    channels: list[ChatRole], *, left: list[str], manual: list[str]
+    channels: list[ChatRole], *, left: list[str], manual: list[str], failed: list[ChatRole]
 ) -> str:
     """Summary after a confirmed reset."""
-    names = "\n".join(f"• {ch.title or ch.chat_id}" for ch in channels)
-    lines = [
-        "✅ Singulr reset complete for:",
-        names,
-        "",
-    ]
+    lines = []
+    if channels:
+        lines.append("✅ Singulr reset complete for:")
+        lines.extend(f"• {ch.title or ch.chat_id}" for ch in channels)
+        lines.append("")
+    if failed:
+        lines.append("⚠️ I could not remove these, so they are still set up. Send /reset again:")
+        lines.extend(f"• {ch.title or ch.chat_id}" for ch in failed)
+        lines.append("")
     if left:
         lines.append("I left these chats automatically:")
         lines.extend(f"• {name}" for name in left)
@@ -89,8 +95,9 @@ def _reset_complete_text(
         lines.append("Remove me manually from these chats (Settings → Administrators):")
         lines.extend(f"• {name}" for name in manual)
         lines.append("")
-    lines.append("To use Singulr again, add me to a channel and send /setup in DM.")
-    return "\n".join(lines)
+    if channels:
+        lines.append("To use Singulr again, add me to a channel and send /setup in DM.")
+    return "\n".join(lines).rstrip()
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -136,6 +143,7 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
+    context.user_data[_LISTED_KEY] = [ch.chat_id for ch in channels]
     await message.reply_text(
         _reset_warning_text(channels),
         reply_markup=_confirm_keyboard(),
@@ -184,22 +192,37 @@ async def clear_single_tenant(
 async def clear_user_tenants(
     bot,
     user_id: int,
-) -> tuple[list[ChatRole], list[str], list[str]]:
-    """Delete tenant rows and attempt to leave linked chats."""
-    channels = await _owned_protected_channels(bot, user_id)
-    if not channels:
-        return [], [], []
+    listed: list[int] | None = None,
+) -> tuple[list[ChatRole], list[str], list[str], list[ChatRole]]:
+    """Delete tenant rows and attempt to leave linked chats.
 
+    Returns (removed, left, manual, failed): a chat is in removed or failed, never both.
+    """
+    removed: list[ChatRole] = []
+    failed: list[ChatRole] = []
     all_left: list[str] = []
     all_manual: list[str] = []
-    for channel in channels:
+    for channel in await _owned_protected_channels(bot, user_id):
         _, left, manual, error = await clear_single_tenant(bot, user_id, channel.chat_id)
         if error:
             logger.warning("clear_single_tenant(%s): %s", channel.chat_id, error)
+            failed.append(channel)
             continue
+        removed.append(channel)
         all_left.extend(left)
         all_manual.extend(manual)
-    return channels, all_left, all_manual
+    # An admin check that fails leaves a chat out of the loop above, and it must still be
+    # named. Without the warning's list (after a restart), the user's own installs are named.
+    handled = {ch.chat_id for ch in (*removed, *failed)}
+    async with SessionLocal() as session:
+        rows = (
+            await session.scalars(select(ChatRole).where(ChatRole.role == ROLE_CHANNEL))
+        ).all()
+    for row in rows:
+        expected = row.assigned_by == user_id if listed is None else row.chat_id in listed
+        if expected and row.chat_id not in handled:
+            failed.append(row)
+    return removed, all_left, all_manual, failed
 
 
 async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -218,9 +241,13 @@ async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if query.data != "reset_confirm":
         return
 
-    channels, left, manual = await clear_user_tenants(context.bot, query.from_user.id)
-    if not channels:
+    channels, left, manual, failed = await clear_user_tenants(
+        context.bot, query.from_user.id, context.user_data.get(_LISTED_KEY)
+    )
+    if not channels and not failed:
         await query.edit_message_text("Nothing to reset — your installs were already cleared.")
         return
 
-    await query.edit_message_text(_reset_complete_text(channels, left=left, manual=manual))
+    await query.edit_message_text(
+        _reset_complete_text(channels, left=left, manual=manual, failed=failed)
+    )

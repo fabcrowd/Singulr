@@ -33,6 +33,7 @@ from singulr.copy.member import (
     APPROVE_DM,
     PASSED_DM,
     PENDING_DM,
+    REQUEST_GONE_DM,
     RESTRICTED_DM,
 )
 
@@ -173,6 +174,14 @@ async def notify_letting_in(
         await app.bot.send_message(
             chat_id=user_id, text=text, parse_mode="HTML" if link else None
         )
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+
+
+async def notify_request_gone(app: Application, user_id: int) -> None:
+    """There is no join request to approve; Telegram may refuse this message."""
+    try:
+        await app.bot.send_message(chat_id=user_id, text=REQUEST_GONE_DM)
     except TelegramError as exc:
         logger.warning("Could not notify user %s: %s", user_id, exc)
 

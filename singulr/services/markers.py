@@ -17,11 +17,11 @@ LINK_OWED_MARK = "link_owed"
 LINK_OWED_TO = "link_owed_to"
 
 
-def is_logged_message():
+def is_logged_message(model=MessageLog):
     """Filter for rows that record a message the person wrote."""
     return and_(
         *(
-            MessageLog.message_features[mark].as_string().is_(None)
+            model.message_features[mark].as_string().is_(None)
             for mark in (ALERT_MARK, PRIVATE_CARD_MARK, LINK_OWED_MARK)
         )
     )

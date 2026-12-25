@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from math import ceil
@@ -31,7 +32,12 @@ from singulr.bot.group_gate import build_group_gate
 from singulr.bot.install_help import INVITE_RIGHT
 from singulr.bot.chat_migration import MigrationBot, on_chat_migrate
 from singulr.bot.tenant_reset import help_command, on_reset_callback, reset_command
-from singulr.bot.security_wizard import build_security_wizard_handler, on_setup_policy_callback, security_cancel
+from singulr.bot.security_wizard import (
+    build_security_wizard_handler,
+    is_old_question,
+    on_setup_policy_callback,
+    security_cancel,
+)
 from singulr.bot.ban_flow import (
     category_keyboard,
     is_ban_start,
@@ -70,6 +76,7 @@ from singulr.services.telegram_actions import (
     log_to_channel,
     log_to_ops_channel,
     notify_admit_failed,
+    notify_request_gone,
     notify_letting_in,
     notify_linked_accounts,
     notify_user_denied,
@@ -126,6 +133,8 @@ VERIFY_RECENT_DAYS = 7
 NOT_ADMIN_TEXT = "Only channel administrators can use this action."
 # Telegram lets a bot message a join requester for 5 minutes (ChatJoinRequest.user_chat_id).
 STALE_JOIN_SECONDS = 300
+# How long a channel's linked discussion group, or its having none, is trusted.
+LINKED_CHAT_CACHE_SECONDS = 300
 # Quiet time after the last queued request before the one alert about them goes out.
 STALE_ALERT_DELAY_SECONDS = 20
 # Left free in the late-request alert for its heading and the private note.
@@ -135,6 +144,8 @@ HELD_SHOWN = 10
 BAN_HISTORY_SHOWN = 10
 # Seconds between the membership reads that follow a failed approval.
 ADMIT_CHECK_DELAYS = (1, 3)
+# A longer flood wait before one of those reads ends the check.
+ADMIT_CHECK_MAX_WAIT_SECONDS = 5
 HELD_WRONG_PLACE_TEXT = "Send /held in the alerts chat or in a private chat with me."
 _STALE_KEY = "stale_join_requests"
 _STALE_JOB_KEY = "stale_join_jobs"
@@ -261,8 +272,9 @@ async def _admit_and_tell(
     await notify_letting_in(app, channel_id, user_id, by_admin=by_admin, with_link=link_in_dm)
     try:
         await _grant_and_confirm(app, channel_id, user_id)
-    except TelegramError:
-        await notify_admit_failed(app, user_id)
+    except TelegramError as exc:
+        tell = notify_request_gone if _request_is_gone(exc) else notify_admit_failed
+        await tell(app, user_id)
         raise
 
 
@@ -283,6 +295,11 @@ async def _grant_and_confirm(app: Application, channel_id: int, user_id: int) ->
                 break
             except BadRequest:  # a subclass of NetworkError that a retry does not help
                 break
+            except RetryAfter as flood:
+                wait = retry_seconds(flood.retry_after)
+                if delay is None or wait > ADMIT_CHECK_MAX_WAIT_SECONDS:
+                    break
+                await asyncio.sleep(wait)
             except NetworkError:
                 if delay is None:
                     break
@@ -808,6 +825,12 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     channel_id = request.chat.id
     user = request.from_user
 
+    # The bot can be an admin of chats nobody asked it to protect: it lets nobody into those.
+    if channel_id != settings.channel_id:
+        async with SessionLocal() as session:
+            if channel_id not in await get_registered_channel_ids(session):
+                return
+
     # The request may be old (the bot was down): an admin can have let them in already.
     membership_known = True
     try:
@@ -905,34 +928,51 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
 
 
-async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """True for any registered/configured channel or one of their linked discussion groups."""
+async def _watched_chats() -> set[int]:
+    """The registered and configured protected chats."""
     settings = get_settings()
     async with SessionLocal() as session:
         registered = await get_registered_channel_ids(session)
     watched = set(registered)
     if settings.channel_id:
         watched.add(settings.channel_id)
+    return watched
+
+
+async def _linked_groups(
+    watched: set[int], context: ContextTypes.DEFAULT_TYPE
+) -> dict[int, int]:
+    """{discussion group: its channel}; a group that is protected itself is left out."""
+    linked_map = context.application.bot_data.setdefault("watcher_linked_chats", {})
+    groups: dict[int, tuple[float, int]] = {}
+    for channel_id in watched:
+        expires, linked = linked_map.get(channel_id, (0.0, None))
+        if time.monotonic() >= expires:
+            try:
+                channel = await context.bot.get_chat(channel_id)
+            except Exception:  # noqa: BLE001 — transient API failure; retry on next message
+                logger.warning("get_chat(%s) failed while resolving linked discussion group", channel_id)
+                # The last answer, if there is one, still stands.
+            else:
+                linked = channel.linked_chat_id or 0
+                expires = time.monotonic() + LINKED_CHAT_CACHE_SECONDS
+                linked_map[channel_id] = (expires, linked)
+        # A group moved to another channel: the newer answer counts.
+        if linked and linked not in watched and expires >= groups.get(linked, (0.0, 0))[0]:
+            groups[linked] = (expires, channel_id)
+    return {group: channel_id for group, (_, channel_id) in groups.items()}
+
+
+async def _is_watched_chat(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """True for any registered/configured channel or one of their linked discussion groups."""
+    watched = await _watched_chats()
     if not watched:
         # Nothing configured yet — fail closed so we never profile arbitrary
         # chats the bot happens to sit in before onboarding.
         return False
     if chat_id in watched:
         return True
-    linked_map = context.application.bot_data.setdefault("watcher_linked_chats", {})
-    for channel_id in watched:
-        linked = linked_map.get(channel_id)
-        if linked is None:
-            try:
-                channel = await context.bot.get_chat(channel_id)
-            except Exception:  # noqa: BLE001 — transient API failure; retry on next message
-                logger.warning("get_chat(%s) failed while resolving linked discussion group", channel_id)
-                continue
-            linked = channel.linked_chat_id or 0
-            linked_map[channel_id] = linked
-        if linked and chat_id == linked:
-            return True
-    return False
+    return chat_id in await _linked_groups(watched, context)
 
 
 async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -954,8 +994,10 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
     display_name = " ".join(part for part in (user.first_name, user.last_name) if part) or None
     identity_change_body: str | None = None
     # A linked discussion group's messages belong to its channel.
-    linked = context.application.bot_data.get("watcher_linked_chats", {})
-    protected = next((c for c, group in linked.items() if group == channel_id), channel_id)
+    watched = await _watched_chats()
+    protected = channel_id
+    if channel_id not in watched:
+        protected = (await _linked_groups(watched, context)).get(channel_id, channel_id)
     async with SessionLocal() as session:
         profiles = (
             await session.scalars(
@@ -992,7 +1034,7 @@ async def on_channel_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         session.add(
             MessageLog(
                 telegram_user_id=user.id,
-                channel_id=channel_id,
+                channel_id=protected,
                 message_id=message_id,
                 username_snapshot=username,
                 display_name_snapshot=display_name,
@@ -1470,7 +1512,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 reply_markup=category_keyboard(channel_id, user_id),
             )
     elif data.startswith("sec_"):
-        if query.message:
+        # A tap no step takes; "start again" would throw away a newer question still open.
+        if not await is_old_question(query, context) and query.message:
             await query.message.reply_text(
                 "This setup session expired. Send /security to start again."
             )
@@ -1615,6 +1658,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     Ban.telegram_user_id == user_id,
                     # In the primary chat this includes bans from before chats were stored.
                     of_this_chat(Ban.channel_id, channel_id),
+                    # The operator's ban is not a chat admin's to lift.
+                    Ban.channel_id.is_distinct_from(0),
                     Ban.status == BAN_STATUS_ACTIVE,
                 )
             )
@@ -1630,8 +1675,13 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def run_watcher_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Periodic job comparing member stylometry to banned profiles."""
+    try:
+        groups = await _linked_groups(await _watched_chats(), context)
+    except Exception:  # noqa: BLE001 — the sweep still runs without the links
+        logger.exception("Could not resolve linked discussion groups for the watcher")
+        groups = {}
     async with SessionLocal() as session:
-        matches = await find_watcher_matches(session)
+        matches = await find_watcher_matches(session, linked_groups=groups)
     for match in matches:
         channel_id = match.get("channel_id") or get_settings().channel_id
         if not channel_id:
@@ -1741,7 +1791,11 @@ def build_bot_application() -> Application:
     )
     app.add_handler(
         MessageHandler(
-            (filters.ChatType.CHANNEL | filters.ChatType.GROUPS) & filters.TEXT & ~filters.COMMAND,
+            (filters.ChatType.CHANNEL | filters.ChatType.GROUPS)
+            & filters.TEXT
+            & ~filters.COMMAND
+            # An edit is the same message again.
+            & (filters.UpdateType.MESSAGE | filters.UpdateType.CHANNEL_POST),
             on_channel_message,
         ),
         group=1,
@@ -1877,21 +1931,35 @@ async def apply_verification_decision(
                 matched_ban_id = None
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
     if decision in ("approve", "flag"):
+        gone = False
         try:
             await _admit_and_tell(app, channel_id, telegram_user_id, link_in_dm=True)
         except TelegramError as exc:
-            logger.exception("Could not admit user %s to %s", telegram_user_id, channel_id)
-            failure_body = (
-                f"User {telegram_user_id} passed the check, but I could not let them in: "
-                f"{exc}\n"
-                f"In the chat's Administrators settings, turn on {INVITE_RIGHT} for me. "
-                "Then tap Approve (retry) under the alert. Or approve "
-                "their join request by hand."
-            )
-            await _alert_admit_failed(
-                app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
-            )
-            return "pending"
+            # Withdrawn, declined or expired: no rights to fix and nothing left to decide.
+            gone = _request_is_gone(exc)
+            if not gone:
+                logger.exception(
+                    "Could not admit user %s to %s", telegram_user_id, channel_id
+                )
+                failure_body = (
+                    f"User {telegram_user_id} passed the check, but I could not let them in: "
+                    f"{exc}\n"
+                    f"In the chat's Administrators settings, turn on {INVITE_RIGHT} for me. "
+                    "Then tap Approve (retry) under the alert. Or approve "
+                    "their join request by hand."
+                )
+                await _alert_admit_failed(
+                    app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
+                )
+                return "pending"
+        # A check held earlier (another device type) must not stay listed, or a Deny on it
+        # would ban a member. Not marked approved: nobody approved what it recorded.
+        try:
+            await _mark_no_longer_waiting(channel_id, telegram_user_id)
+        except SQLAlchemyError:
+            logger.exception("Could not close the held check of user %s", telegram_user_id)
+        if gone:
+            return "request_gone"
         body = f"User {telegram_user_id} verified successfully."
         if risk_factors and "chain_unavailable" in risk_factors:
             body += (

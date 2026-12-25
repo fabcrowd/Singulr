@@ -142,9 +142,10 @@ async def test_reset_confirm_deletes_tenant_rows_and_leaves_chats(
     bot.get_chat_member = AsyncMock(return_value=MagicMock(status="creator"))
     bot.leave_chat = AsyncMock()
 
-    channels, left, manual = await clear_user_tenants(bot, USER_ID)
+    channels, left, manual, failed = await clear_user_tenants(bot, USER_ID)
 
     assert len(channels) == 1
+    assert failed == []
     assert bot.leave_chat.await_count == 2
     async with session_factory() as session:
         assert await session.get(ChatRole, CHANNEL_A) is None

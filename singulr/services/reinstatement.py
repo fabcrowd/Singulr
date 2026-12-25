@@ -78,12 +78,25 @@ async def local_unban(
 ) -> Ban | None:
     """Mark bans overturned locally and on-chain when configured; returns the first.
 
-    ``ban_id`` names one community's record. ``telegram_user_id`` alone is the
+    ``ban_id`` names one record, and lifts the account's others from the same source
+    with it. ``telegram_user_id`` alone is the
     operator, who has no community: every active ban of the account is overturned.
     """
     if ban_id is not None:
         ban = await session.get(Ban, ban_id)
         bans = [ban] if ban is not None and ban.status == BAN_STATUS_ACTIVE else []
+        # A ban holds one row per device: the rest from the same source would keep them out.
+        if bans and ban.telegram_user_id is not None:
+            bans += await session.scalars(
+                select(Ban)
+                .where(
+                    Ban.id != ban.id,
+                    Ban.telegram_user_id == ban.telegram_user_id,
+                    Ban.channel_id == ban.channel_id,
+                    Ban.status == BAN_STATUS_ACTIVE,
+                )
+                .order_by(Ban.id)
+            )
     elif telegram_user_id is not None:
         bans = list(
             await session.scalars(

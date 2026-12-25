@@ -31,6 +31,7 @@ db = test_review_findings.db
 AUTOMATIC = "You passed the check. I am letting you into Harbor now."
 BY_ADMIN = "An admin approved your request. I am letting you into Harbor now."
 NOT_YET = "I could not let you in yet. The admins have been told and will sort it out."
+GONE = "Your request to join is no longer open. Ask to join the chat again."
 
 
 # --- 1: nothing is promised before the approval ----------------------------------
@@ -93,18 +94,24 @@ async def test_an_admin_approval_tells_the_joiner_first(db: AsyncSession, button
     assert log == [BY_ADMIN, "approve"]
 
 
-@pytest.mark.parametrize("error", [BadRequest("Hide_requester_missing"), NetworkError("down")])
+@pytest.mark.parametrize(
+    ("error", "outcome", "follow_up"),
+    [
+        (BadRequest("Hide_requester_missing"), "request_gone", GONE),
+        (NetworkError("down"), "pending", NOT_YET),
+    ],
+)
 async def test_a_failed_automatic_admission_never_says_they_are_in(
-    db: AsyncSession, error: Exception
+    db: AsyncSession, error: Exception, outcome: str, follow_up: str
 ) -> None:
     app = _harbor_app()
     app.bot.approve_chat_join_request.side_effect = error
     log = _ordered(app)
 
-    assert await _decide(app) == "pending"
+    assert await _decide(app) == outcome
 
     assert log[0].startswith(AUTOMATIC)
-    assert log[1:] == ["approve", NOT_YET]
+    assert log[1:] == ["approve", follow_up]
     assert not any("You're in" in line for line in log)
 
 

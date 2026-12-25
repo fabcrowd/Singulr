@@ -67,6 +67,7 @@ async def test_on_join_request_records_join_velocity(
 ) -> None:
     """Join handler records each join request for velocity tracking."""
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://localhost:8000")
+    monkeypatch.setenv("CHANNEL_ID", "-100555")
     get_settings.cache_clear()
     reset_join_velocity_tracker()
 

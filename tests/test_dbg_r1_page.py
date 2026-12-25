@@ -1,8 +1,13 @@
-"""The real verify page in a browser, with the app's answers stubbed. Skipped without Playwright."""
+"""The real verify page in a browser, with the app's answers stubbed.
+
+Skipped without Playwright, except where PAGE_TESTS_REQUIRE_BROWSER is set: CI's browser
+job sets it, so that the one run that has a browser cannot pass without running these.
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -11,7 +16,11 @@ import pytest
 from singulr.api.verify import SubmitBody
 from singulr.config import VERIFICATION_SENTENCE
 
-sync_api = pytest.importorskip("playwright.sync_api")
+REQUIRE_BROWSER = bool(os.environ.get("PAGE_TESTS_REQUIRE_BROWSER"))
+if REQUIRE_BROWSER:
+    from playwright import sync_api
+else:
+    sync_api = pytest.importorskip("playwright.sync_api")
 
 REPO = Path(__file__).resolve().parents[1]
 BASE = "http://page.test"
@@ -36,6 +45,8 @@ def browser():
         try:
             chromium = playwright.chromium.launch()
         except sync_api.Error as exc:
+            if REQUIRE_BROWSER:
+                raise
             pytest.skip(f"no Chromium for Playwright: {exc}")
         yield chromium
         chromium.close()
