@@ -13,6 +13,7 @@ from singulr.bot import chat_setup, tenant_reset
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.models import ChatRole
+from singulr.services.telegram_actions import resolve_admin_ops_chat_id, resolve_log_chat_id
 from tests import telegram_fake as fake
 
 pytestmark = pytest.mark.asyncio
@@ -59,6 +60,8 @@ def _admin_bot() -> MagicMock:
     bot.get_chat_member = AsyncMock(return_value=MagicMock(status="administrator"))
     bot.get_chat_administrators = AsyncMock(return_value=[])
     bot.leave_chat = AsyncMock()
+    bot.create_chat_invite_link = AsyncMock(return_value=MagicMock(invite_link="L"))
+    bot.get_chat = AsyncMock(return_value=MagicMock(username=None))
     return bot
 
 
@@ -216,14 +219,60 @@ async def test_the_channel_pick_names_the_chat_that_loses_its_alerts(app_db, cha
     ]
 
 
-async def test_alerts_that_still_reach_the_group_are_not_reported_lost(app_db, chats) -> None:
+async def test_alerts_that_still_reach_the_group_are_not_reported_lost(
+    app_db, chats, monkeypatch
+) -> None:
     chats.channel_id = CHAT_A
     chats.admin_ops_chat_id = STAFF
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", str(STAFF))
     await _add(_row(CHAT_A, "channel", "Alpha"), _row(STAFF, "ops", "Staff", attached=CHAT_A))
 
     told = await _tap(f"chatsetup_log_{STAFF}")
 
     assert told == ["Staff now keeps the record for Alpha."]
+
+
+@pytest.mark.parametrize("first, then", [("ops", "log"), ("log", "ops")])
+async def test_a_fallback_filled_by_a_tap_ends_with_the_job(app_db, chats, first, then) -> None:
+    chats.channel_id = CHAT_A
+    await _add(_row(CHAT_A, "channel", "Alpha"), _row(STAFF, "pending", "Staff"))
+    resolve = {"ops": resolve_admin_ops_chat_id, "log": resolve_log_chat_id}[first]
+
+    await _tap(f"chatsetup_{first}_{STAFF}")
+    told = await _tap(f"chatsetup_{then}_{STAFF}")
+
+    assert "no longer" in told[0], told
+    assert not await resolve(CHAT_A)
+
+
+async def test_moving_the_alerts_group_to_another_chat_says_so(app_db, chats) -> None:
+    await _add(
+        _row(CHAT_A, "channel", "Alpha"),
+        _row(CHAT_B, "channel", "Bravo"),
+        _row(STAFF, "ops", "Staff", attached=CHAT_A),
+    )
+
+    told = await _tap(f"chatattach_ops_{STAFF}_{CHAT_B}")
+
+    assert told == [
+        "Alerts for Bravo now go to Staff.\n\n"
+        "Alerts for Alpha no longer go to Staff: they now come to you in private."
+    ]
+
+
+@pytest.mark.parametrize("button", ["skip", "channel"])
+async def test_skip_and_protect_say_the_alerts_group_is_gone(app_db, chats, button) -> None:
+    await _add(
+        _row(CHAT_A, "channel", "Alpha", by=ADDER),
+        _row(STAFF, "ops", "Staff", attached=CHAT_A),
+    )
+
+    told = await _tap(f"chatsetup_{button}_{STAFF}")
+
+    assert (
+        "Alerts for Alpha no longer go to Staff: "
+        "they now go to the admin who installed it, in private."
+    ) in "\n".join(told), told
 
 
 # --- the administrator who taps Protect is the installer ------------------------
