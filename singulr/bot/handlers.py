@@ -102,6 +102,7 @@ from singulr.services.reverification import (
     STATUS_APPROVED,
     STATUS_HELD,
     STATUS_LEFT,
+    STATUS_REVERIFICATION_REQUIRED,
     require_reverification,
 )
 from singulr.services.social_profile import SocialProfileContext, analyze_social_profile
@@ -417,7 +418,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def _own_verification_chats(user_id: int) -> set[int]:
-    """Chats where this user asked to join recently or is still held."""
+    """Chats where this user asked to join recently, is still held or is to be checked again."""
     cutoff = datetime.now(UTC) - timedelta(days=VERIFY_RECENT_DAYS)
     async with SessionLocal() as session:
         recent = await session.scalars(
@@ -427,12 +428,13 @@ async def _own_verification_chats(user_id: int) -> set[int]:
             )
         )
         chats = set(recent.all())
-        held = await session.scalars(
+        waiting = await session.scalars(
             select(Profile.channel_id).where(
-                Profile.telegram_user_id == user_id, Profile.status == STATUS_HELD
+                Profile.telegram_user_id == user_id,
+                Profile.status.in_((STATUS_HELD, STATUS_REVERIFICATION_REQUIRED)),
             )
         )
-        chats.update(channel_id or get_settings().channel_id for channel_id in held)
+        chats.update(channel_id or get_settings().channel_id for channel_id in waiting)
     # A record with no chat belongs to none when no primary chat is configured.
     return {chat for chat in chats if chat}
 
@@ -484,7 +486,7 @@ async def reverify_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     await update.message.reply_text(
         f"User {target_user_id} flagged for reverification. "
-        "They will receive a new verify link on their next join request."
+        "I have not messaged them. Ask them to send me /verify to get a link."
     )
 
 

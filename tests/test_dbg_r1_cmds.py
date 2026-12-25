@@ -14,7 +14,7 @@ from singulr.bot import handlers
 from singulr.models import Ban, VerificationToken, WaitingPerson
 from singulr.services import waiting
 from tests import test_review_findings
-from tests.test_ban_scoping import CHANNEL_A, _add
+from tests.test_ban_scoping import CHANNEL_A, _add, _profile
 from tests.test_review_findings import ADMIN_A, _app, _channel, _query
 
 db = test_review_findings.db
@@ -130,3 +130,21 @@ async def test_asking_for_a_link_ends_the_wait_for_one(db: AsyncSession, kind: s
     await _send_verify(_bot_app())
 
     assert await waiting.waiting_people(db, [CHANNEL_A]) == []
+
+
+async def test_a_member_flagged_by_reverify_gets_a_link(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_TELEGRAM_ID", str(ADMIN_A))
+    handlers.get_settings.cache_clear()
+    await _add(db, _channel(CHANNEL_A, ADMIN_A), _profile(JOINER), _old_token(timedelta(days=30)))
+    update = MagicMock()
+    update.effective_user.id = ADMIN_A
+    update.message.reply_text = AsyncMock()
+
+    await handlers.reverify_command(update, SimpleNamespace(args=[str(JOINER)]))
+    reply = await _send_verify(_bot_app())
+
+    assert "/verify?token=" in reply
+    told = update.message.reply_text.await_args.args[0]
+    assert "send me /verify" in told and "join request" not in told
