@@ -16,7 +16,6 @@ from sqlalchemy.orm import aliased
 
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import Ban
-from singulr.services.bans import should_contribute_to_network
 from singulr.services.blockchain import ChainClient
 from singulr.services.channel_policy import get_effective_channel_policy
 
@@ -112,6 +111,9 @@ async def reconcile_chain_writes(
 
     Overturns that could not be sent when the ban was lifted are sent first.
     """
+    # Here, not at the top: bans imports reinstatement, which imports this module.
+    from singulr.services.bans import should_contribute_to_network
+
     client = chain if chain is not None else _chain
     if not client.writes_available:
         return 0
