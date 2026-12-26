@@ -71,7 +71,6 @@ from singulr.services.bans import TELEGRAM_BAN_REASON, lift_derived_refusals
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
-from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.retention import RETENTION_INTERVAL_SECONDS, run_close_old_requests_job
 from singulr.services.telegram_actions import (
     MAX_MESSAGE_LENGTH,
@@ -241,7 +240,10 @@ async def _ban_history_for_fingerprint(
 
 
 async def _card_identity(user_id: int, channel_id: int) -> tuple[str | None, str | None]:
-    """Display name and username of the person, as their check in this chat stored them."""
+    """Display name and username of the person, as their check in this chat stored them.
+
+    A refusal stores no profile, so the names are then on the ban it recorded.
+    """
     try:
         async with SessionLocal() as session:
             row = (
@@ -255,6 +257,15 @@ async def _card_identity(user_id: int, channel_id: int) -> tuple[str | None, str
                     .limit(1)
                 )
             ).first()
+            if row is None:
+                row = (
+                    await session.execute(
+                        select(Ban.display_name_snapshot, Ban.username_snapshot)
+                        .where(Ban.telegram_user_id == user_id, Ban.channel_id == channel_id)
+                        .order_by(Ban.id.desc())
+                        .limit(1)
+                    )
+                ).first()
     except SQLAlchemyError:
         # The decision is carried out all the same; the card has the user id.
         logger.exception("Could not read the name of user %s", user_id)
@@ -670,30 +681,6 @@ async def _held_chats(
     ]
 
 
-async def _is_stored_admin(user_id: int) -> bool:
-    """True when the bot's records name this account as installer or admin of a chat,
-    or show that it was sent an alert in private.
-    """
-    if _is_bot_admin(user_id):
-        return True
-    async with SessionLocal() as session:
-        found = await session.scalar(
-            select(ChatRole.chat_id)
-            .where(ChatRole.assigned_by == user_id, ChatRole.role != ROLE_PENDING)
-            .limit(1)
-        )
-        if found is None:
-            found = await session.scalar(
-                select(MessageLog.id)
-                .where(
-                    MessageLog.telegram_user_id == user_id,
-                    MessageLog.message_features[PRIVATE_CARD_MARK].as_string().is_not(None),
-                )
-                .limit(1)
-            )
-    return found is not None
-
-
 async def _held_people(chats: list[int]) -> list[Waiting]:
     """Everyone who waits for a decision in these chats, oldest first."""
     async with SessionLocal() as session:
@@ -745,10 +732,6 @@ async def held_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     """Show an admin the oldest waiting people as cards with their buttons."""
     user, chat, message = update.effective_user, update.effective_chat, update.message
     if not user or not chat or not message:
-        return
-    # A stranger is answered from the bot's own records, with no Bot API call.
-    if chat.type == ChatType.PRIVATE and not await _is_stored_admin(user.id):
-        await message.reply_text(NOT_ADMIN_TEXT)
         return
     # "sender_chat: Sender of the message when sent on behalf of a chat. For example, the
     # supergroup itself for messages sent by its anonymous administrators or a linked
@@ -1547,7 +1530,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 telegram_user_id=user_id,
                 channel_id=channel_id,
                 reason="admin_deny",
-                category=BanCategory.BAN_EVASION,
+                category=BanCategory.OTHER,
                 severity=BanSeverity.HIGH,
                 **await _stored_evidence(session, user_id, channel_id),
             )
@@ -2261,6 +2244,8 @@ async def apply_verification_decision(
             fingerprint_hash=fingerprint_hash,
             ban_history=ban_history,
             include_details_button=True,
+            display_name=display_name,
+            username=username,
         )
         await _list_linked_accounts(app, channel_id, telegram_user_id, admin_ops_chat_id)
     return decision

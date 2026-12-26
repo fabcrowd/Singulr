@@ -279,7 +279,10 @@ _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "shared_fingerprint_ban_match": "Device model matches a banned user's",
     "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
-    "prior_blocks": "Prior verification denials in other chats",
+    "prior_blocks": (
+        "Held or refused attempts from this device or one like it in other chats, "
+        "by any account"
+    ),
     "no_username": "Telegram account has no username",
     "no_profile_photo": "Telegram account has no profile photo",
 }
@@ -310,7 +313,11 @@ def _humanize_risk_factor(factor: str) -> str | None:
             return f"Banned in another chat: {category} ({parts[2]})"
     if factor.startswith("prior_blocks:"):
         raw = factor.split(":", 1)[1]
-        return f"Recently denied entry to other protected chats ({raw}×)"
+        # The count is by fingerprint and covers holds and every account, so it says no more.
+        return (
+            "Attempts from this device or one like it, held or refused in other "
+            f"protected chats, by any account ({raw}×)"
+        )
     if factor.startswith("automation_signal:"):
         parts = factor.split(":")
         if len(parts) == 3:
@@ -394,6 +401,17 @@ def _risk_score_from_factors(risk_factors: list[str]) -> float | None:
 CARD_NAME_LENGTH = 64
 
 
+def _identity_lines(display_name: str | None, username: str | None) -> list[str]:
+    """The lines of a card that name a person."""
+    lines = []
+    # A name is the joiner's own text: kept to one line, so it cannot pose as one of the card's.
+    if display_name and (shown := " ".join(display_name.split())[:CARD_NAME_LENGTH]):
+        lines.append(f"Display name: {shown}")
+    if username:
+        lines.append(f"Username: @{username[:CARD_NAME_LENGTH]}")
+    return lines
+
+
 def format_elevated_risk_body(
     *,
     user_id: int,
@@ -404,12 +422,7 @@ def format_elevated_risk_body(
 ) -> str:
     """Build admin log body for elevated-risk verification holds."""
     factors = risk_factors or []
-    lines = []
-    # A name is the joiner's own text: kept to one line, so it cannot pose as one of the card's.
-    if display_name and (shown := " ".join(display_name.split())[:CARD_NAME_LENGTH]):
-        lines.append(f"Display name: {shown}")
-    if username:
-        lines.append(f"Username: @{username[:CARD_NAME_LENGTH]}")
+    lines = _identity_lines(display_name, username)
     lines += [
         f"User ID: {user_id}",
         f"Reason: {reason}",
@@ -458,9 +471,12 @@ def format_ban_evasion_body(
     reason: str,
     fingerprint_hash: str | None = None,
     risk_factors: list[str] | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Build admin log body for ban-evasion / auto-block events."""
-    lines = [
+    lines = _identity_lines(display_name, username)
+    lines += [
         f"User ID: {user_id}",
         f"Reason: {reason}",
     ]
@@ -536,6 +552,8 @@ def _build_log_body(
             reason=reason or body or "",
             fingerprint_hash=fingerprint_hash,
             risk_factors=risk_factors,
+            display_name=display_name,
+            username=username,
         )
     if event_type == "WATCHER_MATCH" and user_id is not None and match_score is not None and ban_fingerprint:
         return format_watcher_match_body(
