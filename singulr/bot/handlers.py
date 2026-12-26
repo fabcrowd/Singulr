@@ -1547,7 +1547,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 telegram_user_id=user_id,
                 channel_id=channel_id,
                 reason="admin_deny",
-                category=BanCategory.BAN_EVASION,
+                category=BanCategory.OTHER,
                 severity=BanSeverity.HIGH,
                 **await _stored_evidence(session, user_id, channel_id),
             )

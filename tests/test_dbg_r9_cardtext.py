@@ -66,3 +66,15 @@ async def test_the_refusal_card_names_the_person(db: AsyncSession) -> None:
     [name] = [line for line in lines if line.startswith("Display name: ")]
     assert name.startswith("Display name: Alto User ID: 1 x"), card
     assert len(name) <= len("Display name: ") + 64
+
+
+async def test_deny_on_a_held_card_is_not_recorded_as_ban_evasion(db: AsyncSession) -> None:
+    await _add(db, _profile(BANNED, status="held"))
+    app = test_review_findings._admin_app()
+    update, context = _query(f"deny_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
+
+    await handlers.on_callback(update, context)
+    await drain_alerts()
+
+    ban = await db.scalar(select(Ban).where(Ban.telegram_user_id == BANNED))
+    assert (ban.reason, ban.category) == ("admin_deny", "other")
