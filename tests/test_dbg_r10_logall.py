@@ -14,7 +14,7 @@ from telegram import ChatMemberBanned, ChatMemberLeft, ChatMemberMember
 from singulr.api import admin
 from singulr.bot import handlers, runtime
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import BanCategory
+from singulr.domain.ban_taxonomy import DEVICE_MATCH_REASONS, BanCategory
 from singulr.models import AppealRecord, Ban, WaitingPerson
 from singulr.services import retention, waiting
 from singulr.services.bans import record_ban
@@ -380,3 +380,38 @@ async def test_an_unban_that_leaves_a_ban_says_so(
         who = f"Actor in Telegram: {TARGET}"
 
     assert _log(app) == [f"\u2705 Unbanned by {who}. {note}"]
+
+
+@pytest.mark.parametrize("path", ["appeal", "api", "telegram"])
+async def test_a_refusal_lifted_with_the_ban_behind_it_is_logged(
+    logged: AsyncSession, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    app = await _setup(logged)
+    device = "d" * 64
+    await record_ban(
+        logged, telegram_user_id=BANNED, channel_id=CHANNEL_A, device_token_hash=device
+    )
+    await record_ban(
+        logged,
+        telegram_user_id=BANNED + 1,
+        channel_id=CHANNEL_A,
+        device_token_hash=device,
+        reason=DEVICE_MATCH_REASONS[0],
+    )
+
+    if path == "appeal":
+        await _appeal(app)
+        [appeal] = (await logged.scalars(select(AppealRecord))).all()
+        await _decide(f"apl_ok_{CHANNEL_A}_{appeal.id}", ADMIN_A, app)
+    elif path == "api":
+        monkeypatch.setattr(runtime, "_application", app)
+        ban = (await logged.scalars(select(Ban).where(Ban.telegram_user_id == BANNED))).first()
+        await admin.unban_user(admin.UnbanBody(ban_id=ban.id), None, logged)
+        await drain_alerts()
+    else:
+        await _member_change(app, ChatMemberBanned, ChatMemberLeft)
+
+    refused = (
+        f"\u2705 Unbanned: user ID {BANNED + 1}. The ban that had refused them was lifted."
+    )
+    assert _log(app).count(refused) == 1
