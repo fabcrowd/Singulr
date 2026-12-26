@@ -279,7 +279,10 @@ _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "shared_fingerprint_ban_match": "Device model matches a banned user's",
     "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
-    "prior_blocks": "Prior verification denials in other chats",
+    "prior_blocks": (
+        "Held or refused attempts from this device or one like it in other chats, "
+        "by any account"
+    ),
     "no_username": "Telegram account has no username",
     "no_profile_photo": "Telegram account has no profile photo",
 }
@@ -310,7 +313,11 @@ def _humanize_risk_factor(factor: str) -> str | None:
             return f"Banned in another chat: {category} ({parts[2]})"
     if factor.startswith("prior_blocks:"):
         raw = factor.split(":", 1)[1]
-        return f"Recently denied entry to other protected chats ({raw}×)"
+        # The count is by fingerprint and covers holds and every account, so it says no more.
+        return (
+            "Attempts from this device or one like it, held or refused in other "
+            f"protected chats, by any account ({raw}×)"
+        )
     if factor.startswith("automation_signal:"):
         parts = factor.split(":")
         if len(parts) == 3:
