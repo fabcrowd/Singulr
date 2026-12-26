@@ -110,7 +110,7 @@ Further rules:
 - A chat that still waits for its role never hides the protected chats from `/setup`: its question is asked, and the status of the protected chats follows.
 - A chat becomes an alerts group or a log chat only after the bot has posted one line there. When that post fails, nothing changes and the admin is told what to turn on, or to tap again when Telegram did not answer.
 - `/setup` and `/help` typed in a group by an administrator of that group are answered there with one line that says to open a private chat with the bot. Anyone else gets no answer in a group.
-- Each change button of `/setup` (Level, Sharing, Profile checks, Automation) opens its one question, headed "Change:" and the button's name, for an administrator of that chat. Anyone else is refused in words.
+- Each change button of `/setup` (Level, Sharing, Profile checks, Automation) opens its one question, headed "Change:" and the button's name, for an administrator of that chat. Anyone else is refused in words. On a Strict chat, Automation asks nothing: the answer says that Strict always refuses automated browsers and typing scripts, and that Level changes that.
 - The answer to View security policy on `/setup` starts with the title of the chat it describes.
 - What the bot tells joiners and admins names the protected chat by what it is: a channel is a "channel", a group or supergroup a "group". Where no one chat is meant, or Telegram cannot say which it is, the word is "chat".
 - The page waits at most a few seconds for the fingerprint script. When the script has not loaded by then, the page goes on with the fallback id.

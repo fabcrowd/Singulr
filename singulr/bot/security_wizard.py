@@ -582,6 +582,14 @@ async def begin_policy_edit_from_setup(
             "Security policy is not configured yet. Finish the setup prompts first."
         )
         return
+    # Strict always refuses automation: an answer would change nothing.
+    if step == 4 and row.security_preset == "strict":
+        await query.message.reply_text(
+            f'"{_chat_title(role)}" is set to Strict. Strict always refuses automated '
+            "browsers and typing scripts, so there is nothing to choose here. To choose what "
+            "happens to them, send /setup, tap Level and pick another level."
+        )
+        return
 
     _clear_wizard_user_data(context)
     _load_wizard_user_data_from_row(context, row)
