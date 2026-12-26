@@ -350,3 +350,33 @@ async def test_counted_holds_add_no_lines_when_their_count_lands_in_the_log_chat
 
     [count] = _log(app)
     assert not count.startswith("\u23f3 Held for review:")
+
+
+KEPT_OUT = "This chat's record was removed, but {} still applies."
+OPERATOR = KEPT_OUT.format("a ban by the person who runs this bot")
+ANOTHER = KEPT_OUT.format("a ban by another community")
+
+
+@pytest.mark.parametrize(("source", "note"), [(0, OPERATOR), (CHANNEL_B, ANOTHER)])
+@pytest.mark.parametrize("path", ["api", "telegram"])
+async def test_an_unban_that_leaves_a_ban_says_so(
+    logged: AsyncSession, monkeypatch: pytest.MonkeyPatch, path: str, source: int, note: str
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL_B))
+    get_settings.cache_clear()
+    app = await _setup(logged)
+    await _add(logged, _channel(CHANNEL_B, ADMIN_B, "Secret Club"))
+    await record_ban(logged, telegram_user_id=BANNED, channel_id=CHANNEL_A)
+    await record_ban(logged, telegram_user_id=BANNED, channel_id=source)
+
+    if path == "api":
+        monkeypatch.setattr(runtime, "_application", app)
+        ban = (await logged.scalars(select(Ban).where(Ban.channel_id == CHANNEL_A))).one()
+        await admin.unban_user(admin.UnbanBody(ban_id=ban.id), None, logged)
+        await drain_alerts()
+        who = f"the person who runs this bot: {SAM}"
+    else:
+        await _member_change(app, ChatMemberBanned, ChatMemberLeft)
+        who = f"Actor in Telegram: {TARGET}"
+
+    assert _log(app) == [f"\u2705 Unbanned by {who}. {note}"]

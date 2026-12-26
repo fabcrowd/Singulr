@@ -349,6 +349,23 @@ async def _who_still_bans(session: AsyncSession, ban: Ban) -> tuple[str, str]:
     return "a ban by a community that no longer uses this bot", "the person who runs this bot"
 
 
+async def still_banned_note(
+    session: AsyncSession, user_id: int, channel_id: int, lifted: list[Ban]
+) -> str:
+    """What an unban's log line adds when a ban this chat cannot lift still refuses them."""
+    other = await ban_beyond_this_chat(
+        session,
+        telegram_user_id=user_id,
+        channel_id=channel_id,
+        lifted=lifted,
+        fallback=await fallback_hashes(session),
+    )
+    if other is None:
+        return ""
+    what, _ = await _who_still_bans(session, other)
+    return f"This chat's record was removed, but {what} still applies."
+
+
 async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """The Unban and Keep ban buttons: apl_ok_<chat>_<appeal> and apl_no_<chat>_<appeal>."""
     query = update.callback_query

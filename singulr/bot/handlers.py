@@ -1999,9 +1999,15 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 session, chain, context.bot, list(ban_ids), lifted
             )
             if ban_ids:
+                # Imported here: appeals imports this module.
+                from singulr.bot.appeals import still_banned_note
+
+                own = list(await session.scalars(select(Ban).where(Ban.id.in_(ban_ids))))
+                still = await still_banned_note(session, user_id, channel_id, own)
+                await session.commit()
                 await log_decision(
                     context.application, channel_id, user_id, "✅ Unbanned by {admin} in Telegram",
-                    admin=change.from_user, user=change.new_chat_member.user,
+                    still, admin=change.from_user, user=change.new_chat_member.user,
                 )
             await log_lifted_refusals(context.application, lifted)
             await alert_failed_unbans(context.application, failed)
