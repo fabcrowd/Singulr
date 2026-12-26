@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from telegram import Update
 
 from singulr.bot.handlers import NOTHING_WAITING_TEXT
@@ -87,3 +88,52 @@ async def test_start_before_the_grant_says_the_link_will_come(bot_app) -> None: 
     assert "I am missing: Invite Users via Link" in reply
     assert "When that is done I will send you the invite link here." in reply
     assert LINK not in reply
+
+
+def _no_link(telegram, status: int) -> None:
+    """The stand-in answers createChatInviteLink with this error."""
+    accept = telegram.request
+
+    async def request(url, method, request_data=None, **kwargs):
+        if url.endswith("createChatInviteLink"):
+            return status, b'{"ok":false,"description":"no link"}'
+        return await accept(url, method, request_data, **kwargs)
+
+    telegram.request = request
+
+
+@pytest.mark.parametrize("status", [400, 500])
+async def test_no_link_on_start_is_not_called_a_working_link(bot_app, status) -> None:  # noqa: F811
+    app, telegram = bot_app
+    _without(telegram, "can_restrict_members")
+    _no_link(telegram, status)
+    await _protect_in_the_group(app)
+
+    await app.process_update(_start(app))
+    await drain_alerts()
+
+    reply = telegram.sent(ADMIN)[0]
+    assert ("could not make the invite link" if status == 400 else "no invite link") in reply
+    assert "The invite link works without it." not in reply
+    assert reply.count("I am missing:") == (1 if status == 400 else 0)
+
+
+async def test_no_link_on_the_grant_still_names_ban_users(bot_app) -> None:  # noqa: F811
+    app, telegram = bot_app
+    telegram.rights = False
+    await _protect_in_the_group(app)
+    telegram.rights = True
+    _no_link(telegram, 500)
+
+    granted = _promoted(app, chat_type="supergroup").to_dict()
+    granted["my_chat_member"]["new_chat_member"] = {
+        **_bot_admin(),
+        "can_restrict_members": False,
+    }
+    await app.process_update(Update.de_json(granted, app.bot))
+    await drain_alerts()
+
+    failed, rights = telegram.sent(ADMIN)
+    assert "Telegram did not answer" in failed
+    assert "The invite link works without it." not in failed
+    assert "I am missing: Ban Users." in rights

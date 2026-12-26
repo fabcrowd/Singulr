@@ -495,7 +495,8 @@ async def _report_rights_change(bot, cmu) -> None:
     if not row or row.role != ROLE_CHANNEL or not row.assigned_by:
         return
     # The link message has already told the installer about a switch still off.
-    if await _send_owed_link(bot, cmu.new_chat_member, row) == row.assigned_by:
+    _, told = await _send_owed_link(bot, cmu.new_chat_member, row)
+    if told == row.assigned_by:
         return
     missing = missing_rights(cmu.new_chat_member, chat.type)
     if not missing or missing == missing_rights(cmu.old_chat_member, chat.type):
@@ -540,25 +541,27 @@ async def send_links_owed_to(bot, user_id: int, rows: Sequence[ChatRole]) -> boo
                 except TelegramError as exc:
                     logger.warning("Could not tell %s about the owed link: %s", user_id, exc)
             continue
-        sent = bool(await _send_owed_link(bot, member, row)) or sent
+        answered, _ = await _send_owed_link(bot, member, row)
+        sent = answered or sent
     return sent
 
 
-async def _send_owed_link(bot, member, row: ChatRole) -> int | None:
+async def _send_owed_link(bot, member, row: ChatRole) -> tuple[bool, int | None]:
     """Send the link promised at Protect this chat, once the invite right is there.
 
-    Returns who it was sent to.
+    Returns whether a message about the link went out, and who was told in it about
+    a switch still off.
     """
     if member.status != "administrator" or member.can_invite_users is not True:
-        return None
+        return False, None
     async with SessionLocal() as session:
         recipient = await owed_link_recipient(session, row.chat_id, row.assigned_by)
     # Someone who no longer administers the chat gets nothing; /setup offers it to others.
     if recipient is None or not await _user_administers_chat(bot, row.chat_id, recipient):
-        return None
+        return False, None
     async with SessionLocal() as session:
         if not await take_owed_link(session, row.chat_id):
-            return None
+            return False, None
     title = row.title or str(row.chat_id)
     missing = missing_rights(member, row.chat_type)
     still_off = ""
@@ -567,10 +570,15 @@ async def _send_owed_link(bot, member, row: ChatRole) -> int | None:
             title, missing, member.status, then="The invite link works without it."
         )
 
+    told = None
+
     async def reply(text: str) -> None:
+        nonlocal told
         # Making the link can reveal an upgrade; its notice then carries the link.
         if current_chat_id(row.chat_id) == row.chat_id:
             await bot.send_message(chat_id=recipient, text=text)
+            if still_off and still_off in text:
+                told = recipient
 
     try:
         named_rights = await send_share_link(
@@ -579,7 +587,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> int | None:
             row.chat_id,
             title,
             intro=f'✅ "{title}" is now protected.',
-            outro=still_off,
+            link_outro=still_off,
             chat_type=row.chat_type,
         )
     except Exception as exc:  # noqa: BLE001 — still owed; /setup offers it too
@@ -588,7 +596,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> int | None:
     if named_rights:
         async with SessionLocal() as session:
             await owe_link(session, row.chat_id, recipient)
-    return None if named_rights else recipient
+    return not named_rights, told
 
 
 _ADMIN_STATUSES = {"administrator", "creator"}
