@@ -336,3 +336,17 @@ async def test_a_held_joiner_who_is_only_counted_still_gets_a_line(
     await _decision(app, "pending")
 
     assert _log(app) == [f"\u23f3 Held for review: {SAM}. Social profile review."]
+
+
+async def test_counted_holds_add_no_lines_when_their_count_lands_in_the_log_chat(
+    logged: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", str(LOG))
+    get_settings.cache_clear()
+    monkeypatch.setattr("singulr.services.telegram_actions.HELD_CARDS_BEFORE_DIGEST", 0)
+    app = await _setup(logged, status="held")
+
+    await _decision(app, "pending")
+
+    [count] = _log(app)
+    assert not count.startswith("\u23f3 Held for review:")

@@ -749,6 +749,9 @@ class _HeldDigest:
     # True while one send or edit is queued or in flight; later joiners share the next one.
     busy: bool = False
     result: asyncio.Future | None = None
+    # Log chat lines of counted joiners, until it is known where their count landed. They
+    # outlive start_over: a send still waiting then has not settled them.
+    lines: list[str] = field(default_factory=list)
 
     @property
     def count(self) -> int:
@@ -1176,6 +1179,11 @@ async def _queue_held_digest(
     async def _next(sent_to: int | None) -> None:
         if sent_to is not None:
             await mark_announced(channel_id, delivered)
+        lines, digest.lines = digest.lines, []
+        # A count in the log chat is the record itself: lines there would undo it.
+        if lines and (sent_to is None or sent_to != await resolve_log_chat_id(channel_id)):
+            for line in lines:
+                await log_to_channel(app, "DECISION", line, channel_id=channel_id)
         digest.busy = False
         if digest.count > attempted:
             await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
@@ -1186,7 +1194,11 @@ async def _queue_held_digest(
 
 
 async def _digest_instead_of_card(
-    app: Application, channel_id: int, admin_ops_chat_id: int | None, user_id: int | None
+    app: Application,
+    channel_id: int,
+    admin_ops_chat_id: int | None,
+    user_id: int | None,
+    log_line: str | None,
 ) -> tuple[bool, asyncio.Future | None]:
     """Whether this held joiner is only counted, and if so the send that shows the count."""
     now = time.monotonic()
@@ -1199,6 +1211,8 @@ async def _digest_instead_of_card(
         digest.cards.append(now)
         return False, None
     digest.users.append(user_id)
+    if log_line:
+        digest.lines.append(log_line)
     if not digest.busy:
         await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
     return True, digest.result
@@ -1266,12 +1280,9 @@ async def log_to_ops_channel(
     """
     if event_type == "PENDING_REVIEW":
         only_counted, shown = await _digest_instead_of_card(
-            app, channel_id, admin_ops_chat_id, user_id
+            app, channel_id, admin_ops_chat_id, user_id, log_line
         )
         if only_counted:
-            # The count names nobody, so the line is this person's only record.
-            if log_line:
-                await log_to_channel(app, "DECISION", log_line, channel_id=channel_id)
             return shown
     if log_line:
         on_done = _recording(app, channel_id, log_line, on_done)
