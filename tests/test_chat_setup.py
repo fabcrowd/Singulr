@@ -137,7 +137,7 @@ def test_role_question_uses_plain_labels() -> None:
     for line in (
         "Protect this chat: new members are checked before they get in",
         "Alerts group: I post here when something needs your decision",
-        "Log chat: I keep a record of every decision here",
+        "Log chat: I post here who was let in straight after the check, name changes",
         "Bans you make are shared with other communities that use me, so they are warned "
         "about the same people. You can turn this off in /security.",
     ):
@@ -707,7 +707,7 @@ async def test_ops_assignment_with_multiple_channels_prompts_pick(session_factor
     ("data", "expected"),
     [
         ("chatsetup_ops_-30", "Alerts for my channel now go to Staff."),
-        ("chatsetup_log_-30", "Staff now keeps the record for my channel."),
+        ("chatsetup_log_-30", "Staff is now the log chat for my channel."),
     ],
 )
 async def test_attaching_a_chat_confirms_in_one_sentence(session_factory, data, expected) -> None:
@@ -742,7 +742,7 @@ async def test_last_attachment_starts_no_wizard_and_sends_no_link(session_factor
 
     await on_chat_setup_callback(update, context)
 
-    assert _replies(update) == ["Audit now keeps the record for my channel."]
+    assert _replies(update) == ["Audit is now the log chat for my channel."]
     context.bot.create_chat_invite_link.assert_not_awaited()
     assert not get_settings().log_channel_id  # no primary chat, so no global fallback
 

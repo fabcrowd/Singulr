@@ -141,7 +141,7 @@ async def test_an_accepted_log_chat_has_received_a_post(app_db):
 
     told = await _tap(chat_setup.on_chat_setup_callback, f"chatsetup_log_{LOGCH}", fake)
 
-    assert "Records now keeps the record for News." in told
+    assert "Records is now the log chat for News." in told
     assert [chat_id for chat_id, _ in fake.sent] == [LOGCH]
 
 

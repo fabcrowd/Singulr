@@ -102,7 +102,7 @@ def test_x15_attach_the_other_communitys_chat(app, fake):
         f"chatattach_log_{two.b.log}_{two.a.protected}",
     ):
         said[data] = _forge(two.a, data, chat_id=two.a.admin)
-    attached = ("now go to", "now keeps the record", "is now protected")
+    attached = ("now go to", "is now the log chat", "is now protected")
     taken = {d: t for d, t in said.items() if any(w in x for x in t for w in attached)}
     user = a.new_user(fake)
     a.settle(fake)

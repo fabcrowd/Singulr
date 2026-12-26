@@ -62,6 +62,21 @@ _ROLE_SETTINGS_ATTR = {
     ROLE_LOG: "log_channel_id",
 }
 
+# The log chat gets only part of what happens: each text that describes it says which.
+_LOG_POSTS = (
+    "who was let in straight after the check, name changes, who passed the check but "
+    "could not be let in and any alert with nowhere else to go"
+)
+_LOG_REST = (
+    "Holds and your taps show on the alert cards, in your alerts group or in private "
+    "with me. Refusals go to your alerts group, or to the log chat if you have none; "
+    "/held lists who is waiting"
+)
+_LOG_OPTION = (
+    "• A log chat: add me to a group or channel and tap Log chat. I post there "
+    f"{_LOG_POSTS}. {_LOG_REST}."
+)
+
 _JOINED_STATUSES = {"member", "administrator"}
 _DEPARTED_STATUSES = frozenset({"left", "kicked", "banned"})
 
@@ -103,7 +118,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
             "",
             "Optional, any time:",
             "• Alerts in a staff group: add me to that group and tap Alerts group.",
-            "• A record of every decision: add me to a group or channel and tap Log chat.",
+            _LOG_OPTION,
             "• /security changes how careful I am. It starts at Balanced.",
             "",
             "Commands: /setup, /security, /held, /help",
@@ -112,7 +127,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 
 
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
-_LOG_LINE = "📋 Log chat: I keep a record of every decision here"
+_LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}. {_LOG_REST}"
 # An admin who already protects one chat may want this one protected as well.
 _PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
 
@@ -888,7 +903,7 @@ async def _reply_now_protected(
             "",
             "Optional, any time:",
             "• Alerts in a staff group: add me to that group and tap Alerts group.",
-            "• A record of every decision: add me to a group or channel and tap Log chat.",
+            _LOG_OPTION,
             f"• /security changes how careful I am. It is now at {level}.",
         ]
     )
@@ -915,7 +930,7 @@ def _attached_text(role: str, channel: ChatRole, title: str) -> str:
     protected = channel.title or str(channel.chat_id)
     if role == ROLE_OPS:
         return f"Alerts for {protected} now go to {title}."
-    return f"{title} now keeps the record for {protected}."
+    return f"{title} is now the log chat for {protected}."
 
 
 async def _post_refusal(
@@ -929,7 +944,7 @@ async def _post_refusal(
     if role == ROLE_OPS:
         line = f"Alerts for {protected} will be posted here."
     else:
-        line = f"I will keep the record for {protected} here."
+        line = f"For {protected} I will post here {_LOG_POSTS}. {_LOG_REST}."
     try:
         await bot.send_message(chat_id=row.chat_id, text=line)
     except (BadRequest, Forbidden) as exc:
@@ -1002,7 +1017,7 @@ async def _given_up_note(
         channel = await session.get(ChatRole, channel_id)
     protected = (channel.title if channel else None) or str(channel_id)
     if role == ROLE_LOG:
-        return f"\n\n{title} no longer keeps the record for {protected}."
+        return f"\n\n{title} is no longer the log chat for {protected}."
     instead = "."
     if not now and channel and channel.assigned_by != user_id:
         instead = ": they now go to the admin who installed it, in private."
