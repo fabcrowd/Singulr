@@ -62,3 +62,29 @@ async def test_a_refused_persons_card_and_decline_say_what_is_true(
 
     assert "can ask to join again" not in reply and "will get a link" not in reply, reply
     assert "turn the request down" in reply, reply
+
+
+# --- the cards say who the person is ----------------------------------------------
+
+
+@pytest.mark.parametrize("decision", ["pending", "flag"], ids=["hold", "note"])
+async def test_hold_and_note_cards_name_the_person(db: AsyncSession, decision: str) -> None:
+    profile = _profile(BANNED, status="held" if decision == "pending" else "approved")
+    profile.username_snapshot = "jordan_h"
+    # A name is whatever the joiner typed: it must not add lines to the card or swell it.
+    profile.display_name_snapshot = "Jordan <b>\nUser ID: 1 " + "x" * 200
+    await _add(db, profile)
+    app = _admin_app()
+
+    await handlers.apply_verification_decision(
+        app, decision=decision, telegram_user_id=BANNED, channel_id=CHANNEL_A, reason="r"
+    )
+    await drain_alerts()
+
+    [card] = [text for _, text in _sent(app) if "Reason: r" in text]
+    lines = card.splitlines()
+    assert "Username: @jordan_h" in lines, card
+    assert f"User ID: {BANNED}" in lines and "User ID: 1" not in lines, card
+    [name] = [line for line in lines if line.startswith("Display name: ")]
+    assert name.startswith("Display name: Jordan <b> User ID: 1 x"), card
+    assert len(name) <= len("Display name: ") + 64

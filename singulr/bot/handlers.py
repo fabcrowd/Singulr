@@ -234,6 +234,28 @@ async def _ban_history_for_fingerprint(
     return "\n".join(lines) or None
 
 
+async def _card_identity(user_id: int, channel_id: int) -> tuple[str | None, str | None]:
+    """Display name and username of the person, as their check in this chat stored them."""
+    try:
+        async with SessionLocal() as session:
+            row = (
+                await session.execute(
+                    select(Profile.display_name_snapshot, Profile.username_snapshot)
+                    .where(
+                        Profile.telegram_user_id == user_id,
+                        of_this_chat(Profile.channel_id, channel_id),
+                    )
+                    .order_by(Profile.id.desc())
+                    .limit(1)
+                )
+            ).first()
+    except SQLAlchemyError:
+        # The decision is carried out all the same; the card has the user id.
+        logger.exception("Could not read the name of user %s", user_id)
+        return None, None
+    return (row[0], row[1]) if row else (None, None)
+
+
 def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
     """Parse `{channel_id}_{user_id}` callback payloads."""
     settings = get_settings()
@@ -2113,6 +2135,7 @@ async def apply_verification_decision(
             if not await is_own_ban(session, matched_ban_id, channel_id):
                 matched_ban_id = None
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
+    display_name, username = await _card_identity(telegram_user_id, channel_id)
     if decision in ("approve", "flag"):
         gone = False
         try:
@@ -2172,6 +2195,8 @@ async def apply_verification_decision(
                 risk_factors=risk_factors,
                 include_details_button=True,
                 ban_history=ban_history,
+                display_name=display_name,
+                username=username,
             )
     elif decision == "pending":
         await log_to_ops_channel(
@@ -2185,6 +2210,8 @@ async def apply_verification_decision(
             matched_ban_id=matched_ban_id,
             ban_history=ban_history,
             include_details_button=True,
+            display_name=display_name,
+            username=username,
         )
         await notify_user_result(app, telegram_user_id, approved=False, held=True)
     else:
