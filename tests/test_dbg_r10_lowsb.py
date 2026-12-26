@@ -79,12 +79,14 @@ async def test_the_automation_button_on_a_strict_chat_asks_nothing(
 @pytest.mark.parametrize(
     ("username", "name"), [("new_name", "New Name"), (None, "New Name")], ids=["renamed", "dropped"]
 )
+@pytest.mark.parametrize("banned_device", [False, True], ids=["other_device", "same_device"])
 async def test_a_refusal_uses_the_names_of_this_join(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     username: str | None,
     name: str,
+    banned_device: bool,
 ) -> None:
     @asynccontextmanager
     async def factory():
@@ -103,9 +105,11 @@ async def test_a_refusal_uses_the_names_of_this_join(
             profile,
             Ban(
                 telegram_user_id=BANNED,
-                fingerprint_hash="0x" + "a" * 64,
+                fingerprint_hash=profile.fingerprint_hash if banned_device else "0x" + "a" * 64,
                 reason="spam",
                 channel_id=42,
+                username_snapshot="old_name",
+                display_name_snapshot="Old Name",
             ),
             ChatRole(chat_id=-100902, role="ops", attached_channel_id=42),
         ]
@@ -127,6 +131,8 @@ async def test_a_refusal_uses_the_names_of_this_join(
     bans = (await db_session.scalars(select(Ban).where(Ban.telegram_user_id == BANNED))).all()
     recorded = [b for b in bans if b.fingerprint_hash == profile.fingerprint_hash]
     assert [(b.username_snapshot, b.display_name_snapshot) for b in recorded] == [(username, name)]
+    await db_session.refresh(profile)
+    assert (profile.username_snapshot, profile.display_name_snapshot) == (username, name)
 
 
 # --- low:5: private /held and /security remember the answer ----------------------
