@@ -15,6 +15,7 @@ from singulr.api import admin
 from singulr.bot import runtime
 from singulr.models import AppealRecord, Ban
 from singulr.services.bans import record_ban
+from singulr.services.reinstatement import create_appeal
 from tests import test_review_findings
 from tests.test_ban_scoping import BANNED, CHANNEL_A, _add, _profile
 from tests.test_e2e_findings import _appeal, _banned_in_a, _decide
@@ -136,6 +137,79 @@ async def test_an_api_unban_says_when_the_chat_still_bans(
     assert body["telegram_unban_failed"] == [CHANNEL_A]
     [(_, told)] = _sent(app)
     assert "could not unban you in every chat" in told
+
+
+@pytest.mark.parametrize("bot_running", [True, False])
+async def test_the_card_retries_an_unban_the_api_could_not_make(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, bot_running: bool
+) -> None:
+    app, _ = await _banned_in_a(db)
+    [appeal] = await _appeals(db)
+    app.bot.unban_chat_member = AsyncMock(side_effect=Forbidden("not enough rights"))
+
+    body = await _api_unban(db, app if bot_running else None, monkeypatch, appeal.ban_id)
+
+    assert (body["telegram_unban_failed"], body["appeals_closed"]) == ([CHANNEL_A], [])
+    app.bot.unban_chat_member = AsyncMock()
+    await _decide(f"apl_ok_{CHANNEL_A}_{appeal.id}", ADMIN_A, app)
+
+    app.bot.unban_chat_member.assert_awaited_once_with(
+        chat_id=CHANNEL_A, user_id=BANNED, only_if_banned=True
+    )
+    await db.refresh(appeal)
+    assert appeal.status == "approved"
+
+
+async def test_the_card_still_unbans_when_the_operator_ban_stopped_the_api(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = await _banned_in_a(db)
+    await record_ban(db, telegram_user_id=BANNED, channel_id=0)
+    [appeal] = await _appeals(db)
+    app.bot.unban_chat_member.reset_mock()
+
+    body = await _api_unban(db, app, monkeypatch, appeal.ban_id)
+
+    app.bot.unban_chat_member.assert_not_awaited()
+    assert body["appeals_closed"] == []
+    await _decide(f"apl_ok_{CHANNEL_A}_{appeal.id}", ADMIN_A, app)
+    app.bot.unban_chat_member.assert_awaited_once_with(
+        chat_id=CHANNEL_A, user_id=BANNED, only_if_banned=True
+    )
+
+
+async def test_a_later_unban_of_the_operator_ban_keeps_the_card_working(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = await _banned_in_a(db)
+    await record_ban(db, telegram_user_id=BANNED, channel_id=0)
+    operator = await db.scalar(select(Ban).where(Ban.channel_id == 0))
+    [appeal] = await _appeals(db)
+    await _api_unban(db, app, monkeypatch, appeal.ban_id)
+
+    body = await _api_unban(db, app, monkeypatch, operator.id)
+
+    assert body["appeals_closed"] == []
+    app.bot.unban_chat_member.reset_mock()
+    await _decide(f"apl_ok_{CHANNEL_A}_{appeal.id}", ADMIN_A, app)
+    app.bot.unban_chat_member.assert_awaited_once_with(
+        chat_id=CHANNEL_A, user_id=BANNED, only_if_banned=True
+    )
+
+
+async def test_an_api_unban_closes_an_appeal_that_has_no_card_also_when_it_fails(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    departed = -100999
+    await _add(db, _channel(CHANNEL_A, ADMIN_A), _profile(BANNED))
+    await record_ban(db, telegram_user_id=BANNED, channel_id=departed)
+    ban = await db.scalar(select(Ban))
+    appeal = await create_appeal(db, telegram_user_id=BANNED, reason="x", ban_id=ban.id)
+
+    body = await _api_unban(db, None, monkeypatch, ban.id)
+
+    assert body["telegram_unban_failed"] == [departed]
+    assert body["appeals_closed"] == [appeal.id]
 
 
 async def test_an_api_unban_leaves_the_appeal_about_another_ban_open(
