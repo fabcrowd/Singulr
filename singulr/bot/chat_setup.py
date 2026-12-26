@@ -891,6 +891,19 @@ async def _reply_now_protected(
     intro = f'✅ "{title}" is now protected.'
     # The link is for the admin, so it is never posted into a group.
     if query.message.chat.type != "private":
+        missing, status = await bot_rights(context.bot, channel.chat_id, channel.chat_type)
+        if missing:
+            then = (
+                "Open a private chat with me and tap Start, so that I can send you "
+                "the invite link in private when that is done."
+            )
+            await query.message.reply_text(
+                f'"{title}" is registered. One step is left before I can protect it.\n\n'
+                + rights_text(title, missing, status, then=then)
+            )
+            async with SessionLocal() as session:
+                await owe_link(session, channel.chat_id, query.from_user.id)
+            return True
         await query.message.reply_text(
             f"{intro}\n\nOpen a private chat with me, send /setup and tap Get invite link."
         )
