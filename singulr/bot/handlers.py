@@ -1953,7 +1953,7 @@ def build_bot_application() -> Application:
     app.add_handler(CallbackQueryHandler(on_chat_attach_callback, pattern=r"^chatattach_"))
     app.add_handler(CallbackQueryHandler(on_setup_remove_callback, pattern=r"^setup_rm_"))
     app.add_handler(CallbackQueryHandler(on_setup_link_callback, pattern=r"^setup_link_"))
-    app.add_handler(CallbackQueryHandler(on_setup_policy_callback, pattern=r"^setup_p"))
+    app.add_handler(CallbackQueryHandler(on_setup_policy_callback, pattern=r"^setup_(pv|ed)_"))
     app.add_handler(CallbackQueryHandler(on_verify_channel_callback, pattern=r"^verifych_"))
     app.add_handler(CallbackQueryHandler(on_reset_callback, pattern=r"^reset_"))
     app.add_handler(CallbackQueryHandler(on_callback))
