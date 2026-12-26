@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from singulr.config import Settings
+from singulr.services.blockchain import invalid_chain_settings
 from singulr.services.social_blocklist import load_blocklist
 from singulr.services.social_profile import SocialProfileProviderError
 
@@ -88,5 +89,10 @@ def config_problems(settings: Settings) -> list[str]:
             f"SOCIAL_BLOCKLIST_PATH is set to {path} but the blocklist there "
             "cannot be read, so nobody is checked against it. In Docker the file must be in the data/ "
             "folder and the value data/<file name>."
+        )
+    for name, error in invalid_chain_settings(settings):
+        problems.append(
+            f"{name} is not valid ({error}), so the chain registry is unavailable. "
+            "Correct it and restart."
         )
     return problems
