@@ -64,6 +64,18 @@ async def test_a_refused_persons_card_and_decline_say_what_is_true(
     assert "turn the request down" in reply, reply
 
 
+async def test_ban_on_a_person_banned_by_hand_takes_them_off_the_list(db: AsyncSession) -> None:
+    await _add(db, _profile(BANNED, status="held"))
+    app = _admin_app()
+    app.bot.ban_chat_member.side_effect = BadRequest("Not enough rights")
+    await _tap(f"deny_{CHANNEL_A}_{BANNED}", app)
+
+    [reply] = await _tap(f"deny_{CHANNEL_A}_{BANNED}", _admin_app("kicked"))
+
+    assert "already banned" in reply, reply
+    assert await handlers._held_people([CHANNEL_A]) == []
+
+
 # --- the cards say who the person is ----------------------------------------------
 
 

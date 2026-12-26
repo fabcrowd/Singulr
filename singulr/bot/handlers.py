@@ -1313,6 +1313,8 @@ async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: 
         return False
     if await _member_status(app, channel_id, user_id) != ChatMemberStatus.BANNED:
         return False
+    # Banned by hand, perhaps, after the bot could not: nothing is left to decide.
+    await remove_waiting(channel_id, user_id)
     if query.message:
         await query.message.reply_text(f"Already done: user {user_id} is already banned.")
     return True
