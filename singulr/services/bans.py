@@ -484,11 +484,16 @@ async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
 
 
 async def lift_derived_refusals(
-    session: AsyncSession, chain: ChainClient, bot, ban_ids: list[int]
+    session: AsyncSession,
+    chain: ChainClient,
+    bot,
+    ban_ids: list[int],
+    lifted_out: list[tuple[int, int]] | None = None,
 ) -> dict[int, list[int]]:
     """Lift the refusals that only the bans just lifted caused.
 
-    Returns the accounts it could not unban, by chat.
+    Returns the accounts it could not unban, by chat; ``lifted_out`` gets the
+    (chat, account) of each refusal it lifted.
     ``ban_ids`` may name records that were not lifted: those are passed over. Without a bot
     (it is not running), or when Telegram refuses the unban, a record stays.
     """
@@ -545,6 +550,8 @@ async def lift_derived_refusals(
                 )
             )
             await local_unban(session, chain, ban_id=record.id)
+            if lifted_out is not None:
+                lifted_out.append((channel_id, user_id))
             for appeal in await pending_appeals(session, user_id, channel_id):
                 appeal.status = APPEAL_STATUS_APPROVED
             await forget_appeal(session, channel_id, user_id)

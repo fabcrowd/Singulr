@@ -123,8 +123,10 @@ async def test_apply_verification_decision_flag_admits_without_ban(
     grant_access.assert_awaited_once_with(app, 100, 5003)
     letting_in.assert_awaited_once_with(app, 100, 5003, by_admin=False, with_link=True)
     notify.assert_not_awaited()
-    log_channel.assert_awaited_once()
+    # The log chat's line goes with the note, which drops it when the note lands there.
+    log_channel.assert_not_awaited()
     log_ops.assert_awaited_once()
+    assert log_ops.await_args.kwargs["log_line"].startswith("⚠️ Let in with a note: ")
 
 
 @pytest.mark.asyncio
