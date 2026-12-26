@@ -62,19 +62,15 @@ _ROLE_SETTINGS_ATTR = {
     ROLE_LOG: "log_channel_id",
 }
 
-# The log chat gets only part of what happens: each text that describes it says which.
+# Each text that describes the log chat says what is posted there.
 _LOG_POSTS = (
-    "who was let in straight after the check, name changes, who passed the check but "
-    "could not be let in and any alert with nowhere else to go"
-)
-_LOG_REST = (
-    "Holds and your taps show on the alert cards, in your alerts group or in private "
-    "with me. Refusals go to your alerts group, or to the log chat if you have none; "
-    "/held lists who is waiting"
+    "a record of every decision: one line each time someone is let in, held, refused, "
+    "approved, declined, banned or unbanned, an appeal is opened or answered, a join request "
+    "is closed after 14 days or a name changes"
 )
 _LOG_OPTION = (
     "• A log chat: add me to a group or channel and tap Log chat. I post there "
-    f"{_LOG_POSTS}. {_LOG_REST}."
+    f"{_LOG_POSTS}."
 )
 
 _JOINED_STATUSES = {"member", "administrator"}
@@ -127,7 +123,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 
 
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
-_LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}. {_LOG_REST}"
+_LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}"
 # An admin who already protects one chat may want this one protected as well.
 _PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
 
@@ -494,7 +490,10 @@ async def _report_rights_change(bot, cmu) -> None:
         row = await session.get(ChatRole, chat.id)
     if not row or row.role != ROLE_CHANNEL or not row.assigned_by:
         return
-    await _send_owed_link(bot, cmu.new_chat_member, row)
+    # The link message has already told the installer about a switch still off.
+    _, told = await _send_owed_link(bot, cmu.new_chat_member, row)
+    if told == row.assigned_by:
+        return
     missing = missing_rights(cmu.new_chat_member, chat.type)
     if not missing or missing == missing_rights(cmu.old_chat_member, chat.type):
         return
@@ -510,7 +509,7 @@ async def _report_rights_change(bot, cmu) -> None:
 async def send_links_owed_to(bot, user_id: int, rows: Sequence[ChatRole]) -> bool:
     """Retry the links promised to this admin; a private message fails until they tap Start.
 
-    Returns True when one was sent.
+    Returns True when one was sent, or the admin was told that theirs is still to come.
     """
     sent = False
     for row in rows:
@@ -523,28 +522,59 @@ async def send_links_owed_to(bot, user_id: int, rows: Sequence[ChatRole]) -> boo
         except TelegramError as exc:
             logger.warning("Could not check the rights in %s: %s", row.chat_id, exc)
             continue
-        sent = await _send_owed_link(bot, member, row) or sent
+        missing = missing_rights(member, row.chat_type)
+        if INVITE_RIGHT in missing:
+            if await _user_administers_chat(bot, row.chat_id, user_id):
+                text = rights_text(
+                    row.title or str(row.chat_id),
+                    missing,
+                    member.status,
+                    then="When that is done I will send you the invite link here.",
+                )
+                try:
+                    await bot.send_message(chat_id=user_id, text=text)
+                    sent = True
+                except TelegramError as exc:
+                    logger.warning("Could not tell %s about the owed link: %s", user_id, exc)
+            continue
+        answered, _ = await _send_owed_link(bot, member, row)
+        sent = answered or sent
     return sent
 
 
-async def _send_owed_link(bot, member, row: ChatRole) -> bool:
-    """Send the link promised at Protect this chat, once the invite right is there."""
+async def _send_owed_link(bot, member, row: ChatRole) -> tuple[bool, int | None]:
+    """Send the link promised at Protect this chat, once the invite right is there.
+
+    Returns whether a message about the link went out, and who was told in it about
+    a switch still off.
+    """
     if member.status != "administrator" or member.can_invite_users is not True:
-        return False
+        return False, None
     async with SessionLocal() as session:
         recipient = await owed_link_recipient(session, row.chat_id, row.assigned_by)
     # Someone who no longer administers the chat gets nothing; /setup offers it to others.
     if recipient is None or not await _user_administers_chat(bot, row.chat_id, recipient):
-        return False
+        return False, None
     async with SessionLocal() as session:
         if not await take_owed_link(session, row.chat_id):
-            return False
+            return False, None
     title = row.title or str(row.chat_id)
+    missing = missing_rights(member, row.chat_type)
+    still_off = ""
+    if missing:
+        still_off = rights_text(
+            title, missing, member.status, then="The invite link works without it."
+        )
+
+    told = None
 
     async def reply(text: str) -> None:
+        nonlocal told
         # Making the link can reveal an upgrade; its notice then carries the link.
         if current_chat_id(row.chat_id) == row.chat_id:
             await bot.send_message(chat_id=recipient, text=text)
+            if still_off and still_off in text:
+                told = recipient
 
     try:
         named_rights = await send_share_link(
@@ -553,6 +583,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> bool:
             row.chat_id,
             title,
             intro=f'✅ "{title}" is now protected.',
+            link_outro=still_off,
             chat_type=row.chat_type,
         )
     except Exception as exc:  # noqa: BLE001 — still owed; /setup offers it too
@@ -561,7 +592,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> bool:
     if named_rights:
         async with SessionLocal() as session:
             await owe_link(session, row.chat_id, recipient)
-    return not named_rights
+    return not named_rights, told
 
 
 _ADMIN_STATUSES = {"administrator", "creator"}
@@ -978,7 +1009,7 @@ async def _post_refusal(
     if role == ROLE_OPS:
         line = f"Alerts for {protected} will be posted here."
     else:
-        line = f"For {protected} I will post here {_LOG_POSTS}. {_LOG_REST}."
+        line = f"For {protected} I will post here {_LOG_POSTS}."
     try:
         await bot.send_message(chat_id=row.chat_id, text=line)
     except (BadRequest, Forbidden) as exc:

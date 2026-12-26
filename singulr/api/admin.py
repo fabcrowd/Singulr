@@ -13,6 +13,8 @@ from telegram.error import TelegramError
 
 from singulr.api.security import require_admin_key
 from singulr.bot.chat_setup import get_registered_channel_ids
+from singulr.bot.appeals import still_banned_note
+from singulr.bot.handlers import log_decision, log_lifted_refusals
 from singulr.bot.runtime import get_application
 from singulr.config import get_settings
 from singulr.db import get_session
@@ -96,9 +98,12 @@ async def unban_user(
         raise HTTPException(status_code=404, detail="active_ban_not_found")
     unbanned, failed = await _lift_telegram_bans(session, ban.telegram_user_id, lifted_chats)
     app = get_application()
+    lifted: list[tuple[int, int]] = []
     refused = await lift_derived_refusals(
-        session, _chain, app.bot if app else None, active_ids
+        session, _chain, app.bot if app else None, active_ids, lifted
     )
+    await _log_unbanned(session, ban.telegram_user_id, lifted_chats, failed, active_ids)
+    await log_lifted_refusals(app, lifted)
     closed = await _close_appeals(session, ban.telegram_user_id, unbanned)
     not_told = await _tell_unbanned(session, ban.telegram_user_id, failed)
     return {
@@ -111,6 +116,46 @@ async def unban_user(
         "person_told": not_told is None,
         "person_not_told": not_told,
     }
+
+
+async def _log_unbanned(
+    session: AsyncSession,
+    user_id: int | None,
+    chats: set[int],
+    failed: list[int],
+    ban_ids: list[int],
+) -> None:
+    """A line for each chat whose records of the account are now all lifted."""
+    app = get_application()
+    if app is None or user_id is None:
+        return
+    remaining = set(
+        await session.scalars(
+            select(Ban.channel_id).where(
+                Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE
+            )
+        )
+    )
+    # A record with no chat is the primary chat's.
+    primary = get_settings().channel_id
+    if None in remaining:
+        remaining.add(primary)
+    lifted = list(
+        await session.scalars(
+            select(Ban).where(Ban.id.in_(ban_ids), Ban.status != BAN_STATUS_ACTIVE)
+        )
+    )
+    details: dict[int, str] = {}
+    for chat_id in sorted(chats - remaining):
+        own = [b for b in lifted if (primary if b.channel_id is None else b.channel_id) == chat_id]
+        still = await still_banned_note(session, user_id, chat_id, own)
+        untold = "I could not unban them in Telegram yet." if chat_id in failed else ""
+        details[chat_id] = " ".join(filter(None, (still, untold)))
+    await session.commit()
+    for chat_id, detail in details.items():
+        await log_decision(
+            app, chat_id, user_id, "✅ Unbanned by the person who runs this bot", detail
+        )
 
 
 async def _close_appeals(

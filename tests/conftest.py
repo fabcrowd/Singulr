@@ -63,6 +63,9 @@ def _links_of_unregistered_chats_work(monkeypatch: pytest.MonkeyPatch) -> None:
 def _reset_process_state() -> None:
     """Forget cached settings and what an earlier start of the app left behind."""
     get_settings.cache_clear()
+    wizard = sys.modules.get("singulr.bot.security_wizard")
+    if wizard is not None:
+        wizard.forget_admins()
     # Looked up, not imported: importing the app configures logging.
     main = sys.modules.get("singulr.main")
     if main is not None:

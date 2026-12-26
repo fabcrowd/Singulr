@@ -649,7 +649,10 @@ class Sim:
 
         query = SimpleNamespace(
             data=data,
-            from_user=SimpleNamespace(id=ADMIN_ID),
+            # A Telegram user always has these; the log chat line names the admin by them.
+            from_user=SimpleNamespace(
+                id=ADMIN_ID, first_name="Admin", last_name=None, username=None
+            ),
             answer=answer,
             get_bot=lambda: self.bot,
             message=SimpleNamespace(reply_text=reply_text),

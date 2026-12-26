@@ -182,7 +182,7 @@ def _texts_in_the_code() -> list[tuple[str, str]]:
     """Every written sentence of the package, without docstrings and log lines."""
     found = []
     for path in PACKAGE.rglob("*.py"):
-        if path.name in ("db.py", "config.py", "main.py", "chain_mapping.py"):
+        if path.name in ("db.py", "config.py", "chain_mapping.py"):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         unsaid = set()

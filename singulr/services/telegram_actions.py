@@ -7,7 +7,6 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from functools import partial
 from html import escape
 
@@ -20,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from singulr.config import get_settings
 from singulr.copy.chat import chat_word, chat_word_of
 from singulr.domain.ban_taxonomy import BanCategory
-from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.outbound import Destination, retry_seconds, sender
 from singulr.services.waiting import mark_announced
 from singulr.services.identity import (
@@ -401,6 +399,25 @@ def _risk_score_from_factors(risk_factors: list[str]) -> float | None:
 CARD_NAME_LENGTH = 64
 
 
+def named(name: str | None, username: str | None) -> str:
+    """A person on one line, as the cards name them; empty when nothing is known."""
+    who = " ".join((name or "").split())[:CARD_NAME_LENGTH]
+    if not username:
+        return who
+    handle = f"@{username[:CARD_NAME_LENGTH]}"
+    return f"{who} ({handle})" if who else handle
+
+
+def decision_line(
+    headline: str, user_id: int, name: str | None, username: str | None, detail: str = ""
+) -> str:
+    """The log chat's one line about a decision."""
+    who = named(name, username)
+    who = f"{who}, user ID {user_id}" if who else f"user ID {user_id}"
+    line = f"{headline}: {who}."
+    return f"{line} {detail}" if detail else line
+
+
 def _identity_lines(display_name: str | None, username: str | None) -> list[str]:
     """The lines of a card that name a person."""
     lines = []
@@ -730,6 +747,9 @@ class _HeldDigest:
     # True while one send or edit is queued or in flight; later joiners share the next one.
     busy: bool = False
     result: asyncio.Future | None = None
+    # Log chat lines of counted joiners, until it is known where their count landed. They
+    # outlive start_over: a send still waiting then has not settled them.
+    lines: list[str] = field(default_factory=list)
 
     @property
     def count(self) -> int:
@@ -965,39 +985,6 @@ async def _installer_of(channel_id: int) -> tuple[int | None, str]:
     return row.assigned_by, row.title or str(channel_id)
 
 
-async def _remember_private_recipient(channel_id: int, user_id: int) -> None:
-    """Lets this admin use /held in private. Never fails the alert that was just sent."""
-    from sqlalchemy import select
-
-    from singulr.db import SessionLocal
-    from singulr.models import MessageLog
-
-    try:
-        async with SessionLocal() as session:
-            row = await session.scalar(
-                select(MessageLog)
-                .where(
-                    MessageLog.telegram_user_id == user_id,
-                    MessageLog.channel_id == channel_id,
-                    MessageLog.message_features[PRIVATE_CARD_MARK].as_string().is_not(None),
-                )
-                .limit(1)
-            )
-            if row is None:
-                session.add(
-                    MessageLog(
-                        telegram_user_id=user_id,
-                        channel_id=channel_id,
-                        message_features={PRIVATE_CARD_MARK: "1"},
-                    )
-                )
-            else:
-                row.timestamp = datetime.now(UTC)
-            await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not record that %s got a private alert: %s", user_id, exc)
-
-
 async def send_to_admins(
     app: Application,
     channel_id: int,
@@ -1056,11 +1043,6 @@ async def _admin_route(
     installer, title = await _installer_of(channel_id) if dm_installer else (None, "")
     log_chat = await resolve_log_chat_id(channel_id)
 
-    async def _send_private(admin: int, note: str) -> None:
-        await send(admin, note)
-        if admin != installer:
-            await _remember_private_recipient(channel_id, admin)
-
     async def route() -> AsyncIterator[Destination]:
         if ops_chat:
             yield Destination(ops_chat, partial(send, ops_chat, ""))
@@ -1080,7 +1062,7 @@ async def _admin_route(
                 if informational:
                     _private_sent.setdefault(channel_id, []).append(slot)
                 async for admin in _private_recipients(app, channel_id, installer):
-                    yield Destination(admin, partial(_send_private, admin, note))
+                    yield Destination(admin, partial(send, admin, note))
                 if informational and slot in _private_sent.get(channel_id, []):
                     _private_sent[channel_id].remove(slot)
         if log_chat and log_chat != ops_chat:
@@ -1157,6 +1139,11 @@ async def _queue_held_digest(
     async def _next(sent_to: int | None) -> None:
         if sent_to is not None:
             await mark_announced(channel_id, delivered)
+        lines, digest.lines = digest.lines, []
+        # A count in the log chat is the record itself: lines there would undo it.
+        if lines and (sent_to is None or sent_to != await resolve_log_chat_id(channel_id)):
+            for line in lines:
+                await log_to_channel(app, "DECISION", line, channel_id=channel_id)
         digest.busy = False
         if digest.count > attempted:
             await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
@@ -1167,7 +1154,11 @@ async def _queue_held_digest(
 
 
 async def _digest_instead_of_card(
-    app: Application, channel_id: int, admin_ops_chat_id: int | None, user_id: int | None
+    app: Application,
+    channel_id: int,
+    admin_ops_chat_id: int | None,
+    user_id: int | None,
+    log_line: str | None,
 ) -> tuple[bool, asyncio.Future | None]:
     """Whether this held joiner is only counted, and if so the send that shows the count."""
     now = time.monotonic()
@@ -1180,6 +1171,8 @@ async def _digest_instead_of_card(
         digest.cards.append(now)
         return False, None
     digest.users.append(user_id)
+    if log_line:
+        digest.lines.append(log_line)
     if not digest.busy:
         await _queue_held_digest(app, channel_id, digest, admin_ops_chat_id)
     return True, digest.result
@@ -1195,6 +1188,23 @@ def _announcing(
     async def _done(sent_to: int | None) -> None:
         if sent_to is not None:
             await mark_announced(channel_id, [user_id])
+        if then:
+            await then(sent_to)
+
+    return _done
+
+
+def _recording(
+    app: Application,
+    channel_id: int,
+    line: str,
+    then: Callable[[int | None], Awaitable[None]] | None,
+) -> Callable[[int | None], Awaitable[None]]:
+    """A delivery callback that adds the log chat's line, unless the card landed there."""
+
+    async def _done(sent_to: int | None) -> None:
+        if sent_to is None or sent_to != await resolve_log_chat_id(channel_id):
+            await log_to_channel(app, "DECISION", line, channel_id=channel_id)
         if then:
             await then(sent_to)
 
@@ -1222,6 +1232,7 @@ async def log_to_ops_channel(
     appeal_id: int | None = None,
     display_name: str | None = None,
     username: str | None = None,
+    log_line: str | None = None,
 ) -> asyncio.Future:
     """Queue a structured alert with optional Permit/Deny actions for the admins.
 
@@ -1229,10 +1240,12 @@ async def log_to_ops_channel(
     """
     if event_type == "PENDING_REVIEW":
         only_counted, shown = await _digest_instead_of_card(
-            app, channel_id, admin_ops_chat_id, user_id
+            app, channel_id, admin_ops_chat_id, user_id, log_line
         )
         if only_counted:
             return shown
+    if log_line:
+        on_done = _recording(app, channel_id, log_line, on_done)
     if user_id and event_type in _ANNOUNCES_PERSON:
         on_done = _announcing(channel_id, user_id, on_done)
     message, keyboard = build_alert_card(
@@ -1424,7 +1437,8 @@ async def log_to_channel(
         match_score=match_score,
         ban_fingerprint=ban_fingerprint,
     )
-    message = f"{prefix}\n\n{message_body}"
+    # A decision's line names itself; it has no heading.
+    message = message_body if event_type == "DECISION" else f"{prefix}\n\n{message_body}"
     keyboard = None
     if user_id and event_type == "ELEVATED_RISK":
         if channel_id:

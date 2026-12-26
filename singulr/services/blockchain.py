@@ -43,6 +43,26 @@ class ChainUnavailableError(Exception):
     """Raised when chain reads are required but RPC or contract init failed."""
 
 
+def invalid_chain_settings(settings) -> list[tuple[str, str]]:
+    """Each chain variable that cannot be read, with the type of the error; empty if chain off."""
+    if not settings.chain_enabled:
+        return []
+    from eth_account import Account
+    from web3 import Web3
+
+    invalid = []
+    for name, value, parse in (
+        ("CONTRACT_ADDRESS", settings.contract_address, Web3.to_checksum_address),
+        ("WALLET_PRIVATE_KEY", settings.wallet_private_key, Account.from_key),
+    ):
+        try:
+            parse(value)
+        except Exception as exc:  # noqa: BLE001
+            # The message can quote the value, and one of them is a key: only the type leaves here.
+            invalid.append((name, type(exc).__name__))
+    return invalid
+
+
 class ChainClient:
     """Thin wrapper around BanRegistry contract."""
 

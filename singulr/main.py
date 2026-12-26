@@ -281,7 +281,7 @@ async def privacy_page() -> FileResponse | HTMLResponse:
 <p>Logged messages (writing-style summaries, never the text) are removed after 30 days, except the newest logged message of each person in each chat, which is kept longer with the username and display name of that time. When an admin approves your appeal, the record that clears your account of those bans is kept until your account is banned again. A request to join whose link you never use is closed after 14 days.</p>
 <p>This data is used solely to enforce community safety rules and prevent ban evasion. It is not sold to third parties. Raw messages are never stored; only statistical writing-style summaries are kept for returning-user detection.</p>
 <p>Your verification profile is shared across communities protected by this deployment, and accounts or devices shown to belong to the same person are linked internally. Ban records (fingerprint hash, category, severity, and community id only — no personal details) may be published to a public blockchain registry and cannot be deleted, only marked overturned. When you are let into a community that shares its bans, the hash of your device fingerprint and that community's id (its Telegram chat ID) may be published to the same registry, also if you were never banned. It is public and cannot be deleted. Nothing is published about the members of a community that keeps its bans private. See the <a href="/terms">terms of service</a>.</p>
-<p>To request deletion of your locally stored data, contact the channel administrator.</p>
+<p>To request deletion of your locally stored data, contact the chat administrator.</p>
 </main>
 </body>
 </html>""",

@@ -1,4 +1,4 @@
-"""Round 8: texts about the log chat say what is really posted there."""
+"""Round 8 and 10: texts about the log chat say what is really posted there."""
 
 from __future__ import annotations
 
@@ -18,20 +18,16 @@ from singulr.models import ChatRole
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# What the bot posts to a log chat, and where the decisions it does not log are seen.
+# Round 10: the owner made the log chat a record of every decision.
 SAYS = (
-    # Someone an admin let in later, with Approve (retry) or Approve, is not logged.
-    "let in straight after the check",
-    "name changes",
-    # Other joins the bot cannot complete are alerts, and reach the log chat only as such.
-    "passed the check but could not be let in",
-    "nowhere else",
-    # Without an alerts group, holds come in private and refusals go to the log chat.
-    "in your alerts group or in private with",
-    "to the log chat if you have none",
-    "/held",
+    "a record of every decision",
+    "let in, held, refused, approved, declined, banned or unbanned",
+    "an appeal is opened or answered",
+    "closed after 14 days",
+    "a name changes",
 )
-PROMISES = ("record of every decision", "keep a record", "keep the record", "keeps the record")
+# The round 8 limits, which are no longer true.
+OLD = ("let in straight after the check", "nowhere else", "if you have none", "not a list")
 
 
 def _channel() -> ChatRole:
@@ -65,8 +61,8 @@ async def test_every_text_about_the_log_chat_says_what_is_posted_there() -> None
         "DEPLOY": _doc_line("docs/DEPLOY.md", "**Log chat**"),
     }
     for name, text in texts.items():
-        for promise in PROMISES:
-            assert promise not in text, f"{name} promises: {promise}"
+        for limit in OLD:
+            assert limit not in text, f"{name} still says: {limit}"
         for part in SAYS:
             assert part in text, f"{name} does not say: {part}"
     reply = _attached_text(ROLE_LOG, _channel(), "Records")

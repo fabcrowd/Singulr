@@ -54,7 +54,7 @@ That is the whole install: one chat, one tap. Anything that needs a decision com
 at any time:
 
 - Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.
-- Add the bot to a group or channel and tap **Log chat**. The log chat is not a list of every decision: the bot posts there who was let in straight after the check, name changes, who passed the check but could not be let in and any alert with nowhere else to go. Holds and admins' taps show on the alert cards, in your alerts group or in private with the bot. Refusals go to your alerts group, or to the log chat if you have none; `/held` lists who is waiting.
+- Add the bot to a group or channel and tap **Log chat**. The bot posts there a record of every decision: one line each time someone is let in, held, refused, approved, declined, banned or unbanned, an appeal is opened or answered, a join request is closed after 14 days or a name changes. `/held` lists who is waiting.
 - Send `/security` to pick how careful the bot should be: Open, Balanced or Strict. It is four taps and a
   confirmation. Without it you get Balanced.
 - Send `/setup` to see the status of each chat or to get the invite link again.
@@ -79,7 +79,7 @@ Requirements: Python 3.11 or newer, and PostgreSQL for production (SQLite works 
 cp .env.example .env        # then set at least BOT_TOKEN, PUBLIC_BASE_URL and ADMIN_API_KEY
 python -m venv .venv
 .venv\Scripts\activate       # Windows
-pip install -e ".[dev]"
+pip install -c constraints.txt -e ".[dev]"
 uvicorn singulr.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -98,6 +98,20 @@ Check it is working: `curl http://localhost:8000/health`. `bot_running: true` me
 endpoint answers 503 when the database is down or when a token is set but the bot is not polling. Start-up
 problems (a rejected token, another program using the token, a bad public address) are logged once each, in
 plain words, and never include the token.
+
+### Dependency versions
+
+`constraints.txt` pins every package, so a local environment, CI and the image install the same versions.
+`pyproject.toml` still says what is needed; the pins say which version. To move to newer versions, upgrade
+them in `.venv`, then write the file again (PowerShell):
+
+```powershell
+.venv\Scripts\python.exe -m pip freeze --exclude-editable | Set-Content -Encoding ascii constraints.txt
+```
+
+Windows does not install `uvloop`, so it is missing from that output, as are `pytest-xdist` and `execnet` when
+the `e2e` extra is not installed. Restore those lines and the comment at the top (`git diff constraints.txt`
+shows what was dropped), then run `scripts\verify.ps1`.
 
 ## How it is built
 
