@@ -26,6 +26,7 @@ from singulr.bot.chat_setup import (
     on_setup_link_callback,
     on_setup_mention,
     on_setup_remove_callback,
+    send_links_owed_to,
     setup_command,
 )
 from singulr.bot.callbacks import answer_callback
@@ -528,6 +529,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
         options.insert(0, (settings.channel_id, "your chat"))
     await ask_pending_setups(update.message, pending)
+    linked = await send_links_owed_to(context.bot, update.effective_user.id, rows)
     if options:
         own = await _own_verification_chats(update.effective_user.id)
         protected = [chat_id for chat_id, _ in options]
@@ -542,7 +544,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                         )
                     )
                     return
-            if not pending:
+            if not pending and not linked:
                 await update.message.reply_text(NOTHING_WAITING_TEXT)
             return
     if not options:

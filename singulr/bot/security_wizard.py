@@ -619,10 +619,14 @@ async def on_setup_policy_callback(update: Update, context: ContextTypes.DEFAULT
             return
         async with SessionLocal() as session:
             row = await session.get(ChannelSecuritySettings, channel_id)
+            role = await session.get(ChatRole, channel_id)
         if row is None or row.wizard_completed_at is None:
             await query.message.reply_text("Security policy is not configured yet.")
             return
-        await query.message.reply_text(format_policy_summary(row))
+        # The dashboard has one button per chat, so the answer says which one it is.
+        await query.message.reply_text(
+            f'"{_chat_title(role)}"\n{format_policy_summary(row)}'
+        )
         return
 
     if data.startswith("setup_ed_"):

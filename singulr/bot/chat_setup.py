@@ -507,18 +507,38 @@ async def _report_rights_change(bot, cmu) -> None:
         logger.warning("Could not tell %s about missing rights: %s", row.assigned_by, exc)
 
 
-async def _send_owed_link(bot, member, row: ChatRole) -> None:
+async def send_links_owed_to(bot, user_id: int, rows: Sequence[ChatRole]) -> bool:
+    """Retry the links promised to this admin; a private message fails until they tap Start.
+
+    Returns True when one was sent.
+    """
+    sent = False
+    for row in rows:
+        async with SessionLocal() as session:
+            recipient = await owed_link_recipient(session, row.chat_id, row.assigned_by)
+        if recipient != user_id:
+            continue
+        try:
+            member = await bot.get_chat_member(row.chat_id, bot.id)
+        except TelegramError as exc:
+            logger.warning("Could not check the rights in %s: %s", row.chat_id, exc)
+            continue
+        sent = await _send_owed_link(bot, member, row) or sent
+    return sent
+
+
+async def _send_owed_link(bot, member, row: ChatRole) -> bool:
     """Send the link promised at Protect this chat, once the invite right is there."""
     if member.status != "administrator" or member.can_invite_users is not True:
-        return
+        return False
     async with SessionLocal() as session:
         recipient = await owed_link_recipient(session, row.chat_id, row.assigned_by)
     # Someone who no longer administers the chat gets nothing; /setup offers it to others.
     if recipient is None or not await _user_administers_chat(bot, row.chat_id, recipient):
-        return
+        return False
     async with SessionLocal() as session:
         if not await take_owed_link(session, row.chat_id):
-            return
+            return False
     title = row.title or str(row.chat_id)
 
     async def reply(text: str) -> None:
@@ -541,6 +561,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> None:
     if named_rights:
         async with SessionLocal() as session:
             await owe_link(session, row.chat_id, recipient)
+    return not named_rights
 
 
 _ADMIN_STATUSES = {"administrator", "creator"}
@@ -891,6 +912,19 @@ async def _reply_now_protected(
     intro = f'✅ "{title}" is now protected.'
     # The link is for the admin, so it is never posted into a group.
     if query.message.chat.type != "private":
+        missing, status = await bot_rights(context.bot, channel.chat_id, channel.chat_type)
+        if missing:
+            then = (
+                "Open a private chat with me and tap Start, so that I can send you "
+                "the invite link in private when that is done."
+            )
+            await query.message.reply_text(
+                f'"{title}" is registered. One step is left before I can protect it.\n\n'
+                + rights_text(title, missing, status, then=then)
+            )
+            async with SessionLocal() as session:
+                await owe_link(session, channel.chat_id, query.from_user.id)
+            return True
         await query.message.reply_text(
             f"{intro}\n\nOpen a private chat with me, send /setup and tap Get invite link."
         )
