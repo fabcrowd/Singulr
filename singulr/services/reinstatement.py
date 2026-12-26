@@ -36,14 +36,6 @@ PERMANENT_NO_DECAY_CATEGORIES = frozenset(
 _DECAY_SEVERITIES = frozenset({BanSeverity.LOW.value, BanSeverity.MEDIUM.value})
 
 
-def reinstatement_success_message() -> str:
-    """DM copy after a successful local unban or approved appeal."""
-    return (
-        "Your reinstatement request was approved. "
-        "You may verify again using the link from your join request."
-    )
-
-
 def is_ban_blocking(ban: Ban) -> bool:
     """True when a ban row should still block verification."""
     return ban.status == BAN_STATUS_ACTIVE
