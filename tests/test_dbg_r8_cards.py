@@ -88,3 +88,25 @@ async def test_hold_and_note_cards_name_the_person(db: AsyncSession, decision: s
     [name] = [line for line in lines if line.startswith("Display name: ")]
     assert name.startswith("Display name: Jordan <b> User ID: 1 x"), card
     assert len(name) <= len("Display name: ") + 64
+
+
+# --- Approve on a banned account --------------------------------------------------
+
+
+@pytest.mark.parametrize("prefix", ["approve", "letin"])
+@pytest.mark.parametrize("status", ["kicked", "left"])
+async def test_approve_on_a_banned_account_never_offers_a_retry_that_fails(
+    db: AsyncSession, prefix: str, status: str
+) -> None:
+    await _add(db, _profile(BANNED, status="held"))
+    await record_ban(db, telegram_user_id=BANNED, channel_id=CHANNEL_A)
+    app = _admin_app(status)
+
+    [reply] = await _tap(f"{prefix}_{CHANNEL_A}_{BANNED}", app)
+
+    assert "tap Approve again" not in reply, reply
+    if status == "kicked":
+        assert "Unban them first" in reply and "new join request" in reply, reply
+    else:
+        # Not on Telegram's list, so there is nothing to unban there.
+        assert "Unban them first" not in reply and "/appeal" in reply, reply
