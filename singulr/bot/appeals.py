@@ -60,6 +60,7 @@ ALREADY_DECIDED_TEXT = "Already done: this request was already decided."
 KEPT_TEXT = "The admins looked again and the ban stays."
 OUT_OF_DATE_TEXT = "This request is out of date."
 ALREADY_LIFTED_TEXT = "This ban was already lifted."
+REFUSED_TEXT = "The admins already answered your request: the ban stays."
 _APPEAL_REASON = "Sent with /appeal"
 _DEPARTED_WHY = (
     "This ban was set by a community that no longer uses this bot, so no chat admin can "
@@ -95,8 +96,11 @@ def _date(when: datetime) -> str:
     return f"{when.day} {when:%B %Y}"
 
 
-async def _asked_until(session: AsyncSession, bans: list[Ban]) -> datetime | None:
-    """When the person may ask again about these bans; None when they may now."""
+async def _asked_until(
+    session: AsyncSession, bans: list[Ban]
+) -> tuple[datetime, bool] | None:
+    """When the person may ask again about these bans, and whether the last request was
+    refused; None when they may ask now."""
     latest = await session.scalar(
         select(AppealRecord)
         .where(
@@ -113,7 +117,14 @@ async def _asked_until(session: AsyncSession, bans: list[Ban]) -> datetime | Non
     # SQLite returns naive UTC timestamps.
     asked = latest.created_at.replace(tzinfo=latest.created_at.tzinfo or UTC)
     until = asked + timedelta(days=APPEAL_COOLDOWN_DAYS)
-    return until if until > datetime.now(UTC) else None
+    if until <= datetime.now(UTC):
+        return None
+    return until, latest.status == APPEAL_STATUS_DENIED
+
+
+def _wait_text(asked: tuple[datetime, bool], pending: str) -> str:
+    until, refused = asked
+    return f"{REFUSED_TEXT if refused else pending} You can ask again after {_date(until)}."
 
 
 async def _active_bans(session: AsyncSession, user_id: int, *where) -> list[Ban]:
@@ -166,13 +177,11 @@ async def _appeal_to_operator(
     why: str = "This ban was set by the person who runs this bot, so chat admins cannot lift it.",
 ) -> None:
     """For a ban no chat admin can lift: saved for the operator's appeals list, no card."""
-    until = await _asked_until(session, bans)
+    asked = await _asked_until(session, bans)
     # No connection is held while Telegram is called, here and in the handlers below.
     await session.commit()
-    if until:
-        await message.reply_text(
-            f"The operator already has your request. You can ask again after {_date(until)}."
-        )
+    if asked:
+        await message.reply_text(_wait_text(asked, "The operator already has your request."))
         return
     await create_appeal(
         session, telegram_user_id=user_id, reason=_APPEAL_REASON, ban_id=bans[0].id
@@ -208,12 +217,11 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return
         for channel_id in owners:
             bans = await _active_bans(session, user.id, Ban.channel_id == channel_id)
-            until = await _asked_until(session, bans)
+            asked = await _asked_until(session, bans)
             await session.commit()
-            if until:
+            if asked:
                 await message.reply_text(
-                    "The admins already have your request. You can ask again after "
-                    f"{_date(until)}."
+                    _wait_text(asked, "The admins already have your request.")
                 )
                 continue
             row = await session.get(ChatRole, channel_id)

@@ -79,6 +79,8 @@ def test_second_appeal_inside_the_week_is_refused_politely(first, app, fake):
         assert fake.member(community.protected, user)["status"] == "kicked"
     said = _appeal(community, user)
     assert "ask again after" in said, f"second /appeal answered {said!r}"
+    assert ("the ban stays" in said) == (first == "ban-kept"), said
+    assert ("already have your request" in said) == (first == "undecided"), said
     assert len(_cards(community)) == 1, [m.text for m in _cards(community)]
 
 
