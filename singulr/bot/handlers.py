@@ -39,6 +39,7 @@ from singulr.bot.security_wizard import (
     build_security_wizard_handler,
     is_old_question,
     on_setup_policy_callback,
+    remembers_admin,
     security_cancel,
 )
 from singulr.bot.ban_flow import (
@@ -675,6 +676,9 @@ async def _held_chats(
         # Writing as the alerts chat itself proves being one of its administrators.
         if as_the_group:
             return chats
+    else:
+        # Anyone may send it in private: a repeat costs Telegram nothing for a while.
+        return [c for c in chats if await remembers_admin(app.bot, c, user_id)]
     return [
         c
         for c in chats

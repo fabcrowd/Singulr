@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections import OrderedDict
 from enum import IntEnum
 
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -61,6 +64,14 @@ CURRENT_WIZARD_VERSION = 4
 WIZARD_TOTAL_QUESTIONS = 4
 _TOTAL_STEPS = WIZARD_TOTAL_QUESTIONS + 1
 
+# How long private /held and /security remember what Telegram answered about an account,
+# so that a stranger's repeats cost no call. An admin removed in Telegram keeps those two
+# commands for this long at most; a new one waits this long at most.
+ADMIN_MEMORY_SECONDS = 5 * 60
+ADMIN_MEMORY_ACCOUNTS = 1000
+# account id: (when it is forgotten, {chat id: administers it})
+_admin_memory: OrderedDict[int, tuple[float, dict[int, bool]]] = OrderedDict()
+
 _INSTANT_CHOICES = (
     BanCategory.IMPERSONATION,
     BanCategory.BOT_ABUSE,
@@ -81,13 +92,50 @@ class WizardState(IntEnum):
     CHANNEL_PICK = 10
 
 
-async def is_channel_admin(update: Update, channel_id: int) -> bool:
-    """Return True when the user is an administrator of the target channel."""
+def forget_admins() -> None:
+    """Drop the remembered answers."""
+    _admin_memory.clear()
+
+
+async def remembers_admin(bot, channel_id: int, user_id: int) -> bool:
+    """Whether the account administers the chat, asking Telegram once per period."""
+    now = time.monotonic()
+    entry = _admin_memory.get(user_id)
+    if entry is None or entry[0] <= now:
+        entry = _admin_memory[user_id] = (now + ADMIN_MEMORY_SECONDS, {})
+        _admin_memory.move_to_end(user_id)
+        while len(_admin_memory) > ADMIN_MEMORY_ACCOUNTS:
+            _admin_memory.popitem(last=False)
+    answers = entry[1]
+    if channel_id not in answers:
+        try:
+            member = await bot.get_chat_member(channel_id, user_id)
+        except (BadRequest, Forbidden) as exc:
+            # Telegram's answer: it shows no such administrator.
+            logger.info("get_chat_member refused for %s: %s", channel_id, exc)
+            answers[channel_id] = False
+        except Exception as exc:  # noqa: BLE001 — no answer: ask again next time
+            logger.warning("get_chat_member failed for %s: %s", channel_id, exc)
+            return False
+        else:
+            answers[channel_id] = member.status in {"administrator", "creator"}
+    return answers[channel_id]
+
+
+async def is_channel_admin(
+    update: Update, channel_id: int, *, remembered: bool = False
+) -> bool:
+    """Return True when the user is an administrator of the target channel.
+
+    ``remembered`` accepts an answer of the last few minutes; a change of settings never does.
+    """
     user = update.effective_user
     if not user and update.callback_query:
         user = update.callback_query.from_user
     if not user:
         return False
+    if remembered:
+        return await remembers_admin(update.get_bot(), channel_id, user.id)
     try:
         member = await update.get_bot().get_chat_member(channel_id, user.id)
     except Exception as exc:  # noqa: BLE001
@@ -421,7 +469,9 @@ async def security_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return ConversationHandler.END
 
     admin_options = [
-        (cid, title) for cid, title in options if await is_channel_admin(update, cid)
+        (cid, title)
+        for cid, title in options
+        if await is_channel_admin(update, cid, remembered=True)
     ]
     if not admin_options:
         await update.message.reply_text("Only administrators can configure security.")
