@@ -137,12 +137,14 @@ async def send_share_link(
     *,
     intro: str = "",
     outro: str = "",
+    link_outro: str = "",
     chat_type: str | None = None,
     intro_without_rights: str = "",
 ) -> bool:
     """Make an invite link that needs approval, give it to the admin, warn once.
 
     intro and outro go into the same message as the link, or as the failure text.
+    link_outro goes only into the message that carries the link.
     intro_without_rights replaces intro when rights are missing, and then the text
     promises the link for later; the caller records that it is owed.
     Returns True when that message already named the rights the bot lacks.
@@ -172,12 +174,11 @@ async def send_share_link(
             )
         )
         return False
-    await reply(
-        _framed(
-            f'Here is the invite link for "{title}":\n{link.invite_link}\n\n'
-            "Share this link. Everyone who uses it is checked before they get in."
-        )
+    text = _framed(
+        f'Here is the invite link for "{title}":\n{link.invite_link}\n\n'
+        "Share this link. Everyone who uses it is checked before they get in."
     )
+    await reply("\n\n".join(part for part in (text, link_outro) if part))
     try:
         async with db.SessionLocal() as session:
             await take_owed_link(session, chat_id)
