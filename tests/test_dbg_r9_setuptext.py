@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 from telegram import Update
 
@@ -20,6 +21,9 @@ from tests.test_chat_migration import (
     _user,
     bot_app,  # noqa: F401
 )
+
+REPO = Path(__file__).resolve().parents[1]
+
 
 def _tap(app, data: str, chat: dict) -> Update:
     query = {
@@ -75,3 +79,12 @@ async def test_view_security_policy_starts_with_the_chat_title(bot_app) -> None:
 
     [reply] = telegram.sent(ADMIN)
     assert reply.startswith(f'"{TITLE}"\nLevel: ')
+
+
+# --- rewalk-operator:0: the smoke test comes after the token ---------------------
+
+
+def test_shared_host_runbook_runs_the_smoke_test_after_the_token_is_set() -> None:
+    text = (REPO / "docs" / "DEPLOY_SHARED_HOST.md").read_text(encoding="utf-8")
+    start = text.split("\n## Start\n")[1].split("\n## ")[0]
+    assert start.lower().index("set `bot_token` in `.env`") < start.lower().index("smoke-deploy.ps1")
