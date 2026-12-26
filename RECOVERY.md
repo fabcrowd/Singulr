@@ -36,7 +36,7 @@ Do **not** use `~/.local/bin/autopilot` (Claude Code CLI) for this repo.
 
 ## Setup (first time)
 python -m venv .venv
-.\.venv\Scripts\pip install -e ".[dev]"
+.\.venv\Scripts\pip install -c constraints.txt -e ".[dev]"
 npm install
 powershell -File scripts\verify.ps1
 ```

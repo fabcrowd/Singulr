@@ -19,14 +19,14 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md constraints.txt ./
 COPY singulr ./singulr
 COPY static ./static
 COPY orchestrator ./orchestrator
 COPY --from=abi /ctx/artifacts ./artifacts
 
 RUN pip install --upgrade pip \
-    && pip install .
+    && pip install -c constraints.txt .
 
 # The app runs as its own user. /app itself is writable for the default SQLite database.
 RUN useradd --system --create-home --uid 10001 singulr \
