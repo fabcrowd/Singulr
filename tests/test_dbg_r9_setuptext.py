@@ -36,6 +36,18 @@ def _tap(app, data: str, chat: dict) -> Update:
     return Update.de_json({"update_id": 32, "callback_query": query}, app.bot)
 
 
+def _start(app) -> Update:
+    message = {
+        "message_id": 9,
+        "date": int(time.time()),
+        "chat": {"id": ADMIN, "type": "private"},
+        "from": _user(ADMIN),
+        "text": "/start",
+        "entities": [{"type": "bot_command", "offset": 0, "length": 6}],
+    }
+    return Update.de_json({"update_id": 33, "message": message}, app.bot)
+
+
 # --- rewalk-admin-setup:1: Protect this chat tapped in the group itself ----------
 
 
@@ -62,6 +74,40 @@ async def test_protect_in_the_group_without_rights_says_one_step_is_left(bot_app
     [sent] = [text for text in telegram.sent(ADMIN) if LINK in text]
     assert sent.startswith(f'✅ "{TITLE}" is now protected.')
     assert not [text for text in telegram.sent(OLD) if LINK in text]
+
+
+async def test_start_sends_the_link_the_bot_could_not_send_before(bot_app) -> None:  # noqa: F811
+    app, telegram = bot_app
+    await _add(_role(OLD, "pending"))
+    telegram.rights = False
+    started = False
+    accept = telegram.request
+
+    async def request(url, method, request_data=None, **kwargs):
+        # Telegram lets a bot write to someone only after they have tapped Start.
+        to_admin = url.endswith("sendMessage") and request_data.parameters["chat_id"] == ADMIN
+        if to_admin and not started:
+            return 403, b'{"ok":false,"error_code":403,"description":"Forbidden: not started"}'
+        return await accept(url, method, request_data, **kwargs)
+
+    telegram.request = request
+    group = {"id": OLD, "type": "group", "title": TITLE}
+    await app.process_update(_tap(app, f"chatsetup_channel_{OLD}", group))
+    telegram.rights = True
+    await app.process_update(_promoted(app))
+    await drain_alerts()
+    assert not telegram.sent(ADMIN)
+
+    started = True
+    await app.process_update(_start(app))
+    await drain_alerts()
+
+    [sent] = telegram.sent(ADMIN)
+    assert sent.startswith(f'✅ "{TITLE}" is now protected.') and LINK in sent
+
+    await app.process_update(_start(app))
+    await drain_alerts()
+    assert len([text for text in telegram.sent(ADMIN) if LINK in text]) == 1
 
 
 # --- rewalk-admin-setup:2: the policy view names its chat ------------------------

@@ -19,7 +19,7 @@ once the request is processed. That message therefore says they passed and are b
 An admin's install needs one chat: the protected one. An alerts group, a log chat and `/security` are optional, and
 the invite link is handed over as soon as the protected chat is registered.
 A link the bot promised for later, because it could not make one yet, stays owed until it is sent, however long that takes.
-Protect this chat tapped in the group itself, while the bot lacks a right it needs, is answered there that the chat is registered and one step is left, with the switch to turn on, never that it is now protected. The link is then owed to the person who tapped, and is sent to them in private.
+Protect this chat tapped in the group itself, while the bot lacks a right it needs, is answered there that the chat is registered and one step is left, with the switch to turn on, never that it is now protected. The link is then owed to the person who tapped, and is sent to them in private: once the switch is on, or, if the bot could not message them then, when they send it /start.
 The default policy (no `/security` run) behaves as the balanced preset. `DEFAULT_SECURITY_PRESET` changes that preset: its name is read without regard to case, blank means balanced, and any other name stops the start with an error that names the variable.
 
 ## What each signal is worth
