@@ -54,7 +54,7 @@ That is the whole install: one chat, one tap. Anything that needs a decision com
 at any time:
 
 - Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.
-- Add the bot to a group or channel and tap **Log chat**, to keep a record of every decision.
+- Add the bot to a group or channel and tap **Log chat**. The log chat is not a list of every decision: the bot posts there who passed the check and got in, name changes, joins it could not complete and any alert with nowhere else to go. Holds, refusals and admins' taps show on the alert cards in your alerts group; `/held` lists who is waiting.
 - Send `/security` to pick how careful the bot should be: Open, Balanced or Strict. It is four taps and a
   confirmation. Without it you get Balanced.
 - Send `/setup` to see the status of each chat or to get the invite link again.

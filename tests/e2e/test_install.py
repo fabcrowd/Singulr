@@ -203,8 +203,8 @@ def test_optional_chats_attached_afterwards(chat_type, app, fake, row_name):
         log = admin.add_bot("channel", "Harbor Audit", ("can_post_messages",))
         admin.says("Harbor Audit", after=before)
         before = admin.tap("Log chat")
-        said = admin.says("now keeps the record", after=before)
-        assert said == f"Harbor Audit now keeps the record for {TITLE}.", said
+        said = admin.says("is now the log chat", after=before)
+        assert said == f"Harbor Audit is now the log chat for {TITLE}.", said
         before = admin.command("/setup")
         status = admin.says("Current setup", after=before)
         assert "Harbor Staff" in status and "Harbor Audit" in status, status

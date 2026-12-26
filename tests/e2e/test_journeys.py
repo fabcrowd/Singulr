@@ -66,7 +66,10 @@ def test_join_request_to_member(chat_type, name, app, fake, web):
     audit = [m.text for m in fake.messages(community.log)]
     # A chat becomes the log chat only after one line was posted there.
     assert audit == [
-        f"I will keep the record for {community.title} here.",
+        f"For {community.title} I will post here who passed the check and got in, name "
+        "changes, joins I could not complete and any alert with nowhere else to go. Holds, "
+        "refusals and your taps show on the alert cards in your alerts group; /held lists "
+        "who is waiting.",
         f"\u2705 VERIFIED\n\nUser {user} verified successfully.",
     ]
     # The invite, then the admitted DM, sent while Telegram still lets the bot write.
