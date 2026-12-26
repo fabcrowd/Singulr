@@ -1,14 +1,18 @@
-"""Round 10: mistyped chain settings."""
+"""Round 10: mistyped chain settings, and the privacy wording."""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
+from pathlib import Path
 
 import pytest
 
 from singulr import main
 from singulr.config import get_settings
+
+REPO = Path(__file__).resolve().parents[1]
 
 ADDRESS = "0x" + "12" * 20
 # Throwaway values made for this test; no wallet uses them.
@@ -80,3 +84,13 @@ async def test_chain_off_or_well_configured_stays_ok(
 
     assert body["status"] == "ok"
     assert "is not a valid" not in log
+
+
+@pytest.mark.asyncio
+async def test_the_privacy_page_and_the_terms_say_chat() -> None:
+    page = (await main.privacy_page()).body.decode()
+    terms = (REPO / "docs" / "TERMS.md").read_text(encoding="utf-8")
+
+    assert "contact the chat administrator" in page
+    for text in (page, terms):
+        assert not re.search(r"(?i)\bchannels?\b", text)

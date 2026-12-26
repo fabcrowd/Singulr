@@ -29,7 +29,7 @@
    deployment-wide; accounts/devices proven to belong to the same person are
    linked internally, and banning one linked account may restrict all.
 3. **Ban sharing** — on by default across participating communities; admins
-   opt out per channel via `/security` (opt-out stops contribution only).
+   opt out per chat via `/security` (opt-out stops contribution only).
 4. **Blockchain permanence** — ban records (fingerprint hash + category +
    severity + community id only, no PII) may be published to a public chain
    registry shared across operators; entries cannot be deleted, only marked
@@ -47,5 +47,5 @@
 ## Where it is surfaced
 
 - Verify page consent checkbox links `/privacy` and `/terms` (`static/verify.html`).
-- Install prompt tells admins the channel participates in shared moderation
+- Install prompt tells admins the chat participates in shared moderation
   intel unless opted out (`singulr/bot/chat_setup.py::_prompt_text`).
