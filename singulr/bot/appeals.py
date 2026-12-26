@@ -48,6 +48,8 @@ from singulr.services.telegram_actions import (
     build_alert_card,
     get_channel_title,
     log_to_ops_channel,
+    resolve_admin_ops_chat_id,
+    send_to_chat,
 )
 from singulr.services.waiting import APPEAL, Waiting, forget_appeal, record_waiting, utc
 from singulr.services.watcher import fallback_hashes
@@ -169,8 +171,27 @@ async def _departed_bans(session: AsyncSession, user_id: int) -> list[Ban]:
     )
 
 
+async def _tell_operator(app, appeal: AppealRecord) -> None:
+    """No card goes out for these, so without this nobody learns that one is waiting."""
+    logger.warning(
+        "Appeal %s is waiting for the operator: list it with GET /api/admin/appeals",
+        appeal.id,
+    )
+    primary = get_settings().channel_id
+    alerts = await resolve_admin_ops_chat_id(primary) if primary else None
+    if alerts:
+        send_to_chat(
+            app,
+            alerts,
+            f"Appeal {appeal.id} is waiting for the person who runs this bot. They can read "
+            "it with GET /api/admin/appeals and lift the ban with POST /api/admin/unban, "
+            f"ban_id {appeal.ban_id} (see docs/DEPLOY.md).",
+        )
+
+
 async def _appeal_to_operator(
     session: AsyncSession,
+    app,
     message,
     user_id: int,
     bans: list[Ban],
@@ -183,9 +204,10 @@ async def _appeal_to_operator(
     if asked:
         await message.reply_text(_wait_text(asked, "The operator already has your request."))
         return
-    await create_appeal(
+    appeal = await create_appeal(
         session, telegram_user_id=user_id, reason=_APPEAL_REASON, ban_id=bans[0].id
     )
+    await _tell_operator(app, appeal)
     again = datetime.now(UTC) + timedelta(days=APPEAL_COOLDOWN_DAYS)
     await message.reply_text(
         f"{why} I saved your request for them. You can ask again after {_date(again)}."
@@ -203,14 +225,16 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             session, user.id, or_(Ban.channel_id.is_(None), Ban.channel_id == 0)
         )
         if operator:
-            await _appeal_to_operator(session, message, user.id, operator)
+            await _appeal_to_operator(session, app, message, user.id, operator)
             return
         owners = await _banning_chats(session, user.id)
         await session.commit()
         if not owners:
             departed = await _departed_bans(session, user.id)
             if departed:
-                await _appeal_to_operator(session, message, user.id, departed, _DEPARTED_WHY)
+                await _appeal_to_operator(
+                    session, app, message, user.id, departed, _DEPARTED_WHY
+                )
                 return
             await session.commit()
             await message.reply_text(NO_BAN_TEXT)
