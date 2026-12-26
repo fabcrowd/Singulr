@@ -261,10 +261,13 @@ async def privacy_page() -> FileResponse | HTMLResponse:
     return HTMLResponse(
         """<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>Privacy Policy — Singulr</title>
-<style>body{font-family:sans-serif;max-width:700px;margin:3rem auto;padding:0 1rem;line-height:1.6}h1{font-size:1.4rem}</style>
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Privacy Policy — Singulr</title>
+<link rel="stylesheet" href="/static/verify.css?v=20260719c" />
+<style>.card{width:min(700px,100%);line-height:1.6}a{color:var(--accent)}</style>
 </head>
 <body>
+<main class="card">
 <h1>Privacy Policy</h1>
 <p>Singulr collects the following data during the join verification process:</p>
 <ul>
@@ -279,6 +282,7 @@ async def privacy_page() -> FileResponse | HTMLResponse:
 <p>This data is used solely to enforce community safety rules and prevent ban evasion. It is not sold to third parties. Raw messages are never stored; only statistical writing-style summaries are kept for returning-user detection.</p>
 <p>Your verification profile is shared across communities protected by this deployment, and accounts or devices shown to belong to the same person are linked internally. Ban records (fingerprint hash, category, severity, and community id only — no personal details) may be published to a public blockchain registry and cannot be deleted, only marked overturned. When you are let into a community that shares its bans, the hash of your device fingerprint and that community's id (its Telegram chat ID) may be published to the same registry, also if you were never banned. It is public and cannot be deleted. Nothing is published about the members of a community that keeps its bans private. See the <a href="/terms">terms of service</a>.</p>
 <p>To request deletion of your locally stored data, contact the channel administrator.</p>
+</main>
 </body>
 </html>""",
         media_type="text/html",

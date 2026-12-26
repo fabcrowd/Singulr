@@ -34,7 +34,7 @@ A chat whose admin never runs `/security` behaves as **balanced**. At every leve
 
 13. Build images: `docker compose -f docker-compose.yml -f docker-compose.prod.yml build`
 14. Start the stack: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
-15. Confirm containers are healthy: `docker compose ps` (app should listen on `0.0.0.0:8000`).
+15. Confirm containers are healthy: `docker compose -f docker-compose.yml -f docker-compose.prod.yml ps` (the app is published on `127.0.0.1:8000`, so only the host itself reaches it; other machines go through the proxy of step 20).
 
 ## Health checks
 
@@ -43,7 +43,7 @@ A chat whose admin never runs `/security` behaves as **balanced**. At every leve
 
 ### Check it is working
 
-`/health` returns HTTP 200 and `"status": "ok"` when all is well. HTTP 503 means the database or the bot is down, so the Docker healthcheck fails. A configuration mistake gives `"status": "degraded"` with HTTP 200. The start-up log (`docker compose logs app`) names the variable to fix.
+`/health` returns HTTP 200 and `"status": "ok"` when all is well. HTTP 503 means the database or the bot is down, so the Docker healthcheck fails. A configuration mistake gives `"status": "degraded"` with HTTP 200. The start-up log (`docker compose -f docker-compose.yml -f docker-compose.prod.yml logs app`) names the variable to fix.
 
 | Field | Meaning | When it is wrong |
 |-------|---------|------------------|
@@ -114,7 +114,7 @@ Shares ban intelligence across independent deployments via `BanRegistry.sol` on 
 
 ## Operations
 
-38. Tail logs: `docker compose logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
+38. Tail logs: `docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
 39. Rate limits: see step 8; excess returns HTTP 429.
 40. Database backups: snapshot the `singulr_pg` Docker volume or use `pg_dump` against the `db` service.
 41. Upgrades: pull latest code, rebuild (`docker compose ... build`), and `up -d` with the same compose files.

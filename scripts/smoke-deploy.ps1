@@ -22,6 +22,10 @@ Assert-Ok "GET /health" {
     $json = $resp.Content | ConvertFrom-Json
     if (-not $json.db_ok) { throw "db_ok is false" }
     if (-not $json.bot_configured) { throw "bot_configured is false" }
+    # HTTP 200 can still be "degraded": a configuration mistake that the start-up log names.
+    if ($json.status -ne "ok") {
+        throw "health status is '$($json.status)' (see the start-up log): $($resp.Content)"
+    }
     $rid = $resp.Headers["X-Request-ID"]
     if (-not $rid) { throw "missing X-Request-ID" }
 }
