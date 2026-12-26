@@ -82,7 +82,7 @@ Logs never contain the bot token or verification-link tokens, and web access lin
 **Appeals only you can answer.** A `/appeal` about your own ban, or about the ban of a community that no longer uses the bot, goes to no chat admin. The app logs a warning with the appeal's number, and posts a short notice in the alerts group of `CHANNEL_ID` when that chat has one. Both routes below take the header `X-Admin-Key`.
 
 - List appeals: `curl -s -H "X-Admin-Key: $ADMIN_API_KEY" http://localhost:8000/api/admin/appeals`
-- Lift a ban: `curl -s -X POST -H "X-Admin-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" -d '{"ban_id": 1}' http://localhost:8000/api/admin/unban` (use the `ban_id` of the appeal).
+- Lift a ban: `curl -s -X POST -H "X-Admin-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" -d '{"ban_id": 1}' http://localhost:8000/api/admin/unban` (use the `ban_id` of the appeal). It closes the appeal and tells the person; the answer says whether they could be told.
 - There is no route that refuses an appeal: leaving the ban in place is the refusal, and the person can ask again after 7 days.
 
 ## Telegram setup (multi-tenant onboarding — primary path)

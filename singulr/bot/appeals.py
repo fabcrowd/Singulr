@@ -357,13 +357,17 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             if query.message:
                 await query.message.reply_text(await no_record_text(channel_id))
             return
-        if appeal.status != APPEAL_STATUS_PENDING:
-            if query.message:
-                await query.message.reply_text(ALREADY_DECIDED_TEXT)
-            return
         user_id = appeal.telegram_user_id
         since = await current_ban_since(session, user_id, channel_id)
         await session.commit()
+        # Lifting the ban another way closes the appeal; Keep ban on its card says so below.
+        lifted_elsewhere = (
+            action != "ok" and since is None and appeal.status == APPEAL_STATUS_APPROVED
+        )
+        if appeal.status != APPEAL_STATUS_PENDING and not lifted_elsewhere:
+            if query.message:
+                await query.message.reply_text(ALREADY_DECIDED_TEXT)
+            return
         if predates(appeal, since):
             if query.message:
                 await query.message.reply_text(OUT_OF_DATE_TEXT)
