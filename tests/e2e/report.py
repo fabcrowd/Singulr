@@ -118,6 +118,7 @@ EXPECTED: dict[tuple[str, str], int] = {
     ("communities", "test_ban_in_one_community_changes_nothing_in_the_other"): 1,
     ("attacks", "test_x19_right_lost_before_admin_approves"): 1,
     ("attacks", "test_x20_restart_then_same_link"): 1,
+    ("communities", "test_a_change_button_of_the_dashboard_opens_its_question"): 1,
     ("communities", "test_x13_forged_callbacks_for_the_other_community"): 1,
     ("communities", "test_x15_attach_the_other_communitys_chat"): 1,
     ("communities", "test_alerts_stay_in_their_community"): 1,
