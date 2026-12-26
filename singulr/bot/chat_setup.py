@@ -512,7 +512,7 @@ async def _report_rights_change(bot, cmu) -> None:
 async def send_links_owed_to(bot, user_id: int, rows: Sequence[ChatRole]) -> bool:
     """Retry the links promised to this admin; a private message fails until they tap Start.
 
-    Returns True when one was sent.
+    Returns True when one was sent, or the admin was told that theirs is still to come.
     """
     sent = False
     for row in rows:
@@ -524,6 +524,21 @@ async def send_links_owed_to(bot, user_id: int, rows: Sequence[ChatRole]) -> boo
             member = await bot.get_chat_member(row.chat_id, bot.id)
         except TelegramError as exc:
             logger.warning("Could not check the rights in %s: %s", row.chat_id, exc)
+            continue
+        missing = missing_rights(member, row.chat_type)
+        if INVITE_RIGHT in missing:
+            if await _user_administers_chat(bot, row.chat_id, user_id):
+                text = rights_text(
+                    row.title or str(row.chat_id),
+                    missing,
+                    member.status,
+                    then="When that is done I will send you the invite link here.",
+                )
+                try:
+                    await bot.send_message(chat_id=user_id, text=text)
+                    sent = True
+                except TelegramError as exc:
+                    logger.warning("Could not tell %s about the owed link: %s", user_id, exc)
             continue
         sent = bool(await _send_owed_link(bot, member, row)) or sent
     return sent

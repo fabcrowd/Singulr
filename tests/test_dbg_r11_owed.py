@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from telegram import Update
 
+from singulr.bot.handlers import NOTHING_WAITING_TEXT
 from tests.test_chat_migration import (
     ADMIN,
     LINK,
@@ -71,3 +72,18 @@ async def test_a_grant_without_ban_users_says_it_once(bot_app) -> None:  # noqa:
 
     [sent] = telegram.sent(ADMIN)
     assert LINK in sent and "I am missing: Ban Users." in sent
+
+
+async def test_start_before_the_grant_says_the_link_will_come(bot_app) -> None:  # noqa: F811
+    app, telegram = bot_app
+    telegram.rights = False
+    await _protect_in_the_group(app)
+
+    await app.process_update(_start(app))
+    await drain_alerts()
+
+    [reply] = telegram.sent(ADMIN)
+    assert reply != NOTHING_WAITING_TEXT
+    assert "I am missing: Invite Users via Link" in reply
+    assert "When that is done I will send you the invite link here." in reply
+    assert LINK not in reply
