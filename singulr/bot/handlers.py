@@ -2124,6 +2124,8 @@ async def apply_verification_decision(
     fingerprint_hash: str | None = None,
     admin_ops_chat_id: int | None = None,
     matched_ban_id: int | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Execute bot action after verification API returns; return the decision that took effect."""
     if await _bot_is_gone(app, channel_id):
@@ -2141,7 +2143,10 @@ async def apply_verification_decision(
             if not await is_own_ban(session, matched_ban_id, channel_id):
                 matched_ban_id = None
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
-    display_name, username = await _card_identity(telegram_user_id, channel_id)
+    # The request's own names come first: stored ones may be from before a rename, and a
+    # released @username may be someone else's by now.
+    if not (display_name or username):
+        display_name, username = await _card_identity(telegram_user_id, channel_id)
     if decision in ("approve", "flag"):
         gone = False
         try:

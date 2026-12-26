@@ -302,6 +302,7 @@ async def record_ban(
     display_name_snapshot: str | None = None,
     share: bool = True,
     further: bool = False,
+    names_are_current: bool = False,
 ) -> str:
     """Ban one account and its own devices; returns the primary fingerprint hash.
 
@@ -321,6 +322,9 @@ async def record_ban(
     device profile. A banned account chooses what a later attempt sends, and R5b would hold
     strangers on it. ``further=True`` marks a record written only because the account was
     refused for an existing ban: it never stores one.
+
+    ``names_are_current=True`` says the snapshots are those of the request being decided: they
+    then replace what the profiles stored.
     """
     # Read before anything is written: the records of one first ban all keep their profile.
     already_banned = further or await _banned_by_this_source(session, telegram_user_id, channel_id)
@@ -395,6 +399,7 @@ async def record_ban(
         await session.commit()
         return device_hash
 
+    current = names_are_current and bool(username_snapshot or display_name_snapshot)
     primary_hash = profiles[0].fingerprint_hash
     for profile in profiles:
         # On the attempt's own device model, the attempt's token and address are the newer.
@@ -404,8 +409,12 @@ async def record_ban(
             ip=(same and ip_hash) or profile.ip_hash,
             token=(same and device_token_hash) or profile.device_token_hash or device_token_hash,
             machine=(same and device_profile_hash) or profile.device_profile_hash,
-            username=profile.username_snapshot or username_snapshot,
-            display_name=profile.display_name_snapshot or display_name_snapshot,
+            username=username_snapshot
+            if current
+            else profile.username_snapshot or username_snapshot,
+            display_name=display_name_snapshot
+            if current
+            else profile.display_name_snapshot or display_name_snapshot,
         )
         profile.status = "banned"
 
