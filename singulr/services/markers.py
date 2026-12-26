@@ -9,7 +9,8 @@ from singulr.models import MessageLog
 
 # Key under which a sent alert is remembered in MessageLog.message_features.
 ALERT_MARK = "watcher_alert_ban"
-# Marks a stored row as "this account was sent an alert for this chat in private".
+# No longer written. Rows stored by earlier versions stay until the retention purge, and are
+# still not messages.
 PRIVATE_CARD_MARK = "private_card"
 # Marks a protected chat whose installer was promised the invite link and has none yet.
 LINK_OWED_MARK = "link_owed"

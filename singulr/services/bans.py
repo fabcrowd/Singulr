@@ -100,6 +100,7 @@ async def _upsert_ban_for_fingerprint(
     username_snapshot: str | None = None,
     display_name_snapshot: str | None = None,
     share: bool = True,
+    names_are_current: bool = False,
 ) -> Ban:
     """Create or reactivate this community's ban record for one account and fingerprint."""
     policy = await get_effective_channel_policy(session, channel_id)
@@ -155,13 +156,15 @@ async def _upsert_ban_for_fingerprint(
             if device_token_hash and not existing.device_token_hash:
                 existing.device_token_hash = device_token_hash
                 changed = True
-            if username_snapshot and existing.username_snapshot != username_snapshot:
+            # A current request with no @username says the stored one has been released.
+            if (
+                username_snapshot or names_are_current
+            ) and existing.username_snapshot != username_snapshot:
                 existing.username_snapshot = username_snapshot
                 changed = True
             if (
-                display_name_snapshot
-                and existing.display_name_snapshot != display_name_snapshot
-            ):
+                display_name_snapshot or names_are_current
+            ) and existing.display_name_snapshot != display_name_snapshot:
                 existing.display_name_snapshot = display_name_snapshot
                 changed = True
             if changed:
@@ -302,6 +305,7 @@ async def record_ban(
     display_name_snapshot: str | None = None,
     share: bool = True,
     further: bool = False,
+    names_are_current: bool = False,
 ) -> str:
     """Ban one account and its own devices; returns the primary fingerprint hash.
 
@@ -321,6 +325,9 @@ async def record_ban(
     device profile. A banned account chooses what a later attempt sends, and R5b would hold
     strangers on it. ``further=True`` marks a record written only because the account was
     refused for an existing ban: it never stores one.
+
+    ``names_are_current=True`` says the snapshots are those of the request being decided: they
+    then replace what the profiles stored.
     """
     # Read before anything is written: the records of one first ban all keep their profile.
     already_banned = further or await _banned_by_this_source(session, telegram_user_id, channel_id)
@@ -353,6 +360,8 @@ async def record_ban(
         )
     ).all()
 
+    current = names_are_current and bool(username_snapshot or display_name_snapshot)
+
     stylo = await session.get(StylometryProfile, telegram_user_id)
     stylo_hash = stylometry_hash(stylo.feature_vector) if stylo and stylo.feature_vector else None
 
@@ -378,6 +387,7 @@ async def record_ban(
             "username_snapshot": username,
             "display_name_snapshot": display_name,
             "share": share,
+            "names_are_current": current,
         }
         await _upsert_ban_for_fingerprint(session, fingerprint_hash=device_hash, **details)
 
@@ -404,10 +414,17 @@ async def record_ban(
             ip=(same and ip_hash) or profile.ip_hash,
             token=(same and device_token_hash) or profile.device_token_hash or device_token_hash,
             machine=(same and device_profile_hash) or profile.device_profile_hash,
-            username=profile.username_snapshot or username_snapshot,
-            display_name=profile.display_name_snapshot or display_name_snapshot,
+            username=username_snapshot
+            if current
+            else profile.username_snapshot or username_snapshot,
+            display_name=display_name_snapshot
+            if current
+            else profile.display_name_snapshot or display_name_snapshot,
         )
         profile.status = "banned"
+        if current:
+            profile.username_snapshot = username_snapshot
+            profile.display_name_snapshot = display_name_snapshot
 
     # A denied attempt from another device, so that device is recognised too.
     if fingerprint_hash:

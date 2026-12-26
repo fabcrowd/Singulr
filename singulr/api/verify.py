@@ -479,6 +479,8 @@ async def _notify_bot(payload: dict[str, Any]) -> str:
         fingerprint_hash=payload.get("fingerprint_hash"),
         admin_ops_chat_id=payload.get("admin_ops_chat_id"),
         matched_ban_id=payload.get("matched_ban_id"),
+        display_name=payload.get("join_display_name"),
+        username=payload.get("join_username"),
     )
 
 
@@ -488,7 +490,13 @@ async def _hand_off(payload: dict[str, Any], token_row: Any) -> str:
     The caller holds no database connection: the bot action opens its own.
     """
     try:
-        outcome = await _notify_bot(payload)
+        outcome = await _notify_bot(
+            {
+                **payload,
+                "join_display_name": token_row.join_display_name,
+                "join_username": token_row.join_username,
+            }
+        )
         # With the bot running, this answer means it left the chat: nothing to list there.
         if outcome == "unavailable" and not get_application():
             # Nothing was done in Telegram, as after an error; the answer to the page stays.
@@ -630,6 +638,7 @@ async def _deny(
             device_profile_hash=device_profile_hash,
             username_snapshot=token_row.join_username,
             display_name_snapshot=token_row.join_display_name,
+            names_are_current=True,
             further="exact_user_id_match" in result.risk_factors,
         )
         await session.commit()
