@@ -181,10 +181,14 @@ _WAITING_REASONS = {
     LINK_NOT_SENT: "I could not send this person a link.",
     LATE_REQUEST: "This person asked to join while I was not running.",
     UNDECIDED: "This person finished the check, but I could not carry out the result.",
-    NOT_REMOVED: "This person was refused, but their join request is still open.",
+    NOT_REMOVED: "This person was refused, but I could not ban them in Telegram.",
 }
 DECLINED_TEXT = "Declined. They can ask to join again and will get a link."
 NOT_WAITING_TEXT = "This person is no longer waiting. They can ask to join again."
+# For a person banned here: a new request is turned down, so no link is promised.
+_NEW_REQUEST_REFUSED = "They are banned here, so if they ask to join again I will turn the request down."
+BANNED_DECLINED_TEXT = f"Declined. {_NEW_REQUEST_REFUSED}"
+BANNED_NOT_WAITING_TEXT = f"Their join request is no longer open. {_NEW_REQUEST_REFUSED}"
 # Lower-case parts of the BadRequest texts that mean the join request is gone. The Bot API
 # documentation lists no error texts, so this one is not checked against Telegram.
 NO_JOIN_REQUEST_ERRORS = ("hide_requester_missing",)
@@ -694,8 +698,8 @@ async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineK
     if person.kind != NOT_REMOVED:
         let_in = InlineKeyboardButton("Let in without a check", callback_data=f"letin_{target}")
         rows.insert(0, [let_in])
-    elif not await _has_active_ban(person.user_id, person.channel_id):
-        # The denial's ban could not be stored: offer it again, so the decision is not lost.
+    else:
+        # The denial's ban could not be stored or carried out: offer it again.
         rows.insert(0, [InlineKeyboardButton("Ban", callback_data=f"deny_{target}")])
     return text, InlineKeyboardMarkup(rows)
 
@@ -1404,7 +1408,8 @@ async def _decline(query, app: Application, channel_id: int, user_id: int) -> No
     except TelegramError as exc:
         if _request_is_gone(exc):
             await _mark_no_longer_waiting(channel_id, user_id)
-            answer = NOT_WAITING_TEXT
+            banned = await _has_active_ban(user_id, channel_id)
+            answer = BANNED_NOT_WAITING_TEXT if banned else NOT_WAITING_TEXT
         else:
             logger.warning("Could not decline %s in %s: %s", user_id, channel_id, exc)
             answer = (
@@ -1413,7 +1418,8 @@ async def _decline(query, app: Application, channel_id: int, user_id: int) -> No
             )
     else:
         await _mark_no_longer_waiting(channel_id, user_id)
-        answer = DECLINED_TEXT
+        banned = await _has_active_ban(user_id, channel_id)
+        answer = BANNED_DECLINED_TEXT if banned else DECLINED_TEXT
     if query.message:
         await query.message.reply_text(answer)
 
