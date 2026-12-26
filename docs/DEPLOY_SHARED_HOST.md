@@ -109,8 +109,10 @@ Then, in order:
 2. Set `SINGULR_SITE_ADDRESS` to that host name in the other stack's settings and recreate its proxy container by that
    stack's runbook. A plain restart is not enough: a container reads its environment only when it is created. The
    proxy gets the certificate by itself.
-3. From your own computer: `.\scripts\smoke-deploy.ps1 -BaseUrl https://<host name>`.
-4. Set `BOT_TOKEN` in `.env`, run `sdc up -d --no-build`, and check `/health` shows `"bot_configured": true`.
+3. Once `https://<host name>/health` answers, set `BOT_TOKEN` in `.env`, run `sdc up -d --no-build`, and check
+   `/health` shows `"bot_configured": true`.
+4. From your own computer: `.\scripts\smoke-deploy.ps1 -BaseUrl https://<host name>`. It fails while `BOT_TOKEN`
+   is empty, which is why it comes after step 3.
 5. Do the live walkthrough of `docs/PHASE_A_CHECKLIST.md` section 7.
 
 ## Update

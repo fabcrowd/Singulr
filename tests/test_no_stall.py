@@ -171,13 +171,15 @@ def _held_update(user_id: int, app: MagicMock) -> tuple:
     return update, context
 
 
-async def test_private_held_costs_a_stranger_no_api_call(db: AsyncSession) -> None:
+async def test_private_held_costs_a_stranger_only_the_admin_check(db: AsyncSession) -> None:
     await _add(db, _channel(CHANNEL_B, ADMIN_B), _ops_chat())
     app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
     update, context = _held_update(STRANGER, app)
     await handlers.held_command(update, context)
     update.message.reply_text.assert_awaited_once_with(handlers.NOT_ADMIN_TEXT)
-    assert app.bot.mock_calls == []
+    # One membership question per protected chat, as /security asks, and nothing else.
+    assert {name for name, _, _ in app.bot.mock_calls} == {"get_chat_member"}
+    assert len(app.bot.mock_calls) == len(await handlers._protected_chats())
 
 
 async def test_private_held_serves_a_stored_installer(db: AsyncSession) -> None:
