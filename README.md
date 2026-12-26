@@ -79,7 +79,7 @@ Requirements: Python 3.11 or newer, and PostgreSQL for production (SQLite works 
 cp .env.example .env        # then set at least BOT_TOKEN, PUBLIC_BASE_URL and ADMIN_API_KEY
 python -m venv .venv
 .venv\Scripts\activate       # Windows
-pip install -e ".[dev]"
+pip install -c constraints.txt -e ".[dev]"
 uvicorn singulr.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -98,6 +98,20 @@ Check it is working: `curl http://localhost:8000/health`. `bot_running: true` me
 endpoint answers 503 when the database is down or when a token is set but the bot is not polling. Start-up
 problems (a rejected token, another program using the token, a bad public address) are logged once each, in
 plain words, and never include the token.
+
+### Dependency versions
+
+`constraints.txt` pins every package, so a local environment, CI and the image install the same versions.
+`pyproject.toml` still says what is needed; the pins say which version. To move to newer versions, upgrade
+them in `.venv`, then write the file again (PowerShell):
+
+```powershell
+.venv\Scripts\python.exe -m pip freeze --exclude-editable | Set-Content -Encoding ascii constraints.txt
+```
+
+Windows does not install `uvloop`, so it is missing from that output, as are `pytest-xdist` and `execnet` when
+the `e2e` extra is not installed. Restore those lines and the comment at the top (`git diff constraints.txt`
+shows what was dropped), then run `scripts\verify.ps1`.
 
 ## How it is built
 
