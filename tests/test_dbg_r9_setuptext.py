@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 
 from telegram import Update
 
+from singulr.models import ChannelSecuritySettings
 from tests.verify_helpers import drain_alerts
 from tests.test_chat_migration import (
     ADMIN,
@@ -56,3 +58,20 @@ async def test_protect_in_the_group_without_rights_says_one_step_is_left(bot_app
     [sent] = [text for text in telegram.sent(ADMIN) if LINK in text]
     assert sent.startswith(f'✅ "{TITLE}" is now protected.')
     assert not [text for text in telegram.sent(OLD) if LINK in text]
+
+
+# --- rewalk-admin-setup:2: the policy view names its chat ------------------------
+
+
+async def test_view_security_policy_starts_with_the_chat_title(bot_app) -> None:  # noqa: F811
+    app, telegram = bot_app
+    await _add(
+        _role(OLD),
+        ChannelSecuritySettings(channel_id=OLD, wizard_completed_at=datetime.now(UTC)),
+    )
+
+    private = {"id": ADMIN, "type": "private"}
+    await app.process_update(_tap(app, f"setup_pv_{OLD}", private))
+
+    [reply] = telegram.sent(ADMIN)
+    assert reply.startswith(f'"{TITLE}"\nLevel: ')
