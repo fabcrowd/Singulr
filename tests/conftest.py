@@ -25,6 +25,9 @@ from singulr.services.rate_limit import reset_verify_limiter
 from singulr.services.join_velocity import reset_join_velocity_tracker
 from singulr.services.telegram_actions import reset_private_alert_limits
 
+# Autouse in every test: it fails one that calls outside during a database write.
+from tests.outside_calls import outside_calls  # noqa: F401
+
 
 @pytest.fixture(autouse=True)
 def _clear_private_alert_limits() -> None:
@@ -48,13 +51,13 @@ def _links_of_unregistered_chats_work(monkeypatch: pytest.MonkeyPatch) -> None:
 
     The refusal of such a link is switched off for them; its own tests override this.
     """
-    api = sys.modules.get("singulr.api.verify")
-    if api is not None:
+    # Imported, not looked up: a test file run alone imports the module only inside its test.
+    from singulr.api import verify
 
-        async def protected(*_args: object) -> None:
-            return None
+    async def protected(*_args: object) -> None:
+        return None
 
-        monkeypatch.setattr(api, "_refuse_unprotected", protected)
+    monkeypatch.setattr(verify, "_refuse_unprotected", protected)
 
 
 def _reset_process_state() -> None:
@@ -95,6 +98,9 @@ async def app_db() -> AsyncGenerator[None, None]:
     """Fresh schema on the app's own engine, for code that opens its own sessions."""
     from singulr.db import engine
 
+    # The in-memory database is one connection for the whole process, and its lock stays bound to
+    # an earlier test's event loop, where a later query that has to wait raises.
+    await engine.dispose()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield

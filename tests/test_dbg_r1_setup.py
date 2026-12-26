@@ -60,6 +60,7 @@ def _bot(**membership) -> MagicMock:
     bot.get_me = AsyncMock(return_value=MagicMock(id=999, username="b"))
     bot.get_chat_member = AsyncMock(**membership)
     bot.get_chat_administrators = AsyncMock(return_value=[])
+    bot.send_message = AsyncMock()
     return bot
 
 

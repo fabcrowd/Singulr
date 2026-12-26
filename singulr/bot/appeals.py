@@ -25,8 +25,13 @@ from singulr.bot.handlers import (
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
 from singulr.models import AppealRecord, Ban, ChatRole
+from singulr.services.bans import lift_derived_refusals
 from singulr.services.blockchain import ChainClient
-from singulr.services.matching import active_account_ban, record_clearance
+from singulr.services.matching import (
+    active_account_ban,
+    ban_beyond_this_chat,
+    record_clearance,
+)
 from singulr.services.reinstatement import (
     APPEAL_STATUS_APPROVED,
     APPEAL_STATUS_DENIED,
@@ -39,11 +44,13 @@ from singulr.services.reinstatement import (
     predates,
 )
 from singulr.services.telegram_actions import (
+    alert_failed_unbans,
     build_alert_card,
     get_channel_title,
     log_to_ops_channel,
 )
 from singulr.services.waiting import APPEAL, Waiting, forget_appeal, record_waiting, utc
+from singulr.services.watcher import fallback_hashes
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +61,10 @@ KEPT_TEXT = "The admins looked again and the ban stays."
 OUT_OF_DATE_TEXT = "This request is out of date."
 ALREADY_LIFTED_TEXT = "This ban was already lifted."
 _APPEAL_REASON = "Sent with /appeal"
+_DEPARTED_WHY = (
+    "This ban was set by a community that no longer uses this bot, so no chat admin can "
+    "lift it. The person who runs this bot can."
+)
 
 
 def _card_body(who: str, user_id: int, title: str, ban: Ban) -> str:
@@ -120,16 +131,41 @@ async def _banning_chats(session: AsyncSession, user_id: int) -> list[int]:
     primary = get_settings().channel_id
     if primary and primary not in protected:
         protected.append(primary)
+    trusted = [c for c in get_settings().trusted_channel_id_list if c in protected]
     owners: list[int] = []
     for channel_id in protected:
         ban = await active_account_ban(session, user_id, channel_id)
+        # A departed trusted chat's ban still holds, but it has no admin to ask; another
+        # chat's ban can be behind it.
+        if ban and ban.channel_id and ban.channel_id not in protected:
+            here = Ban.channel_id.in_([channel_id, *trusted])
+            ban = next(iter(await _active_bans(session, user_id, here)), None)
         if ban and ban.channel_id and ban.channel_id not in owners:
             owners.append(ban.channel_id)
     return owners
 
 
-async def _appeal_to_operator(session: AsyncSession, message, user_id: int, bans: list[Ban]) -> None:
-    """A ban without a chat is the operator's: saved for their appeals list, no card."""
+async def _departed_bans(session: AsyncSession, user_id: int) -> list[Ban]:
+    """Bans of chats no longer protected that still hold: no chat admin can lift them."""
+    protected = await get_registered_channel_ids(session)
+    protected.append(get_settings().channel_id)
+    return await _active_bans(
+        session,
+        user_id,
+        # A trusted chat's ban holds elsewhere also when it is not shared.
+        or_(Ban.shared.is_(True), Ban.channel_id.in_(get_settings().trusted_channel_id_list)),
+        Ban.channel_id.not_in([chat_id for chat_id in protected if chat_id]),
+    )
+
+
+async def _appeal_to_operator(
+    session: AsyncSession,
+    message,
+    user_id: int,
+    bans: list[Ban],
+    why: str = "This ban was set by the person who runs this bot, so chat admins cannot lift it.",
+) -> None:
+    """For a ban no chat admin can lift: saved for the operator's appeals list, no card."""
     until = await _asked_until(session, bans)
     # No connection is held while Telegram is called, here and in the handlers below.
     await session.commit()
@@ -143,8 +179,7 @@ async def _appeal_to_operator(session: AsyncSession, message, user_id: int, bans
     )
     again = datetime.now(UTC) + timedelta(days=APPEAL_COOLDOWN_DAYS)
     await message.reply_text(
-        "This ban was set by the person who runs this bot, so chat admins cannot lift it. "
-        f"I saved your request for them. You can ask again after {_date(again)}."
+        f"{why} I saved your request for them. You can ask again after {_date(again)}."
     )
 
 
@@ -164,6 +199,11 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         owners = await _banning_chats(session, user.id)
         await session.commit()
         if not owners:
+            departed = await _departed_bans(session, user.id)
+            if departed:
+                await _appeal_to_operator(session, message, user.id, departed, _DEPARTED_WHY)
+                return
+            await session.commit()
             await message.reply_text(NO_BAN_TEXT)
             return
         for channel_id in owners:
@@ -251,6 +291,16 @@ async def _lift_refusals(
         await session.commit()
 
 
+async def _who_still_bans(session: AsyncSession, ban: Ban) -> tuple[str, str]:
+    """How to name a ban this chat cannot lift, and who can lift it."""
+    if not ban.channel_id:
+        return "a ban by the person who runs this bot", "the person who runs this bot"
+    protected = await get_registered_channel_ids(session)
+    if ban.channel_id in (*protected, get_settings().channel_id):
+        return "a ban by another community", "the admins of the community that made it"
+    return "a ban by a community that no longer uses this bot", "the person who runs this bot"
+
+
 async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """The Unban and Keep ban buttons: apl_ok_<chat>_<appeal> and apl_no_<chat>_<appeal>."""
     query = update.callback_query
@@ -329,9 +379,42 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
         await session.commit()
         await _lift_refusals(app, session, chain, user_id, channel_id)
+        failed = await lift_derived_refusals(
+            session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]]
+        )
+        other = await ban_beyond_this_chat(
+            session,
+            telegram_user_id=user_id,
+            channel_id=channel_id,
+            lifted=lifted or [ban],
+            fallback=await fallback_hashes(session),
+        )
+        still = await _who_still_bans(session, other) if other else None
+        await session.commit()
+    await alert_failed_unbans(app, failed)
+    admin = _person(query.from_user)
+    if still is None:
+        await _tell(
+            app,
+            user_id,
+            f"The admins lifted your ban in {title}. Ask to join again to get a new link.",
+        )
+        await _close_card(query, f"Unbanned by {admin}.")
+        return
+    what, who = still
     await _tell(
         app,
         user_id,
-        f"The admins lifted your ban in {title}. Ask to join again to get a new link.",
+        f"The admins of {title} removed their record of your ban, but {what} still applies, "
+        f"so asking to join again would be refused. It can be lifted by {who}.",
     )
-    await _close_card(query, f"Unbanned by {_person(query.from_user)}.")
+    if query.message:
+        await query.message.reply_text(
+            f"This chat's record of user {user_id} was removed, but {what} still applies, so "
+            f"they are still refused here. It can be lifted by {who}."
+        )
+    await _close_card(
+        query,
+        f"This chat's record was removed by {admin}. {what[0].upper()}{what[1:]} still "
+        f"applies; it can be lifted by {who}.",
+    )

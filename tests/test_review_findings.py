@@ -14,6 +14,7 @@ from telegram.error import Forbidden
 
 from singulr.bot import chat_setup, handlers
 from singulr.config import get_settings
+from singulr.copy.member import BANNED_DM
 from singulr.db import Base
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.models import Ban, ChatRole, MessageLog, Profile, StylometryProfile
@@ -604,7 +605,8 @@ async def test_banned_account_is_declined_at_once(db: AsyncSession, age: timedel
     app.bot.decline_chat_join_request.assert_awaited_once_with(
         chat_id=CHANNEL_A, user_id=BANNED
     )
-    assert _sent(app) == []
+    # Only the banned person is told; no admin is alerted.
+    assert _sent(app) == [(BANNED, BANNED_DM)]
     app.job_queue.run_once.assert_not_called()
 
 

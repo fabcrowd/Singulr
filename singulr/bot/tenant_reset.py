@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+import uuid
 
 from sqlalchemy import delete, select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -16,15 +18,18 @@ from singulr.models import ChannelSecuritySettings, ChatRole
 
 logger = logging.getLogger(__name__)
 
-# user_data key: the protected chats the last /reset warning named.
+# user_data key: the last /reset warning (its button, when it was sent, the chats it named).
 _LISTED_KEY = "reset_listed"
+# How long a warning can be confirmed: after that its list is not what the admin just read.
+RESET_WARNING_MINUTES = 10
+_clock = time.monotonic
 
 
-def _confirm_keyboard() -> InlineKeyboardMarkup:
+def _confirm_keyboard(confirm_data: str) -> InlineKeyboardMarkup:
     """Yes / cancel buttons for tenant reset."""
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("⚠️ Yes, remove everything", callback_data="reset_confirm")],
+            [InlineKeyboardButton("⚠️ Yes, remove everything", callback_data=confirm_data)],
             [InlineKeyboardButton("Cancel", callback_data="reset_cancel")],
         ]
     )
@@ -74,6 +79,13 @@ def _reset_warning_text(channels: list[ChatRole]) -> str:
     )
 
 
+def _new_warning(user_data: dict, channels: list[ChatRole]) -> tuple[str, InlineKeyboardMarkup]:
+    """A warning whose button confirms only this list."""
+    confirm_data = f"reset_confirm:{uuid.uuid4().hex[:8]}"
+    user_data[_LISTED_KEY] = (confirm_data, _clock(), [ch.chat_id for ch in channels])
+    return _reset_warning_text(channels), _confirm_keyboard(confirm_data)
+
+
 def _reset_complete_text(
     channels: list[ChatRole], *, left: list[str], manual: list[str], failed: list[ChatRole]
 ) -> str:
@@ -106,7 +118,12 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     message = update.message
     chat = update.effective_chat
-    if not message or not chat or chat.type != ChatType.PRIVATE:
+    if not message or not chat:
+        return
+    if chat.type != ChatType.PRIVATE:
+        # The group gate has already stopped everyone who does not administer this group.
+        if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            await message.reply_text("Open a private chat with me and send /help.")
         return
     bot = await context.bot.get_me()
     guide = admin_install_guide_text(bot_username=bot.username)
@@ -143,11 +160,8 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
-    context.user_data[_LISTED_KEY] = [ch.chat_id for ch in channels]
-    await message.reply_text(
-        _reset_warning_text(channels),
-        reply_markup=_confirm_keyboard(),
-    )
+    text, keyboard = _new_warning(context.user_data, channels)
+    await message.reply_text(text, reply_markup=keyboard)
 
 
 async def clear_single_tenant(
@@ -193,16 +207,26 @@ async def clear_user_tenants(
     bot,
     user_id: int,
     listed: list[int] | None = None,
-) -> tuple[list[ChatRole], list[str], list[str], list[ChatRole]]:
+) -> tuple[list[ChatRole], list[str], list[str], list[ChatRole]] | None:
     """Delete tenant rows and attempt to leave linked chats.
 
     Returns (removed, left, manual, failed): a chat is in removed or failed, never both.
+    Returns None, with nothing removed, when the user's chats are no longer the listed ones.
     """
     removed: list[ChatRole] = []
     failed: list[ChatRole] = []
     all_left: list[str] = []
     all_manual: list[str] = []
-    for channel in await _owned_protected_channels(bot, user_id):
+    owned = await _owned_protected_channels(bot, user_id)
+    if listed is not None and owned:
+        async with SessionLocal() as session:
+            registered = await session.scalars(
+                select(ChatRole.chat_id).where(ChatRole.role == ROLE_CHANNEL)
+            )
+        added = {ch.chat_id for ch in owned} - set(listed)
+        if added or set(listed) - set(registered):
+            return None
+    for channel in owned:
         _, left, manual, error = await clear_single_tenant(bot, user_id, channel.chat_id)
         if error:
             logger.warning("clear_single_tenant(%s): %s", channel.chat_id, error)
@@ -212,7 +236,7 @@ async def clear_user_tenants(
         all_left.extend(left)
         all_manual.extend(manual)
     # An admin check that fails leaves a chat out of the loop above, and it must still be
-    # named. Without the warning's list (after a restart), the user's own installs are named.
+    # named. Without a warning's list, the user's own installs are named.
     handled = {ch.chat_id for ch in (*removed, *failed)}
     async with SessionLocal() as session:
         rows = (
@@ -238,12 +262,27 @@ async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await query.edit_message_text("Reset cancelled - nothing was changed.")
         return
 
-    if query.data != "reset_confirm":
+    if not query.data.startswith("reset_confirm"):
         return
 
-    channels, left, manual, failed = await clear_user_tenants(
-        context.bot, query.from_user.id, context.user_data.get(_LISTED_KEY)
-    )
+    outcome = None
+    warned = context.user_data.get(_LISTED_KEY)
+    if warned and warned[0] == query.data and _clock() - warned[1] <= RESET_WARNING_MINUTES * 60:
+        outcome = await clear_user_tenants(context.bot, query.from_user.id, warned[2])
+    if outcome is None:
+        owned = await _owned_protected_channels(context.bot, query.from_user.id)
+        if not owned:
+            await query.edit_message_text(
+                "Nothing was removed: that warning is out of date. Send /reset again."
+            )
+            return
+        text, keyboard = _new_warning(context.user_data, owned)
+        await query.edit_message_text(
+            f"Nothing was removed: that warning is out of date.\n\n{text}", reply_markup=keyboard
+        )
+        return
+
+    channels, left, manual, failed = outcome
     if not channels and not failed:
         await query.edit_message_text("Nothing to reset — your installs were already cleared.")
         return

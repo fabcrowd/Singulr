@@ -65,7 +65,11 @@ def test_e0_banned_account_asks_again(community, fake, web):
         lambda: banned.user not in fake.pending_requests(community.protected),
     )
     assert fake.member(community.protected, banned.user)["status"] != "member"
-    assert len(a.dms(fake, banned.user)) == sent, a.dms(fake, banned.user)
+    # No link: the one message says they are banned and how to appeal.
+    answers = a.dms(fake, banned.user)[sent:]
+    assert len(answers) == 1, answers
+    assert "You are banned from this chat" in answers[0] and "/appeal" in answers[0], answers
+    assert "/verify?token=" not in str(fake.messages(banned.user)[-1].links), answers
 
 
 def test_e1_same_browser(community, web):
@@ -164,32 +168,44 @@ def test_ipv6_network_of_a_ban(preset, network, app, fake):
 @pytest.mark.parametrize("second", ["desktop-firefox", "android-chromium"])
 @pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
 def test_remembered_browser_of_a_banned_account(preset, second, app, fake, web):
-    """R1 refuses the banned account in a second browser, which R2 then knows."""
+    """A ban remembers each browser the account presented: another account there is denied (R2).
+
+    The banned account itself gets no further: the link it still holds stops working.
+    """
     community = a.install(fake, preset=preset)
     persona = harness.Persona(first_name=a.NOTED_NAME, username="support_person", typing_seed=101)
     profile = a.PROFILES[second]
     user = a.user_for(fake, persona)
     link = a.ask_to_join(community, user)
     first = web.context(link, a.DESKTOP, persona)
-    assert a.verify_in(first, link, a.DESKTOP, persona).shown == "success"
+    opened = a.verify_in(first, link, a.DESKTOP, persona)
+    assert opened.shown == "success"
     a.assert_outcome(community, user, "ADMIT+NOTE", "setup: the account that will be banned")
+    # They leave, ask again and get in once more from a second browser.
+    fake.set_member(community.protected, user, by_user_id=user, status="left")
+    link = a.ask_to_join(community, user)
+    other_browser = web.context(link, profile, persona)
+    seen = a.verify_in(other_browser, link, profile, persona)
+    assert seen.shown == "success", f"setup: the page showed {seen.shown!r}: {seen.text!r}"
+    assert fake.member(community.protected, user)["status"] == "member"
+    token = seen.sent["device_token"]
+    assert token != opened.sent["device_token"], "one browser, not two"
     # They leave and ask again, so they hold an unused link when the admin bans them.
     fake.set_member(community.protected, user, by_user_id=user, status="left")
     held_link = a.ask_to_join(community, user)
     a.ban_from_note(community, user)
 
-    other_browser = web.context(held_link, profile, persona)
-    refused = a.verify_in(other_browser, held_link, profile, persona)
-    assert refused.shown == "blocked", f"R1: the page showed {refused.shown!r}: {refused.text!r}"
-    assert not refused.sent, "R1: a banned account reached the form"
+    stale = a.verify_in(other_browser, held_link, profile, persona)
+    assert stale.shown == "expired", f"the page showed {stale.shown!r}: {stale.text!r}"
+    assert not stale.sent, "a banned account reached the form"
     assert fake.member(community.protected, user)["status"] == "kicked"
 
     stored = other_browser.storage_state()
     again = web.context(held_link, profile, RETURN, storage_state=stored)  # a new address
     new, visit = _come_back(community, again, profile)
-    assert (visit.sent or visit.prechecks[0])["device_token"] == (
-        refused.prechecks[0]["device_token"]
-    ), "the second browser lost its storage"
+    assert (visit.sent or visit.prechecks[0])["device_token"] == token, (
+        "the second browser lost its storage"
+    )
     a.assert_outcome(community, new, "DENY", f"R2, remembered {second} at {preset}")
 
 

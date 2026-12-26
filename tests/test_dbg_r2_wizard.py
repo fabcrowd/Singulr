@@ -239,6 +239,22 @@ async def test_an_open_wizard_does_not_undo_a_newer_save(bot: _Bot) -> None:
 
 
 @pytest.mark.asyncio
+async def test_start_over_does_not_let_an_open_wizard_undo_a_newer_save(bot: _Bot) -> None:
+    first = await bot.security(ALPHA)
+    second = await bot.security(ALPHA, OTHER_ADMIN)
+    await _finish(bot, second, ("sec_preset_balanced", "sec_net_read"), OTHER_ADMIN)
+
+    for data in ("sec_preset_open", "sec_net_read", "sec_soc_done", "sec_auto_pending",
+                 "sec_confirm_restart"):
+        await bot.tap(data, first)
+    await _finish(bot, first, ("sec_preset_strict", "sec_net_read_write"), ADMIN)
+
+    row = await _row(ALPHA)
+    assert (row.security_preset, row.share_bans_to_network) == ("balanced", False)
+    assert "Nothing was saved" in bot.edited[-1][1]
+
+
+@pytest.mark.asyncio
 async def test_a_setup_change_left_open_does_not_undo_a_newer_save(bot: _Bot) -> None:
     level = await bot.change_from_setup(1, ALPHA)
     second = await bot.security(ALPHA, OTHER_ADMIN)

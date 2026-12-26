@@ -64,7 +64,11 @@ def test_join_request_to_member(chat_type, name, app, fake, web):
     assert visit.shown == "success", f"page showed {visit.shown!r}; {a.describe(community, user)}"
     a.assert_outcome(community, user, "ADMIT", "an ordinary joiner")
     audit = [m.text for m in fake.messages(community.log)]
-    assert audit == [f"\u2705 VERIFIED\n\nUser {user} verified successfully."]
+    # A chat becomes the log chat only after one line was posted there.
+    assert audit == [
+        f"I will keep the record for {community.title} here.",
+        f"\u2705 VERIFIED\n\nUser {user} verified successfully.",
+    ]
     # The invite, then the admitted DM, sent while Telegram still lets the bot write.
     assert len(a.dms(fake, user)) == 2, a.dms(fake, user)
     refused = [(c["method"], c["rule_id"]) for c in fake.calls() if not c["ok"]]

@@ -8,12 +8,13 @@ independent channel owners can each install the bot without interfering.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import MessageEntityType
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
@@ -916,6 +917,39 @@ def _attached_text(role: str, channel: ChatRole, title: str) -> str:
     return f"{title} now keeps the record for {protected}."
 
 
+async def _post_refusal(
+    bot, role: str, row: ChatRole, channel: ChatRole, title: str
+) -> str | None:
+    """Post a first line in the chat; what to tell the admin when that fails.
+
+    Accepting a chat the bot cannot post in would promise alerts or a record that never come.
+    """
+    protected = channel.title or str(channel.chat_id)
+    if role == ROLE_OPS:
+        line = f"Alerts for {protected} will be posted here."
+    else:
+        line = f"I will keep the record for {protected} here."
+    try:
+        await bot.send_message(chat_id=row.chat_id, text=line)
+    except (BadRequest, Forbidden) as exc:
+        logger.warning("Cannot post in %s: %s", row.chat_id, exc)
+        if row.chat_type == "channel":
+            switch = "tap Administrators, tap me, turn on Post Messages and save"
+        else:
+            switch = "allow me to send messages (in Permissions, or make me an administrator)"
+        return (
+            f'I cannot post in "{title}", so nothing was changed.\n'
+            f'Open "{title}", tap its name, {switch}. Then tap the button again.'
+        )
+    except TelegramError as exc:
+        logger.warning("Could not post in %s: %s", row.chat_id, exc)
+        return (
+            f'Telegram did not answer, so nothing was changed for "{title}". '
+            "Tap the button again."
+        )
+    return None
+
+
 def _job_of(row: ChatRole | None) -> tuple[str, int] | None:
     """The (role, channel id) this chat serves as an alerts group or log chat."""
     if row and row.role in (ROLE_OPS, ROLE_LOG) and row.attached_channel_id:
@@ -1104,6 +1138,13 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         channel = channels[0]
+        # Saves a row added above; no connection is held while Telegram is called.
+        await session.commit()
+        refusal = await _post_refusal(context.bot, role, row, channel, title)
+        if refusal:
+            if query.message:
+                await query.message.reply_text(refusal)
+            return
         given_up = await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel.chat_id)
@@ -1148,8 +1189,13 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             if query.message:
                 await query.message.reply_text(_PROTECTED_STAYS_TEXT)
             return
-        given_up = await _attach_support_chat(session, row, role, channel_id)
         title = row.title or str(chat_id)
+        refusal = await _post_refusal(context.bot, role, row, channel, title)
+        if refusal:
+            if query.message:
+                await query.message.reply_text(refusal)
+            return
+        given_up = await _attach_support_chat(session, row, role, channel_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel_id)
         if query.message:
@@ -1408,12 +1454,29 @@ async def on_setup_remove_callback(update: Update, context: ContextTypes.DEFAULT
         )
 
 
+async def ask_pending_setups(message: Message, rows: Sequence[ChatRole]) -> None:
+    """Ask again what each chat is for.
+
+    The question sent on adding cannot reach someone who had not started the bot.
+    """
+    for row in rows:
+        await message.reply_text(
+            _prompt_text(row.title or str(row.chat_id)),
+            reply_markup=role_keyboard(row.chat_id),
+        )
+
+
 async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """DM command: re-prompt pending chats or show per-channel setup status."""
     message = update.message
     chat = update.effective_chat
     user = update.effective_user
-    if not message or not chat or not user or chat.type != "private":
+    if not message or not chat or not user:
+        return
+    if chat.type != "private":
+        # The group gate has already stopped everyone who does not administer this group.
+        if chat.type in ("group", "supergroup"):
+            await message.reply_text("Open a private chat with me and send /setup.")
         return
     rows, purged_titles = await setup_rows_for_user(context.bot, user.id)
     if purged_titles:
@@ -1424,12 +1487,10 @@ async def setup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Re-add me to those chats as admin to set up again."
         )
     pending = [r for r in rows if r.role == ROLE_PENDING]
-    for row in pending:
-        await message.reply_text(
-            _prompt_text(row.title or str(row.chat_id)),
-            reply_markup=role_keyboard(row.chat_id),
-        )
-    if pending:
+    await ask_pending_setups(message, pending)
+    # A waiting chat the sender does not administer cannot be answered by them, so it
+    # must not stand in front of the chats they do administer.
+    if pending and not any(r.role == ROLE_CHANNEL for r in rows):
         return
     text, keyboard = await format_setup_status(rows)
     text = await _with_rights_notes(context.bot, rows, text)

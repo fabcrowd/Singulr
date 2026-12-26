@@ -10,7 +10,12 @@ from sqlalchemy import Row, Select, and_, func, not_, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON, BanSeverity
+from singulr.domain.ban_taxonomy import (
+    DEVICE_ADDRESS_BAN_REASON,
+    DEVICE_TOKEN_BAN_REASON,
+    EXISTING_BAN_REASON,
+    BanSeverity,
+)
 from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import (
     AppealClearance,
@@ -194,6 +199,30 @@ async def _member_shares_ban_fingerprint(
     return await session.scalar(select(Profile.id).where(*filters).limit(1)) is not None
 
 
+async def _joiner_is_member_on(
+    session: AsyncSession,
+    *,
+    fingerprint_hash: str,
+    telegram_user_id: int,
+    channel_id: int | None,
+) -> bool:
+    """R3b and R4b: the joiner's own admitted record here has this fingerprint.
+
+    R1 has passed, so the joiner is not a banned account of this community.
+    """
+    found = await session.scalar(
+        select(Profile.id)
+        .where(
+            *_in_community(Profile.channel_id, channel_id),
+            Profile.status.in_(MEMBER_STATUSES),
+            Profile.fingerprint_hash == fingerprint_hash,
+            Profile.telegram_user_id == telegram_user_id,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def _token_bans(
     session: AsyncSession,
     device_token_hash: str,
@@ -246,14 +275,8 @@ async def is_own_ban(session: AsyncSession, ban_id: int, channel_id: int) -> boo
     return found is not None
 
 
-async def record_clearance(
-    session: AsyncSession, *, telegram_user_id: int, channel_id: int, lifted: list[Ban]
-) -> None:
-    """After an approved appeal: remember which other accounts' bans it was about.
-
-    Those are the ones this chat made that R2 or R3 match on a device of a record just lifted:
-    its admins have no say over the operator's ban or a trusted chat's. The caller commits.
-    """
+async def _on_devices_of(session: AsyncSession, lifted: list[Ban]) -> tuple[list, list]:
+    """Conditions for the bans that R2, then R3, would match on a device of these records."""
     tokens = {ban.device_token_hash for ban in lifted if ban.device_token_hash}
     tokens.update(
         await session.scalars(
@@ -268,9 +291,21 @@ async def record_clearance(
         for ban in lifted
         if ban.ip_hash
     ]
+    return [Ban.device_token_hash.in_(tokens), Ban.id.in_(remembering)], devices
+
+
+async def record_clearance(
+    session: AsyncSession, *, telegram_user_id: int, channel_id: int, lifted: list[Ban]
+) -> None:
+    """After an approved appeal: remember which other accounts' bans it was about.
+
+    Those are the ones this chat made that R2 or R3 match on a device of a record just lifted:
+    its admins have no say over the operator's ban or a trusted chat's. The caller commits.
+    """
+    browsers, devices = await _on_devices_of(session, lifted)
     covered = await session.scalars(
         select(Ban.id).where(
-            or_(Ban.device_token_hash.in_(tokens), Ban.id.in_(remembering), *devices),
+            or_(*browsers, *devices),
             or_(Ban.telegram_user_id.is_(None), Ban.telegram_user_id != telegram_user_id),
             Ban.status == "active",
             Ban.channel_id == channel_id,
@@ -279,6 +314,64 @@ async def record_clearance(
     session.add_all(
         AppealClearance(telegram_user_id=telegram_user_id, channel_id=channel_id, ban_id=ban_id)
         for ban_id in covered
+    )
+
+
+async def ban_beyond_this_chat(
+    session: AsyncSession,
+    *,
+    telegram_user_id: int,
+    channel_id: int,
+    lifted: list[Ban],
+    fallback: set[str],
+) -> Ban | None:
+    """The operator's or a trusted chat's ban that still refuses the account after an Unban.
+
+    This chat cannot lift or clear it. The operator's comes first: it outlasts the others.
+    ``fallback`` holds the hashes of the fallback ids, which never deny on their own.
+    """
+    trusted = [c for c in get_settings().trusted_channel_id_list if c != channel_id]
+    browsers, devices = await _on_devices_of(session, lifted)
+    beyond = (
+        or_(Ban.channel_id.is_(None), Ban.channel_id.in_([0, *trusted])),
+        Ban.status == "active",
+    )
+    certain = or_(Ban.telegram_user_id == telegram_user_id, *browsers)
+    bans = list(await session.scalars(select(Ban).where(certain, *beyond)))
+    if devices:
+        for ban in await session.scalars(select(Ban).where(or_(*devices), *beyond)):
+            if ban.fingerprint_hash not in fallback and await _address_still_denies(
+                session,
+                fingerprint_hash=ban.fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
+            ):
+                bans.append(ban)
+    return min(bans, key=lambda ban: (bool(ban.channel_id), ban.id), default=None)
+
+
+async def _address_still_denies(
+    session: AsyncSession, *, fingerprint_hash: str, telegram_user_id: int, channel_id: int
+) -> bool:
+    """A banned fingerprint and address: R3 or strict R3b deny, any other R3b only holds."""
+    policy = await _resolve_effective_policy(session, channel_id=channel_id, policy=None)
+    if _preset(policy) == "strict":
+        return True
+    bans = await session.scalars(
+        select(Ban).where(
+            Ban.fingerprint_hash == fingerprint_hash,
+            Ban.status == "active",
+            *_own_ban(channel_id),
+        )
+    )
+    who = {
+        "fingerprint_hash": fingerprint_hash,
+        "telegram_user_id": telegram_user_id,
+        "channel_id": channel_id,
+    }
+    return not (
+        await _member_shares_ban_fingerprint(session, bans=list(bans), **who)
+        or await _joiner_is_member_on(session, **who)
     )
 
 
@@ -782,7 +875,7 @@ async def check_known_bad(
         if ban_by_token:
             return MatchResult(
                 Decision.BLOCK,
-                "Known banned browser device token",
+                DEVICE_TOKEN_BAN_REASON,
                 ["exact_device_token_match"],
                 matched_ban_id=ban_by_token.id,
             )
@@ -814,10 +907,18 @@ async def check_known_bad(
                 telegram_user_id=telegram_user_id,
                 channel_id=channel_id,
             )
-        if not member_on_ban_fp:
+        if not member_on_ban_fp and not (
+            preset != "strict"
+            and await _joiner_is_member_on(
+                session,
+                fingerprint_hash=fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
+            )
+        ):
             return MatchResult(
                 Decision.BLOCK,
-                "Known banned device fingerprint and IP address",
+                DEVICE_ADDRESS_BAN_REASON,
                 ["exact_fingerprint_match", "ip_hash_match"],
                 matched_ban_id=ban_by_fp.id,
             )
@@ -846,7 +947,16 @@ async def check_known_bad(
                 telegram_user_id=telegram_user_id,
                 channel_id=channel_id,
             )
-        shared_with_member = fingerprint_weak or member_on_ban_fp
+        shared_with_member = (
+            fingerprint_weak
+            or member_on_ban_fp
+            or await _joiner_is_member_on(
+                session,
+                fingerprint_hash=fingerprint_hash,
+                telegram_user_id=telegram_user_id,
+                channel_id=channel_id,
+            )
+        )
         # Only a find settles it: this read leaves out the banned accounts.
         if member_on_ban_fp:
             fp_member = True

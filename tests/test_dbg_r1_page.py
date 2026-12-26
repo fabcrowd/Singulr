@@ -56,7 +56,7 @@ class Page:
     """One tab on the verify page.
 
     `library` is what happens to the fingerprint script: "blocked", "hung" (never
-    answered) or "late" (answered only once the first precheck has arrived).
+    answered) or "late" (held until the test answers it).
     """
 
     def __init__(self, browser, *, library="blocked", precheck_refusal=None, refusal=None):
@@ -94,9 +94,6 @@ class Page:
 
     def _precheck(self, route) -> None:
         self.prechecks.append(route.request.post_data_json)
-        if self.library == "late" and self.held is not None:
-            self.held.fulfill(content_type="application/javascript", body=LIBRARY)
-            self.held = None
         if self.precheck_refusal and len(self.prechecks) == 2:
             status, detail = self.precheck_refusal
             route.fulfill(status=status, json={"detail": detail})
@@ -165,6 +162,12 @@ def test_page_goes_on_when_the_fingerprint_script_never_answers(open_page) -> No
 
 def test_page_still_uses_a_fingerprint_script_that_arrives_late(open_page) -> None:
     tab = open_page(library="late")
+    while tab.held is None or not tab.prechecks:
+        tab.page.wait_for_timeout(50)
+    # The page has had the first precheck's answer for a while before the script arrives,
+    # so only a page that waits for the script can still use it.
+    tab.page.wait_for_timeout(1000)
+    tab.held.fulfill(content_type="application/javascript", body=LIBRARY)
 
     tab.wait_for_form()
 

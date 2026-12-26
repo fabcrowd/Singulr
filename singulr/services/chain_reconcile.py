@@ -17,6 +17,7 @@ from sqlalchemy.orm import aliased
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 from singulr.models import Ban
 from singulr.services.blockchain import ChainClient
+from singulr.services.channel_policy import get_effective_channel_policy
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,37 @@ RECONCILE_BATCH_LIMIT = 20
 
 # The last owed overturn tried, so that ones that can never go out take turns with the rest.
 _owed_cursor = 0
+
+# Bans whose overturn is being sent: an unban and the sweep can reach the same one.
+_sending: set[int] = set()
+
+
+async def send_overturn(session: AsyncSession, client: ChainClient, ban: Ban) -> bool:
+    """Send one owed overturn and save it; False leaves it owed or to the send under way.
+
+    The caller has no write pending, so none is held while the chain answers.
+    """
+    ban_id = ban.id
+    if ban_id in _sending:
+        return False
+    _sending.add(ban_id)
+    try:
+        tx = await client.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id)
+        await session.refresh(ban)
+        if not tx:
+            return False
+        if ban.status == "active":
+            # Banned again during the send: that record is going, so push anew.
+            ban.chain_tx, ban.chain_ban_index = None, 0
+        else:
+            ban.chain_tx = tx
+        ban.chain_overturn_pending = False
+        # Before the next chain call, so no write is held while it waits.
+        await session.commit()
+        return True
+    finally:
+        # Only after the save, so the next sender reads that it is no longer owed.
+        _sending.discard(ban_id)
 
 
 async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit: int) -> None:
@@ -60,18 +92,8 @@ async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit
             if not standing:
                 ban.chain_tx, ban.chain_ban_index = None, 0
         else:
-            tx = await client.overturn_ban(
-                ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id
-            )
-            await session.refresh(ban)
-            if not tx:
-                continue
-            sent += 1
-            if ban.status == "active":
-                # Banned again during the send: that record is going, so push anew.
-                ban.chain_tx, ban.chain_ban_index = None, 0
-            else:
-                ban.chain_tx = tx
+            sent += await send_overturn(session, client, ban)
+            continue
         ban.chain_overturn_pending = False
         # Before the next chain call, so no write is held while it waits.
         await session.commit()
@@ -89,6 +111,9 @@ async def reconcile_chain_writes(
 
     Overturns that could not be sent when the ban was lifted are sent first.
     """
+    # Here, not at the top: bans imports reinstatement, which imports this module.
+    from singulr.services.bans import should_contribute_to_network
+
     client = chain if chain is not None else _chain
     if not client.writes_available:
         return 0
@@ -103,15 +128,21 @@ async def reconcile_chain_writes(
         other.status == "active",
         other.chain_tx.is_not(None),
     )
+    channel = func.coalesce(Ban.channel_id, 0)
+    unwritten = (Ban.status == "active", Ban.shared.is_(True), Ban.chain_tx.is_(None), ~mirrored)
+    # Only what a ban would write when made. Chosen before the limit, so that the bans
+    # that are never written do not fill every batch.
+    contributing = [
+        channel_id
+        for channel_id in await session.scalars(select(channel).where(*unwritten).distinct())
+        if should_contribute_to_network(
+            channel_id, await get_effective_channel_policy(session, channel_id)
+        )
+    ]
     pending = (
         await session.scalars(
             select(Ban)
-            .where(
-                Ban.status == "active",
-                Ban.shared.is_(True),
-                Ban.chain_tx.is_(None),
-                ~mirrored,
-            )
+            .where(*unwritten, channel.in_(contributing))
             .order_by(Ban.id)
             .limit(limit)
         )

@@ -647,6 +647,7 @@ _NEEDS_A_PERSON = frozenset(
         "STALE_JOIN_REQUESTS",
         "WATCHER_MATCH",
         "APPEAL",
+        "UNBAN_FAILED",
     }
 )
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
@@ -701,12 +702,68 @@ class _HeldDigest:
 _held: dict[int, _HeldDigest] = {}
 
 
+# How often one person's unsent link is alerted in one chat: the span of the daily link limit.
+LINK_NOT_SENT_ALERT_SECONDS = 24 * 3600
+
+
+@dataclass
+class _LinkAlert:
+    """The last 'link not sent' alert about one person in one chat."""
+
+    at: float
+    delivered: bool = False
+    repeats: int = 0
+
+
+_link_alerts: dict[tuple[int, int], _LinkAlert] = {}
+
+
+async def alert_link_not_sent(app: Application, channel_id: int, user_id: int, body: str) -> None:
+    """Alert the admins once; a person who keeps asking is only counted.
+
+    One account can ask to join again and again, and each card waits in the same queue as
+    the cards of real requests.
+    """
+    now = time.monotonic()
+    key = (channel_id, user_id)
+    for other, alert in list(_link_alerts.items()):
+        if other != key and now - alert.at >= LINK_NOT_SENT_ALERT_SECONDS:
+            del _link_alerts[other]
+    last = _link_alerts.get(key)
+    if last and now - last.at < LINK_NOT_SENT_ALERT_SECONDS:
+        last.repeats += 1
+        logger.info("No link for %s in %s again (%s)", user_id, channel_id, last.repeats)
+        # The new request reset the mark, and the reminder would send what was held back.
+        if last.delivered:
+            await mark_announced(channel_id, [user_id])
+        return
+    if last and last.repeats:
+        body = f"{body}\nRequests since the last alert about them: {last.repeats}"
+    current = _link_alerts[key] = _LinkAlert(now)
+
+    async def _done(sent_to: int | None) -> None:
+        if sent_to is not None:
+            current.delivered = True
+        elif _link_alerts.get(key) is current:
+            del _link_alerts[key]
+
+    await log_to_ops_channel(
+        app,
+        "VERIFY_DM_FAILED",
+        channel_id=channel_id,
+        user_id=user_id,
+        body=body,
+        on_done=_done,
+    )
+
+
 def reset_private_alert_limits() -> None:
     """Forget the private alert counts and the held digests (tests)."""
     _private_sent.clear()
     _not_shown.clear()
     _counted.clear()
     _held.clear()
+    _link_alerts.clear()
     sender.reset()
 
 
@@ -1162,6 +1219,22 @@ async def log_to_ops_channel(
     )
 
 
+async def alert_failed_unbans(app: Application, failed: dict[int, list[int]]) -> None:
+    """Tell each chat's admins which refused accounts are still banned there."""
+    for channel_id, user_ids in failed.items():
+        who = ", ".join(str(user_id) for user_id in user_ids)
+        await log_to_ops_channel(
+            app,
+            "UNBAN_FAILED",
+            channel_id=channel_id,
+            body=(
+                f"User ID {who}: refused only because of a ban that is now lifted, but I "
+                "could not unban them. Check that I am an admin with the Ban Users right, then "
+                "remove them from this chat's Removed users list."
+            ),
+        )
+
+
 def build_alert_card(
     event_type: str,
     *,
@@ -1190,6 +1263,7 @@ def build_alert_card(
         "STALE_JOIN_REQUESTS": "⏳ JOIN REQUESTS WAITING — action required",
         "WATCHER_MATCH": "👁 WATCHER MATCH — possible re-entry",
         "APPEAL": "✋ APPEAL — action required",
+        "UNBAN_FAILED": "⚠️ STILL BANNED — action required",
     }.get(event_type, event_type)
     message_body = _build_log_body(
         event_type,
