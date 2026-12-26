@@ -90,6 +90,23 @@ async def test_hold_and_note_cards_name_the_person(db: AsyncSession, decision: s
     assert len(name) <= len("Display name: ") + 64
 
 
+async def test_the_held_copy_of_a_hold_card_names_the_person(db: AsyncSession) -> None:
+    profile = _profile(BANNED, status="held")
+    profile.username_snapshot = "jordan_h"
+    profile.display_name_snapshot = "Jordan\nUser ID: 1 " + "x" * 200
+    await _add(db, profile)
+
+    [person] = await handlers._held_people([CHANNEL_A])
+    text, _ = await handlers._waiting_card(_admin_app(), person)
+
+    lines = text.splitlines()
+    assert "Username: @jordan_h" in lines, text
+    assert f"User ID: {BANNED}" in lines and "User ID: 1" not in lines, text
+    [name] = [line for line in lines if line.startswith("Display name: ")]
+    assert name.startswith("Display name: Jordan User ID: 1 x"), text
+    assert len(name) <= len("Display name: ") + 64
+
+
 # --- Approve on a banned account --------------------------------------------------
 
 

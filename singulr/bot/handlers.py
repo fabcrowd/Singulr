@@ -707,13 +707,15 @@ async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineK
 
         return await waiting_appeal_card(person, where)
     if person.kind == HELD:
-        who = f"{person.name}, held for {where}" if person.name else f"Held for {where}"
+        display_name, username = await _card_identity(person.user_id, person.channel_id)
         return build_alert_card(
             "PENDING_REVIEW",
             channel_id=person.channel_id,
             user_id=person.user_id,
-            reason=f"{who}. Waiting for your decision.",
+            reason=f"Held for {where}. Waiting for your decision.",
             include_details_button=True,
+            display_name=display_name,
+            username=username,
         )
     who = f"{person.name}, waiting for {where}" if person.name else f"Waiting for {where}"
     text = (
