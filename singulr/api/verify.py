@@ -59,7 +59,7 @@ from singulr.services.reverification import (
 )
 from singulr.services.rate_limit import allow_precheck_for_token, allow_verify_request
 from singulr.services.tokens import lookup_token, validate_token, claim_verification_token
-from singulr.services.telegram_actions import channel_open_link
+from singulr.services.telegram_actions import channel_open_link, is_in_chat
 from singulr.services.keystroke_validation import down_gap_cv, submit_body_too_large
 from singulr.services.verify_ban import block_ban_taxonomy
 from singulr.services.verify_session import (
@@ -360,14 +360,22 @@ def _too_fast_by_server_clock(token_row: Any) -> bool:
     return elapsed < timedelta(milliseconds=get_settings().min_verify_elapsed_ms)
 
 
-def _channel_link_fallback(channel_id: int) -> str:
-    """Build a t.me deep link from a Telegram chat id when bot metadata is unavailable."""
-    cid = str(channel_id)
-    if cid.startswith("-100"):
-        return f"https://t.me/c/{cid[4:]}"
-    if cid.startswith("-"):
-        return f"https://t.me/c/{cid[1:]}"
-    return f"https://t.me/c/{cid}"
+async def _openable_chat_link(channel_id: int, user_id: int) -> str | None:
+    """The chat's link when it can work for this account, else None.
+
+    A t.me/c/ link of a private chat leads nowhere for someone who is not in it.
+    """
+    app = get_application()
+    if app is None:
+        return None
+    url = await channel_open_link(app, channel_id)
+    if url is None or not url.startswith("https://t.me/c/"):
+        return url
+    try:
+        return url if await is_in_chat(app, channel_id, user_id) else None
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Could not check whether %s is in %s: %s", user_id, channel_id, exc)
+        return None
 
 
 async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str]:
@@ -385,11 +393,9 @@ async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str
         detail = {"code": "link_used", "message": LINK_USED_TEXT}
     channel_title = (row.join_channel_title or "").strip() or "the channel"
     detail["channel_title"] = channel_title
-    channel_url: str | None = None
-    app = get_application()
-    if app is not None:
-        channel_url = await channel_open_link(app, row.channel_id)
-    detail["channel_url"] = channel_url or _channel_link_fallback(row.channel_id)
+    channel_url = await _openable_chat_link(row.channel_id, row.telegram_user_id)
+    if channel_url:
+        detail["channel_url"] = channel_url
     return detail
 
 

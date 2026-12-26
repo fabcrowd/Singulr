@@ -181,7 +181,7 @@ def test_expired_link(name, start_app, fake, web, row_name):
     assert a.open_link(page, old) == "expired"
     text = page.inner_text("#expired")
     assert community.title in text and "send /verify" in text, text
-    assert page.get_attribute("#channel-link", "href").startswith("https://t.me/")
+    assert not page.is_visible("#channel-link"), "an Open button for a chat they are not in"
     page.close()
     a.observe(row_name, f"expired page: {text!r}. The first join request is still pending, and "
               "a real Telegram client offers no second request while one is pending "
@@ -209,6 +209,10 @@ def test_reused_link(name, app, fake, web, row_name):
     assert not again.sent, "a used link let the page submit again"
     said = again.text.lower()
     assert "already used" in said and "send /verify" in said, again.text
+    reopened = context.new_page()
+    assert a.open_link(reopened, link) == "expired"
+    assert reopened.is_visible("#channel-link"), "a member lost the button that opens the chat"
+    reopened.close()
     assert len(a.dms(fake, user)) == sent, a.dms(fake, user)
     a.assert_outcome(community, user, "ADMIT", "after reusing the link")
     a.observe(row_name, f"an admitted member who reopens the link reads: {again.text!r}")
