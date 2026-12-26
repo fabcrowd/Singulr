@@ -383,7 +383,7 @@ async def _stale_link_detail(session: AsyncSession, token: str) -> dict[str, str
         return detail
     if row.used:
         detail = {"code": "link_used", "message": LINK_USED_TEXT}
-    channel_title = (row.join_channel_title or "").strip() or "the channel"
+    channel_title = (row.join_channel_title or "").strip() or "the chat"
     detail["channel_title"] = channel_title
     channel_url: str | None = None
     app = get_application()

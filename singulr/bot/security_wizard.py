@@ -110,7 +110,7 @@ async def _guard_wizard_admin(update: Update, context: ContextTypes.DEFAULT_TYPE
     if await is_channel_admin(update, int(raw_channel)):
         return True
     if query and query.message:
-        await query.message.reply_text("Only channel administrators can configure security.")
+        await query.message.reply_text("Only administrators can configure security.")
     return False
 
 
@@ -143,7 +143,7 @@ async def _send_question(send, context: ContextTypes.DEFAULT_TYPE, text: str, ma
 def _chat_title(role: ChatRole | None) -> str:
     """How the confirm screen names the chat; one set only in the settings has no record."""
     if role is None:
-        return "your channel"
+        return "your chat"
     return role.title or str(role.chat_id)
 
 
@@ -415,23 +415,23 @@ async def security_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     except Exception:  # noqa: BLE001 — registry unavailable; fall back to env channel
         options = []
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
-        options.insert(0, (settings.channel_id, "your channel"))
+        options.insert(0, (settings.channel_id, "your chat"))
     if not options:
-        await update.message.reply_text("Singulr channel is not configured yet.")
+        await update.message.reply_text("No protected chat is set up yet.")
         return ConversationHandler.END
 
     admin_options = [
         (cid, title) for cid, title in options if await is_channel_admin(update, cid)
     ]
     if not admin_options:
-        await update.message.reply_text("Only channel administrators can configure security.")
+        await update.message.reply_text("Only administrators can configure security.")
         return ConversationHandler.END
 
     if len(admin_options) == 1:
         return await _begin_wizard(update.message.reply_text, context, admin_options[0][0])
 
     await update.message.reply_text(
-        "Which channel's security policy do you want to configure?\n"
+        "Which chat's security policy do you want to configure?\n"
         "Tap one of the buttons below:",
         reply_markup=InlineKeyboardMarkup(
             [
@@ -455,7 +455,7 @@ async def channel_pick_selected(update: Update, context: ContextTypes.DEFAULT_TY
         return ConversationHandler.END
     if not await is_channel_admin(update, channel_id):
         if query.message:
-            await query.message.reply_text("Only channel administrators can configure security.")
+            await query.message.reply_text("Only administrators can configure security.")
         return ConversationHandler.END
     if not query.message:
         return ConversationHandler.END
@@ -571,7 +571,7 @@ async def begin_policy_edit_from_setup(
     if step not in SETUP_POLICY_STEP_LABELS:
         return
     if not await is_channel_admin(update, channel_id):
-        await query.message.reply_text("Only channel administrators can configure security.")
+        await query.message.reply_text("Only administrators can configure security.")
         return
 
     async with SessionLocal() as session:
@@ -615,7 +615,7 @@ async def on_setup_policy_callback(update: Update, context: ContextTypes.DEFAULT
         except ValueError:
             return
         if not await is_channel_admin(update, channel_id):
-            await query.message.reply_text("Only channel administrators can view security policy.")
+            await query.message.reply_text("Only administrators can view security policy.")
             return
         async with SessionLocal() as session:
             row = await session.get(ChannelSecuritySettings, channel_id)

@@ -77,7 +77,7 @@ async def test_an_automatic_admission_tells_first_and_promises_nothing(db: Async
 
     assert await _decide(app) == "approve"
 
-    link = '<a href="https://t.me/harbor">Open channel</a>'
+    link = '<a href="https://t.me/harbor">Open chat</a>'
     assert log == [f"{AUTOMATIC}\n\n{link}", "approve"]
 
 

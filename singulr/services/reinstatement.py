@@ -40,7 +40,7 @@ def reinstatement_success_message() -> str:
     """DM copy after a successful local unban or approved appeal."""
     return (
         "Your reinstatement request was approved. "
-        "You may verify again using the link from the channel join request."
+        "You may verify again using the link from your join request."
     )
 
 
