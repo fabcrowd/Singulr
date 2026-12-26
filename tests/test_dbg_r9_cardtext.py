@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.bot import handlers
-from singulr.models import Ban
+from singulr.models import Ban, ChatRole
 from singulr.services.telegram_actions import build_alert_card
+from singulr.services.tokens import create_token
 from tests import test_review_findings
 from tests.test_ban_scoping import CHANNEL_B, _add
 from tests.test_review_findings import (
@@ -78,6 +81,39 @@ async def test_deny_on_a_held_card_is_not_recorded_as_ban_evasion(db: AsyncSessi
 
     ban = await db.scalar(select(Ban).where(Ban.telegram_user_id == BANNED))
     assert (ban.reason, ban.category) == ("admin_deny", "other")
+
+
+async def test_a_refusal_made_by_the_check_page_names_the_person(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal stores no profile: the name is only on the ban that it records."""
+
+    @asynccontextmanager
+    async def factory():
+        yield db_session
+
+    monkeypatch.setattr("singulr.db.SessionLocal", factory)
+    monkeypatch.setattr("singulr.bot.handlers.SessionLocal", factory)
+    app = test_review_findings._admin_app()
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: app)
+    db_session.add(
+        Ban(telegram_user_id=6005, fingerprint_hash="0x" + "a" * 64, reason="spam", channel_id=42)
+    )
+    db_session.add(ChatRole(chat_id=-100902, role="ops", attached_channel_id=42))
+    await db_session.commit()
+    token = await create_token(
+        db_session,
+        telegram_user_id=6005,
+        channel_id=42,
+        join_username="alto_a",
+        join_display_name="Alto",
+    )
+
+    await api_client.post("/api/verify/precheck", json={"token": token, "visitor_id": "r9"})
+    await drain_alerts()
+
+    [card] = [text for _, text in _sent(app) if "BLOCKED" in text]
+    assert "Display name: Alto" in card and "Username: @alto_a" in card, card
 
 
 def _private_held(user_id: int, app: MagicMock) -> tuple:

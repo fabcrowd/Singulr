@@ -240,7 +240,10 @@ async def _ban_history_for_fingerprint(
 
 
 async def _card_identity(user_id: int, channel_id: int) -> tuple[str | None, str | None]:
-    """Display name and username of the person, as their check in this chat stored them."""
+    """Display name and username of the person, as their check in this chat stored them.
+
+    A refusal stores no profile, so the names are then on the ban it recorded.
+    """
     try:
         async with SessionLocal() as session:
             row = (
@@ -254,6 +257,15 @@ async def _card_identity(user_id: int, channel_id: int) -> tuple[str | None, str
                     .limit(1)
                 )
             ).first()
+            if row is None:
+                row = (
+                    await session.execute(
+                        select(Ban.display_name_snapshot, Ban.username_snapshot)
+                        .where(Ban.telegram_user_id == user_id, Ban.channel_id == channel_id)
+                        .order_by(Ban.id.desc())
+                        .limit(1)
+                    )
+                ).first()
     except SQLAlchemyError:
         # The decision is carried out all the same; the card has the user id.
         logger.exception("Could not read the name of user %s", user_id)
