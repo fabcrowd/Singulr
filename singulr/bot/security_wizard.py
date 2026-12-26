@@ -10,7 +10,7 @@ from enum import IntEnum
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -69,6 +69,13 @@ _TOTAL_STEPS = WIZARD_TOTAL_QUESTIONS + 1
 # commands for this long at most; a new one waits this long at most.
 ADMIN_MEMORY_SECONDS = 5 * 60
 ADMIN_MEMORY_ACCOUNTS = 1000
+# Telegram's refusals that are about the account asked for.
+_NO_SUCH_MEMBER = (
+    "user not found",
+    "member not found",
+    "participant_id_invalid",
+    "user_id_invalid",
+)
 # account id: (when it is forgotten, {chat id: administers it})
 _admin_memory: OrderedDict[int, tuple[float, dict[int, bool]]] = OrderedDict()
 
@@ -110,13 +117,16 @@ async def remembers_admin(bot, channel_id: int, user_id: int) -> bool:
     if channel_id not in answers:
         try:
             member = await bot.get_chat_member(channel_id, user_id)
-        except (BadRequest, Forbidden) as exc:
-            # Telegram's answer: it shows no such administrator.
-            logger.info("get_chat_member refused for %s: %s", channel_id, exc)
-            answers[channel_id] = False
-        except Exception as exc:  # noqa: BLE001 — no answer: ask again next time
+        except Exception as exc:  # noqa: BLE001
             logger.warning("get_chat_member failed for %s: %s", channel_id, exc)
-            return False
+            # Only an answer about the account is kept. No answer, or the bot's own missing
+            # access (which may be restored at any moment), is asked again next time.
+            if not (
+                isinstance(exc, BadRequest)
+                and any(text in str(exc).lower() for text in _NO_SUCH_MEMBER)
+            ):
+                return False
+            answers[channel_id] = False
         else:
             answers[channel_id] = member.status in {"administrator", "creator"}
     return answers[channel_id]

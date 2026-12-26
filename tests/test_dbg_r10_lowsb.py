@@ -10,7 +10,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram.error import BadRequest, TimedOut
+from telegram.error import BadRequest, Forbidden, TimedOut
 
 from singulr.bot import handlers, security_wizard
 from singulr.models import Ban, ChannelSecuritySettings, ChatRole, MessageLog
@@ -188,8 +188,14 @@ async def test_a_strangers_repeats_cost_no_telegram_call(
 
 @pytest.mark.parametrize(
     ("error", "asked_again"),
-    [(BadRequest("User not found"), False), (TimedOut(), True)],
-    ids=["telegrams_answer", "no_answer"],
+    [
+        (BadRequest("User not found"), False),
+        (BadRequest("Participant_id_invalid"), False),
+        (TimedOut(), True),
+        (BadRequest("Member list is inaccessible"), True),
+        (Forbidden("Forbidden: bot was kicked from the channel chat"), True),
+    ],
+    ids=["no_such_user", "not_a_participant", "no_answer", "bot_lacks_rights", "bot_removed"],
 )
 async def test_only_an_answer_is_remembered(
     db: AsyncSession, monkeypatch: pytest.MonkeyPatch, error: Exception, asked_again: bool
