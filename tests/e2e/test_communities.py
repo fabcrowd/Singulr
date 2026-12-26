@@ -56,6 +56,14 @@ def _dashboard(community) -> None:
     a.wait_new(fake, community.admin, before, "Current setup")
 
 
+def test_a_change_button_of_the_dashboard_opens_its_question(app, fake):
+    community = a.install(fake, title="Harbor Readers")
+    _dashboard(community)
+    before = len(fake.messages(community.admin))
+    a.press(fake, community.admin, f"setup_ed_1_{community.protected}")
+    a.wait_new(fake, community.admin, before, "Change: Level")
+
+
 def test_x13_forged_callbacks_for_the_other_community(app, fake):
     two = _two(fake)
     theirs = _held(two.b)
@@ -72,6 +80,8 @@ def test_x13_forged_callbacks_for_the_other_community(app, fake):
                  f"ban_sev_high_0_{ids}"):
         said[data] = _forge(two.a, data, chat_id=two.a.admin)
     refusals = ("Only", "expired")
+    # A change button is refused in words: silence is what a button nobody handles gives.
+    assert said[f"setup_ed_1_{two.b.protected}"], "X13: the change button was not answered"
     answered = {d: t for d, t in said.items() if any(
         not any(word in line for word in refusals) for line in t)}
     assert not answered, f"X13: A's admin got something for B: {answered}"
@@ -92,7 +102,7 @@ def test_x15_attach_the_other_communitys_chat(app, fake):
         f"chatattach_log_{two.b.log}_{two.a.protected}",
     ):
         said[data] = _forge(two.a, data, chat_id=two.a.admin)
-    attached = ("now go to", "now keeps the record", "is now protected")
+    attached = ("now go to", "is now the log chat", "is now protected")
     taken = {d: t for d, t in said.items() if any(w in x for x in t for w in attached)}
     user = a.new_user(fake)
     a.settle(fake)

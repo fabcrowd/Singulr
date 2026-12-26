@@ -34,7 +34,7 @@ A chat whose admin never runs `/security` behaves as **balanced**. At every leve
 
 13. Build images: `docker compose -f docker-compose.yml -f docker-compose.prod.yml build`
 14. Start the stack: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
-15. Confirm containers are healthy: `docker compose ps` (app should listen on `0.0.0.0:8000`).
+15. Confirm containers are healthy: `docker compose -f docker-compose.yml -f docker-compose.prod.yml ps` (the app is published on `127.0.0.1:8000`, so only the host itself reaches it; other machines go through the proxy of step 20).
 
 ## Health checks
 
@@ -43,7 +43,7 @@ A chat whose admin never runs `/security` behaves as **balanced**. At every leve
 
 ### Check it is working
 
-`/health` returns HTTP 200 and `"status": "ok"` when all is well. HTTP 503 means the database or the bot is down, so the Docker healthcheck fails. A configuration mistake gives `"status": "degraded"` with HTTP 200. The start-up log (`docker compose logs app`) names the variable to fix.
+`/health` returns HTTP 200 and `"status": "ok"` when all is well. HTTP 503 means the database or the bot is down, so the Docker healthcheck fails. A configuration mistake gives `"status": "degraded"` with HTTP 200. The start-up log (`docker compose -f docker-compose.yml -f docker-compose.prod.yml logs app`) names the variable to fix.
 
 | Field | Meaning | When it is wrong |
 |-------|---------|------------------|
@@ -79,13 +79,19 @@ Logs never contain the bot token or verification-link tokens, and web access lin
 22. When `ADMIN_API_KEY` is set, list bans: `curl -s -H "X-Admin-Key: $ADMIN_API_KEY" http://localhost:8000/api/admin/bans`
 23. Requests without the header return HTTP 401; omitting `ADMIN_API_KEY` in `.env` disables the route (HTTP 503).
 
+**Appeals only you can answer.** A `/appeal` about your own ban, or about the ban of a community that no longer uses the bot, goes to no chat admin. The app logs a warning with the appeal's number, and posts a short notice in the alerts group of `CHANNEL_ID` when that chat has one. Both routes below take the header `X-Admin-Key`.
+
+- List appeals: `curl -s -H "X-Admin-Key: $ADMIN_API_KEY" http://localhost:8000/api/admin/appeals`
+- Lift a ban: `curl -s -X POST -H "X-Admin-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" -d '{"ban_id": 1}' http://localhost:8000/api/admin/unban` (use the `ban_id` of the appeal). It closes the appeal and tells the person; the answer says whether they could be told.
+- There is no route that refuses an appeal: leaving the ban in place is the refusal, and the person can ask again after 7 days.
+
 ## Telegram setup (multi-tenant onboarding — primary path)
 
 An install needs one chat. The admin must have started the bot in private once, so it can message them.
 
 24. Add the bot to the chat you want to protect, as an administrator with **Invite Users via Link** (some apps call it Add Users, a channel calls it Add Subscribers). In a group also turn on **Ban Users**. Giving a bot these rights in an ordinary group makes Telegram upgrade it to a supergroup with a new chat id; the bot moves its records to the new id and sends the admin a new invite link. Telegram sends join requests only to a bot that has the invite right, and the bot needs it to approve them. The bot never restricts or unmutes anyone, so it does not need Restrict Members for admissions. The bot messages whoever added it in private: tap **Protect this chat**. No env vars are required.
 25. The bot answers with the invite link (it already requires approval). Share it. Everyone who uses it is checked before they get in. Anything that needs a decision comes to the installing admin in private.
-26. Optional: add the bot to a staff group and pick **Alerts group** so decisions go there instead; add it to a **log group or channel** and pick **Log chat** to keep a record of every decision. Each attaches to one protected chat (a picker appears if you own several).
+26. Optional: add the bot to a staff group and pick **Alerts group** so decisions go there instead; add it to a **log group or channel** and pick **Log chat**. The log chat is not a list of every decision: the bot posts there who was let in straight after the check, name changes, who passed the check but could not be let in and any alert with nowhere else to go. Holds and admins' taps show on the alert cards, in your alerts group or in private with the bot. Refusals go to your alerts group, or to the log chat if you have none; `/held` lists who is waiting. Each attaches to one protected chat (a picker appears if you own several).
 27. Send `/setup` in private at any time to see each chat's status or get the invite link again; `/security` changes the level; `/held` lists everyone who is waiting for a decision; a banned person can send `/appeal` to the bot. Join with a spare account through the link to try the flow end to end.
 28. **Single-tenant env fallback:** `CHANNEL_ID`, `ADMIN_OPS_CHAT_ID`, and `LOG_CHANNEL_ID` in `.env` seed the first protected chat when set. Chats added through the bot never inherit these: they use their own alerts and log chats, or the installing admin's private chat. If Telegram upgrades a group named here to a supergroup, its id changes: the bot logs an error that names the variable and the new id, and you must set the new id in `.env`.
 
@@ -108,7 +114,7 @@ Shares ban intelligence across independent deployments via `BanRegistry.sol` on 
 
 ## Operations
 
-38. Tail logs: `docker compose logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
+38. Tail logs: `docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f app` — with `LOG_JSON=true`, lines are JSON access events from `singulr.access`.
 39. Rate limits: see step 8; excess returns HTTP 429.
 40. Database backups: snapshot the `singulr_pg` Docker volume or use `pg_dump` against the `db` service.
 41. Upgrades: pull latest code, rebuild (`docker compose ... build`), and `up -d` with the same compose files.

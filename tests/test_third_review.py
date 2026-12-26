@@ -509,8 +509,8 @@ async def test_held_shows_the_ten_oldest_with_buttons(db: AsyncSession, private:
 @pytest.mark.parametrize(
     ("chat_id", "user_id", "private", "reply"),
     [
-        (OPS_B, 4242, False, "Only channel administrators can use this action."),
-        (4242, 4242, True, "Only channel administrators can use this action."),
+        (OPS_B, 4242, False, "Only administrators can use this action."),
+        (4242, 4242, True, "Only administrators can use this action."),
         (-100777, ADMIN_B, False, "Send /held in the alerts chat or in a private chat with me."),
     ],
 )

@@ -49,6 +49,7 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
+from singulr.copy.chat import chat_word_of
 from singulr.copy.member import BANNED_DM, BANNED_IN_DM, BANNED_NO_CHAT_DM, CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import (
     DEVICE_MATCH_REASONS,
@@ -143,7 +144,7 @@ logger = logging.getLogger(__name__)
 
 # How long after asking to join a person can still get a link with /start.
 VERIFY_RECENT_DAYS = 7
-NOT_ADMIN_TEXT = "Only channel administrators can use this action."
+NOT_ADMIN_TEXT = "Only administrators can use this action."
 # Telegram lets a bot message a join requester for 5 minutes (ChatJoinRequest.user_chat_id).
 STALE_JOIN_SECONDS = 300
 # How long a channel's linked discussion group, or its having none, is trusted.
@@ -181,10 +182,14 @@ _WAITING_REASONS = {
     LINK_NOT_SENT: "I could not send this person a link.",
     LATE_REQUEST: "This person asked to join while I was not running.",
     UNDECIDED: "This person finished the check, but I could not carry out the result.",
-    NOT_REMOVED: "This person was refused, but their join request is still open.",
+    NOT_REMOVED: "This person was refused, but I could not ban them in Telegram.",
 }
 DECLINED_TEXT = "Declined. They can ask to join again and will get a link."
 NOT_WAITING_TEXT = "This person is no longer waiting. They can ask to join again."
+# For a person banned here: a new request is turned down, so no link is promised.
+_NEW_REQUEST_REFUSED = "They are banned here, so if they ask to join again I will turn the request down."
+BANNED_DECLINED_TEXT = f"Declined. {_NEW_REQUEST_REFUSED}"
+BANNED_NOT_WAITING_TEXT = f"Their join request is no longer open. {_NEW_REQUEST_REFUSED}"
 # Lower-case parts of the BadRequest texts that mean the join request is gone. The Bot API
 # documentation lists no error texts, so this one is not checked against Telegram.
 NO_JOIN_REQUEST_ERRORS = ("hide_requester_missing",)
@@ -211,6 +216,8 @@ async def _ban_history_for_fingerprint(
         rows = (
             await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
         ).all()
+        chat = await session.get(ChatRole, channel_id)
+    title = chat.title if chat else None
     own_ids = {channel_id, None, 0, *get_settings().trusted_channel_id_list}
     own = [ban for ban in rows if ban.channel_id in own_ids]
     others = [
@@ -219,7 +226,10 @@ async def _ban_history_for_fingerprint(
         if ban.channel_id not in own_ids and ban.shared and ban.status == BAN_STATUS_ACTIVE
     ]
     own.sort(key=lambda ban: (ban.banned_at, ban.id))
-    lines = [format_ban_history_list(own[-BAN_HISTORY_SHOWN:])] if own else []
+    lines = []
+    if own:
+        shown = own[-BAN_HISTORY_SHOWN:]
+        lines.append(format_ban_history_list(shown, channel_id=channel_id, title=title))
     if len(own) > BAN_HISTORY_SHOWN:
         lines.append(f"and {len(own) - BAN_HISTORY_SHOWN} more")
     if others:
@@ -228,6 +238,28 @@ async def _ban_history_for_fingerprint(
         noun = "community" if count == 1 else "communities"
         lines.append(f"Banned in {count} other {noun}: {categories}")
     return "\n".join(lines) or None
+
+
+async def _card_identity(user_id: int, channel_id: int) -> tuple[str | None, str | None]:
+    """Display name and username of the person, as their check in this chat stored them."""
+    try:
+        async with SessionLocal() as session:
+            row = (
+                await session.execute(
+                    select(Profile.display_name_snapshot, Profile.username_snapshot)
+                    .where(
+                        Profile.telegram_user_id == user_id,
+                        of_this_chat(Profile.channel_id, channel_id),
+                    )
+                    .order_by(Profile.id.desc())
+                    .limit(1)
+                )
+            ).first()
+    except SQLAlchemyError:
+        # The decision is carried out all the same; the card has the user id.
+        logger.exception("Could not read the name of user %s", user_id)
+        return None, None
+    return (row[0], row[1]) if row else (None, None)
 
 
 def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
@@ -239,7 +271,7 @@ def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
     return settings.channel_id, int(payload)
 
 
-def _rate_limit_text(retry_at: datetime | None) -> str:
+def _rate_limit_text(retry_at: datetime | None, word: str) -> str:
     """Plain-words reply for a user who has used up their verification links."""
     if retry_at is None:
         when = "Please try again later by sending /verify to me in a private chat"
@@ -255,7 +287,7 @@ def _rate_limit_text(retry_at: datetime | None) -> str:
         when = f"Send /verify to me in a private chat in about {' and '.join(parts)}"
     return (
         "You have requested too many verification links today. "
-        f"{when}, or contact the channel admin."
+        f"{when}, or contact the {word} admin."
     )
 
 
@@ -436,7 +468,8 @@ async def _send_verify_link(app: Application, message, user, channel_id: int) ->
         async with SessionLocal() as session:
             token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as exc:
-        await message.reply_text(_rate_limit_text(exc.retry_at))
+        word = await chat_word_of(app.bot, channel_id)
+        await message.reply_text(_rate_limit_text(exc.retry_at, word))
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
@@ -482,7 +515,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         ).all()
     options = [(row.chat_id, row.title or str(row.chat_id)) for row in rows]
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
-        options.insert(0, (settings.channel_id, "your channel"))
+        options.insert(0, (settings.channel_id, "your chat"))
     await ask_pending_setups(update.message, pending)
     if options:
         own = await _own_verification_chats(update.effective_user.id)
@@ -515,8 +548,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             ]
         )
         await update.message.reply_text(
-            "Which channel do you want to verify for?\n\n"
-            "Channel admin installing Singulr? Send /help for the install guide.",
+            "Which chat do you want to verify for?\n\n"
+            "Installing Singulr as an admin? Send /help for the install guide.",
             reply_markup=keyboard,
         )
         return
@@ -676,13 +709,15 @@ async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineK
 
         return await waiting_appeal_card(person, where)
     if person.kind == HELD:
-        who = f"{person.name}, held for {where}" if person.name else f"Held for {where}"
+        display_name, username = await _card_identity(person.user_id, person.channel_id)
         return build_alert_card(
             "PENDING_REVIEW",
             channel_id=person.channel_id,
             user_id=person.user_id,
-            reason=f"{who}. Waiting for your decision.",
+            reason=f"Held for {where}. Waiting for your decision.",
             include_details_button=True,
+            display_name=display_name,
+            username=username,
         )
     who = f"{person.name}, waiting for {where}" if person.name else f"Waiting for {where}"
     text = (
@@ -694,8 +729,8 @@ async def _waiting_card(app: Application, person: Waiting) -> tuple[str, InlineK
     if person.kind != NOT_REMOVED:
         let_in = InlineKeyboardButton("Let in without a check", callback_data=f"letin_{target}")
         rows.insert(0, [let_in])
-    elif not await _has_active_ban(person.user_id, person.channel_id):
-        # The denial's ban could not be stored: offer it again, so the decision is not lost.
+    else:
+        # The denial's ban could not be stored or carried out: offer it again.
         rows.insert(0, [InlineKeyboardButton("Ban", callback_data=f"deny_{target}")])
     return text, InlineKeyboardMarkup(rows)
 
@@ -956,9 +991,10 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as limit:
         try:
+            word = await chat_word_of(context.application.bot, channel_id)
             await context.application.bot.send_message(
                 chat_id=user.id,
-                text=_rate_limit_text(limit.retry_at),
+                text=_rate_limit_text(limit.retry_at, word),
             )
             await _record_joiner(channel_id, user, LINK_SENT)
         except Exception as exc:  # noqa: BLE001
@@ -1280,6 +1316,8 @@ async def _refuse_second_ban(query, app: Application, channel_id: int, user_id: 
         return False
     if await _member_status(app, channel_id, user_id) != ChatMemberStatus.BANNED:
         return False
+    # Banned by hand, perhaps, after the bot could not: nothing is left to decide.
+    await remove_waiting(channel_id, user_id)
     if query.message:
         await query.message.reply_text(f"Already done: user {user_id} is already banned.")
     return True
@@ -1327,7 +1365,7 @@ async def _admitted_since_held(
         return None
 
 
-async def _banned_here_text(user_id: int, channel_id: int) -> str:
+async def _banned_here_text(user_id: int, channel_id: int, status: str | None) -> str:
     """What would lift the ban: an unban in this chat's own list lifts only its own bans."""
     settings = get_settings()
     beyond = {0, *settings.trusted_channel_id_list} - {channel_id}
@@ -1347,9 +1385,17 @@ async def _banned_here_text(user_id: int, channel_id: int) -> str:
             "trusts. Unbanning them here does not lift that ban, so I cannot let them in. "
             "The person can send /appeal to me in a private chat to ask for it to be lifted."
         )
+    # An unknown status is taken to be on the list: the usual ban is in Telegram too.
+    if status is not None and status != ChatMemberStatus.BANNED:
+        return (
+            f"User {user_id} is banned here, but they are not in the chat's Removed users "
+            "list, so there is nothing to unban there. The person can send /appeal to me "
+            "in a private chat to ask for the ban to be lifted, then ask to join again."
+        )
+    # Their old request went with the ban, so a second tap on this card cannot work.
     return (
         f"User {user_id} is banned here. Unban them first in the chat's "
-        "Removed users list, then tap Approve again."
+        "Removed users list, then ask them to send a new join request."
     )
 
 
@@ -1404,7 +1450,8 @@ async def _decline(query, app: Application, channel_id: int, user_id: int) -> No
     except TelegramError as exc:
         if _request_is_gone(exc):
             await _mark_no_longer_waiting(channel_id, user_id)
-            answer = NOT_WAITING_TEXT
+            banned = await _has_active_ban(user_id, channel_id)
+            answer = BANNED_NOT_WAITING_TEXT if banned else NOT_WAITING_TEXT
         else:
             logger.warning("Could not decline %s in %s: %s", user_id, channel_id, exc)
             answer = (
@@ -1413,7 +1460,8 @@ async def _decline(query, app: Application, channel_id: int, user_id: int) -> No
             )
     else:
         await _mark_no_longer_waiting(channel_id, user_id)
-        answer = DECLINED_TEXT
+        banned = await _has_active_ban(user_id, channel_id)
+        answer = BANNED_DECLINED_TEXT if banned else DECLINED_TEXT
     if query.message:
         await query.message.reply_text(answer)
 
@@ -1436,7 +1484,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         status = await _member_status(context.application, channel_id, user_id)
         if status == ChatMemberStatus.BANNED or await _has_active_ban(user_id, channel_id):
             if query.message:
-                await query.message.reply_text(await _banned_here_text(user_id, channel_id))
+                await query.message.reply_text(await _banned_here_text(user_id, channel_id, status))
             return
         await _let_in(query, context.application, channel_id, user_id, status)
     elif data.startswith("letin_"):
@@ -1452,7 +1500,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         status = await _member_status(context.application, channel_id, user_id)
         if status == ChatMemberStatus.BANNED or await _has_active_ban(user_id, channel_id):
             if query.message:
-                await query.message.reply_text(await _banned_here_text(user_id, channel_id))
+                await query.message.reply_text(await _banned_here_text(user_id, channel_id, status))
             return
         await _let_in(query, context.application, channel_id, user_id, status)
     elif data.startswith("decline_"):
@@ -1470,7 +1518,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("deny_"))
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text("Only administrators can use this action.")
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
@@ -1514,14 +1562,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not removed:
             await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
         else:
-            await _confirm_to_admin(query, f"User {user_id} denied and banned from the channel.")
+            word = await chat_word_of(context.application.bot, channel_id)
+            await _confirm_to_admin(query, f"User {user_id} denied and banned from the {word}.")
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)
     elif data.startswith("details_"):
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("details_"))
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text("Only administrators can use this action.")
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
@@ -1655,7 +1704,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("ban_"))
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text("Only administrators can use this action.")
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
@@ -1953,7 +2002,7 @@ def build_bot_application() -> Application:
     app.add_handler(CallbackQueryHandler(on_chat_attach_callback, pattern=r"^chatattach_"))
     app.add_handler(CallbackQueryHandler(on_setup_remove_callback, pattern=r"^setup_rm_"))
     app.add_handler(CallbackQueryHandler(on_setup_link_callback, pattern=r"^setup_link_"))
-    app.add_handler(CallbackQueryHandler(on_setup_policy_callback, pattern=r"^setup_p"))
+    app.add_handler(CallbackQueryHandler(on_setup_policy_callback, pattern=r"^setup_(pv|ed)_"))
     app.add_handler(CallbackQueryHandler(on_verify_channel_callback, pattern=r"^verifych_"))
     app.add_handler(CallbackQueryHandler(on_reset_callback, pattern=r"^reset_"))
     app.add_handler(CallbackQueryHandler(on_callback))
@@ -2107,6 +2156,7 @@ async def apply_verification_decision(
             if not await is_own_ban(session, matched_ban_id, channel_id):
                 matched_ban_id = None
     ban_history = await _ban_history_for_fingerprint(fingerprint_hash, channel_id)
+    display_name, username = await _card_identity(telegram_user_id, channel_id)
     if decision in ("approve", "flag"):
         gone = False
         try:
@@ -2166,6 +2216,8 @@ async def apply_verification_decision(
                 risk_factors=risk_factors,
                 include_details_button=True,
                 ban_history=ban_history,
+                display_name=display_name,
+                username=username,
             )
     elif decision == "pending":
         await log_to_ops_channel(
@@ -2179,6 +2231,8 @@ async def apply_verification_decision(
             matched_ban_id=matched_ban_id,
             ban_history=ban_history,
             include_details_button=True,
+            display_name=display_name,
+            username=username,
         )
         await notify_user_result(app, telegram_user_id, approved=False, held=True)
     else:

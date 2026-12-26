@@ -178,7 +178,7 @@ def install(
 
     log = fake.create_chat("channel", f"{short} Audit", owner_id=admin)
     fake.set_bot(log, by_user_id=admin, rights=("can_post_messages",))
-    press_and_wait(fake, admin, f"chatsetup_log_{log}", "now keeps the record")
+    press_and_wait(fake, admin, f"chatsetup_log_{log}", "is now the log chat")
 
     if preset is not None:
         fake.send(admin, "/security")

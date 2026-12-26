@@ -195,7 +195,7 @@ async def test_log_after_alerts_says_alerts_moved(app_db, chats) -> None:
     told = await _tap(f"chatsetup_log_{STAFF}")
 
     assert told == [
-        "Staff now keeps the record for Alpha.\n\n"
+        "Staff is now the log chat for Alpha.\n\n"
         "Alerts for Alpha no longer go to Staff: they now come to you in private."
     ]
 
@@ -207,7 +207,7 @@ async def test_alerts_after_log_says_the_record_stopped(app_db, chats) -> None:
     told = await _tap(f"chatsetup_ops_{STAFF}")
 
     assert told == [
-        "Alerts for Alpha now go to Staff.\n\nStaff no longer keeps the record for Alpha."
+        "Alerts for Alpha now go to Staff.\n\nStaff is no longer the log chat for Alpha."
     ]
 
 
@@ -221,7 +221,7 @@ async def test_the_channel_pick_names_the_chat_that_loses_its_alerts(app_db, cha
     told = await _tap(f"chatattach_log_{STAFF}_{CHAT_B}")
 
     assert told == [
-        "Staff now keeps the record for Bravo.\n\n"
+        "Staff is now the log chat for Bravo.\n\n"
         "Alerts for Alpha no longer go to Staff: they now come to you in private."
     ]
 
@@ -236,7 +236,7 @@ async def test_alerts_that_still_reach_the_group_are_not_reported_lost(
 
     told = await _tap(f"chatsetup_log_{STAFF}")
 
-    assert told == ["Staff now keeps the record for Alpha."]
+    assert told == ["Staff is now the log chat for Alpha."]
 
 
 @pytest.mark.parametrize("first, then", [("ops", "log"), ("log", "ops")])

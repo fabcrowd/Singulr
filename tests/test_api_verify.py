@@ -401,7 +401,7 @@ async def test_submit_rejects_reused_token(
     assert second.status_code == 410
     detail = second.json()["detail"]
     assert detail["code"] == "link_used"
-    assert "channel_url" in detail
+    assert detail["channel_title"] == "the chat"
 
 
 @pytest.mark.asyncio
@@ -447,15 +447,20 @@ async def test_precheck_returns_410_for_expired_token(
     assert response.status_code == 410
     detail = response.json()["detail"]
     assert detail["code"] == "link_expired"
-    assert "channel_url" in detail
+    assert detail["channel_title"] == "the chat"
 
 
 @pytest.mark.asyncio
 async def test_precheck_returns_channel_context_for_used_token(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Used tokens return expired payload with channel title and deep link."""
+    """Used tokens return expired payload with channel title and, for a member, deep link."""
+    bot = MagicMock()
+    bot.bot.get_chat = AsyncMock(return_value=MagicMock(username=None))
+    bot.bot.get_chat_member = AsyncMock(return_value=MagicMock(status="member"))
+    monkeypatch.setattr("singulr.api.verify.get_application", lambda: bot)
     token = await create_token(
         db_session,
         telegram_user_id=226,

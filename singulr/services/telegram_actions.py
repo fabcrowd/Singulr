@@ -18,6 +18,7 @@ from telegram.ext import Application
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
+from singulr.copy.chat import chat_word, chat_word_of
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.outbound import Destination, retry_seconds, sender
@@ -149,10 +150,10 @@ async def notify_user_result(
     """Tell the user the verification outcome."""
     if approved:
         link = await channel_open_link(app, channel_id) if channel_id else None
+        word = await chat_word_of(app.bot, channel_id) if channel_id else "chat"
+        text = APPROVE_DM.format(chat=word)
         if link:
-            text = f'{escape(APPROVE_DM, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
-        else:
-            text = APPROVE_DM
+            text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open {word}</a>'
     elif held:
         text = PENDING_DM
     else:
@@ -183,14 +184,15 @@ async def notify_letting_in(
     Telegram lets a bot message a join requester only until the request is processed.
     """
     try:
-        title = (await app.bot.get_chat(channel_id)).title
+        chat = await app.bot.get_chat(channel_id)
+        title, word = chat.title, chat_word(getattr(chat, 'type', None))
     except Exception:  # noqa: BLE001 — the message is sent without the title
-        title = None
+        title, word = None, "chat"
     opening = ADMIN_APPROVED_DM if by_admin else PASSED_DM
     text = f"{opening} I am letting you {f'into {title}' if title else 'in'} now."
     link = await channel_open_link(app, channel_id) if with_link else None
     if link:
-        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
+        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open {word}</a>'
     try:
         await app.bot.send_message(
             chat_id=user_id, text=text, parse_mode="HTML" if link else None
@@ -277,7 +279,7 @@ _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "shared_fingerprint_ban_match": "Device model matches a banned user's",
     "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
-    "prior_blocks": "Prior cross-channel verification denials",
+    "prior_blocks": "Prior verification denials in other chats",
     "no_username": "Telegram account has no username",
     "no_profile_photo": "Telegram account has no profile photo",
 }
@@ -305,10 +307,10 @@ def _humanize_risk_factor(factor: str) -> str | None:
         parts = factor.split(":")
         if len(parts) == 3:
             category = parts[1].replace("_", " ")
-            return f"Banned on another channel: {category} ({parts[2]})"
+            return f"Banned in another chat: {category} ({parts[2]})"
     if factor.startswith("prior_blocks:"):
         raw = factor.split(":", 1)[1]
-        return f"Recently denied entry to other protected channels ({raw}×)"
+        return f"Recently denied entry to other protected chats ({raw}×)"
     if factor.startswith("automation_signal:"):
         parts = factor.split(":")
         if len(parts) == 3:
@@ -388,15 +390,27 @@ def _risk_score_from_factors(risk_factors: list[str]) -> float | None:
     return max(scores) if scores else None
 
 
+# The most of a person's name or username that a card shows.
+CARD_NAME_LENGTH = 64
+
+
 def format_elevated_risk_body(
     *,
     user_id: int,
     reason: str,
     risk_factors: list[str] | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Build admin log body for elevated-risk verification holds."""
     factors = risk_factors or []
-    lines = [
+    lines = []
+    # A name is the joiner's own text: kept to one line, so it cannot pose as one of the card's.
+    if display_name and (shown := " ".join(display_name.split())[:CARD_NAME_LENGTH]):
+        lines.append(f"Display name: {shown}")
+    if username:
+        lines.append(f"Username: @{username[:CARD_NAME_LENGTH]}")
+    lines += [
         f"User ID: {user_id}",
         f"Reason: {reason}",
     ]
@@ -420,12 +434,16 @@ def format_pending_review_body(
     risk_factors: list[str] | None = None,
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Build ops channel body for pending ban-evasion review."""
     body = format_elevated_risk_body(
         user_id=user_id,
         reason=reason,
         risk_factors=risk_factors,
+        display_name=display_name,
+        username=username,
     )
     if matched_ban_id is not None:
         body = f"{body}\nMatched ban ID: {matched_ban_id}"
@@ -490,6 +508,8 @@ def _build_log_body(
     ban_fingerprint: str | None,
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Resolve the message body for a log channel event."""
     if event_type == "ELEVATED_RISK" and user_id is not None:
@@ -497,6 +517,8 @@ def _build_log_body(
             user_id=user_id,
             reason=reason or "",
             risk_factors=risk_factors,
+            display_name=display_name,
+            username=username,
         )
     if event_type == "PENDING_REVIEW" and user_id is not None:
         return format_pending_review_body(
@@ -505,6 +527,8 @@ def _build_log_body(
             risk_factors=risk_factors,
             matched_ban_id=matched_ban_id,
             ban_history=ban_history,
+            display_name=display_name,
+            username=username,
         )
     if event_type in {"BAN_EVASION", "BLOCKED"} and user_id is not None:
         return format_ban_evasion_body(
@@ -737,6 +761,7 @@ async def alert_link_not_sent(app: Application, channel_id: int, user_id: int, b
         if last.delivered:
             await mark_announced(channel_id, [user_id])
         return
+    body = f"{body}\nYou can also send /held to me: it has buttons to let them in without a check or to decline."
     if last and last.repeats:
         body = f"{body}\nRequests since the last alert about them: {last.repeats}"
     current = _link_alerts[key] = _LinkAlert(now)
@@ -1177,6 +1202,8 @@ async def log_to_ops_channel(
     count_once: tuple | None = None,
     on_done: Callable[[int | None], Awaitable[None]] | None = None,
     appeal_id: int | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> asyncio.Future:
     """Queue a structured alert with optional Permit/Deny actions for the admins.
 
@@ -1204,6 +1231,8 @@ async def log_to_ops_channel(
         match_score=match_score,
         ban_fingerprint=ban_fingerprint,
         appeal_id=appeal_id,
+        display_name=display_name,
+        username=username,
     )
     return await send_to_admins(
         app,
@@ -1250,6 +1279,8 @@ def build_alert_card(
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
     appeal_id: int | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> tuple[str, InlineKeyboardMarkup | None]:
     """The text and buttons of one admin alert."""
     prefix = {
@@ -1276,6 +1307,8 @@ def build_alert_card(
         ban_fingerprint=ban_fingerprint,
         matched_ban_id=matched_ban_id,
         ban_history=ban_history,
+        display_name=display_name,
+        username=username,
     )
     message = f"{prefix}\n\n{message_body}"
     keyboard = None

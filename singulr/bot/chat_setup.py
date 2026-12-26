@@ -26,6 +26,7 @@ from singulr.bot.install_help import (
     send_share_link,
 )
 from singulr.config import Settings, get_settings
+from singulr.copy.chat import chat_word
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.services.chat_migration import current_chat_id, hold_question, release_question
 from singulr.services.markers import owe_link, owed_link_recipient, take_owed_link
@@ -60,6 +61,21 @@ _ROLE_SETTINGS_ATTR = {
     ROLE_OPS: "admin_ops_chat_id",
     ROLE_LOG: "log_channel_id",
 }
+
+# The log chat gets only part of what happens: each text that describes it says which.
+_LOG_POSTS = (
+    "who was let in straight after the check, name changes, who passed the check but "
+    "could not be let in and any alert with nowhere else to go"
+)
+_LOG_REST = (
+    "Holds and your taps show on the alert cards, in your alerts group or in private "
+    "with me. Refusals go to your alerts group, or to the log chat if you have none; "
+    "/held lists who is waiting"
+)
+_LOG_OPTION = (
+    "• A log chat: add me to a group or channel and tap Log chat. I post there "
+    f"{_LOG_POSTS}. {_LOG_REST}."
+)
 
 _JOINED_STATUSES = {"member", "administrator"}
 _DEPARTED_STATUSES = frozenset({"left", "kicked", "banned"})
@@ -102,7 +118,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
             "",
             "Optional, any time:",
             "• Alerts in a staff group: add me to that group and tap Alerts group.",
-            "• A record of every decision: add me to a group or channel and tap Log chat.",
+            _LOG_OPTION,
             "• /security changes how careful I am. It starts at Balanced.",
             "",
             "Commands: /setup, /security, /held, /help",
@@ -111,7 +127,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 
 
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
-_LOG_LINE = "📋 Log chat: I keep a record of every decision here"
+_LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}. {_LOG_REST}"
 # An admin who already protects one chat may want this one protected as well.
 _PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
 
@@ -593,7 +609,7 @@ async def user_can_remove_channel_install(
     return (
         False,
         f"Only a current administrator of {title} can remove it. "
-        "Re-join as admin if you left that channel.",
+        f"Re-join as admin if you left that {chat_word(channel.chat_type)}.",
     )
 
 
@@ -826,7 +842,7 @@ async def _owned_channels(session: AsyncSession, query, user_id: int) -> list[Ch
 
 
 _PROTECTED_STAYS_TEXT = (
-    "That chat is a protected channel. To change it, send /setup to me in private "
+    "That chat is a protected {word}. To change it, send /setup to me in private "
     "and tap Remove."
 )
 
@@ -887,7 +903,7 @@ async def _reply_now_protected(
             "",
             "Optional, any time:",
             "• Alerts in a staff group: add me to that group and tap Alerts group.",
-            "• A record of every decision: add me to a group or channel and tap Log chat.",
+            _LOG_OPTION,
             f"• /security changes how careful I am. It is now at {level}.",
         ]
     )
@@ -914,7 +930,7 @@ def _attached_text(role: str, channel: ChatRole, title: str) -> str:
     protected = channel.title or str(channel.chat_id)
     if role == ROLE_OPS:
         return f"Alerts for {protected} now go to {title}."
-    return f"{title} now keeps the record for {protected}."
+    return f"{title} is now the log chat for {protected}."
 
 
 async def _post_refusal(
@@ -928,7 +944,7 @@ async def _post_refusal(
     if role == ROLE_OPS:
         line = f"Alerts for {protected} will be posted here."
     else:
-        line = f"I will keep the record for {protected} here."
+        line = f"For {protected} I will post here {_LOG_POSTS}. {_LOG_REST}."
     try:
         await bot.send_message(chat_id=row.chat_id, text=line)
     except (BadRequest, Forbidden) as exc:
@@ -1001,7 +1017,7 @@ async def _given_up_note(
         channel = await session.get(ChatRole, channel_id)
     protected = (channel.title if channel else None) or str(channel_id)
     if role == ROLE_LOG:
-        return f"\n\n{title} no longer keeps the record for {protected}."
+        return f"\n\n{title} is no longer the log chat for {protected}."
     instead = "."
     if not now and channel and channel.assigned_by != user_id:
         instead = ": they now go to the admin who installed it, in private."
@@ -1053,7 +1069,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
 
         if row and row.role == ROLE_CHANNEL and role != ROLE_CHANNEL:
             if query.message:
-                await query.message.reply_text(_PROTECTED_STAYS_TEXT)
+                await query.message.reply_text(_PROTECTED_STAYS_TEXT.format(word=chat_word(row.chat_type)))
             return
 
         if role == "skip":
@@ -1095,7 +1111,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                     body = _tenant_status_text(row, *await _support_names(session, chat_id))
                     await session.commit()
                     await query.message.reply_text(
-                        f'"{title}" is already your protected channel.\n\n{body}'
+                        f'"{title}" is already your protected {chat_word(row.chat_type)}.\n\n{body}'
                     )
                 return
             given_up = _job_of(row)
@@ -1124,7 +1140,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
         if not channels:
             if query.message:
                 await query.message.reply_text(
-                    "Register your protected channel first — add me to the channel "
+                    "Register your protected chat first — add me to the group or channel "
                     "you want me to guard, then assign this chat again."
                 )
             return
@@ -1132,7 +1148,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             await session.commit()
             if query.message:
                 await query.message.reply_text(
-                    f'Which channel should "{title}" serve?',
+                    f'Which protected chat should "{title}" serve?',
                     reply_markup=_channel_pick_keyboard(role, chat_id, channels),
                 )
             return
@@ -1187,7 +1203,7 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             return
         if row.role == ROLE_CHANNEL:
             if query.message:
-                await query.message.reply_text(_PROTECTED_STAYS_TEXT)
+                await query.message.reply_text(_PROTECTED_STAYS_TEXT.format(word=chat_word(row.chat_type)))
             return
         title = row.title or str(chat_id)
         refusal = await _post_refusal(context.bot, role, row, channel, title)
@@ -1237,7 +1253,7 @@ async def format_setup_status(rows: list[ChatRole]) -> tuple[str, InlineKeyboard
     channels = [r for r in rows if r.role == ROLE_CHANNEL]
     if not channels:
         return (
-            "No channels configured yet.\n\n"
+            "No chats configured yet.\n\n"
             + admin_install_guide_text()
             + "\n\n"
             "Telegram bots cannot list chats they are already in, so after a "
@@ -1442,7 +1458,8 @@ async def on_setup_remove_callback(update: Update, context: ContextTypes.DEFAULT
         )
         if not allowed:
             await query.message.reply_text(
-                denial or "Only an administrator of that channel can remove it."
+                denial
+                or f"Only an administrator of that {chat_word(channel.chat_type)} can remove it."
             )
             return
         title = channel.title or str(channel_id)

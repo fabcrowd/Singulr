@@ -66,7 +66,11 @@ def test_join_request_to_member(chat_type, name, app, fake, web):
     audit = [m.text for m in fake.messages(community.log)]
     # A chat becomes the log chat only after one line was posted there.
     assert audit == [
-        f"I will keep the record for {community.title} here.",
+        f"For {community.title} I will post here who was let in straight after the check, "
+        "name changes, who passed the check but could not be let in and any alert with "
+        "nowhere else to go. Holds and your taps show on the alert cards, in your alerts "
+        "group or in private with me. Refusals go to your alerts group, or to the log chat "
+        "if you have none; /held lists who is waiting.",
         f"\u2705 VERIFIED\n\nUser {user} verified successfully.",
     ]
     # The invite, then the admitted DM, sent while Telegram still lets the bot write.
@@ -181,7 +185,7 @@ def test_expired_link(name, start_app, fake, web, row_name):
     assert a.open_link(page, old) == "expired"
     text = page.inner_text("#expired")
     assert community.title in text and "send /verify" in text, text
-    assert page.get_attribute("#channel-link", "href").startswith("https://t.me/")
+    assert not page.is_visible("#channel-link"), "an Open button for a chat they are not in"
     page.close()
     a.observe(row_name, f"expired page: {text!r}. The first join request is still pending, and "
               "a real Telegram client offers no second request while one is pending "
@@ -209,6 +213,10 @@ def test_reused_link(name, app, fake, web, row_name):
     assert not again.sent, "a used link let the page submit again"
     said = again.text.lower()
     assert "already used" in said and "send /verify" in said, again.text
+    reopened = context.new_page()
+    assert a.open_link(reopened, link) == "expired"
+    assert reopened.is_visible("#channel-link"), "a member lost the button that opens the chat"
+    reopened.close()
     assert len(a.dms(fake, user)) == sent, a.dms(fake, user)
     a.assert_outcome(community, user, "ADMIT", "after reusing the link")
     a.observe(row_name, f"an admitted member who reopens the link reads: {again.text!r}")

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telegram.error import TelegramError
 
 from singulr.api.security import require_admin_key
+from singulr.bot.chat_setup import get_registered_channel_ids
 from singulr.bot.runtime import get_application
 from singulr.config import get_settings
 from singulr.db import get_session
@@ -19,12 +20,14 @@ from singulr.models import AppealRecord, Ban
 from singulr.services.bans import lift_derived_refusals
 from singulr.services.blockchain import ChainClient
 from singulr.services.reinstatement import (
+    APPEAL_STATUS_APPROVED,
+    APPEAL_STATUS_PENDING,
     BAN_STATUS_ACTIVE,
     create_appeal,
     local_unban,
-    reinstatement_success_message,
 )
 from singulr.services.reverification import STATUS_REVERIFICATION_REQUIRED, require_reverification
+from singulr.services.waiting import forget_appeal
 
 logger = logging.getLogger(__name__)
 
@@ -91,18 +94,97 @@ async def unban_user(
     )
     if ban is None:
         raise HTTPException(status_code=404, detail="active_ban_not_found")
-    failed = await _lift_telegram_bans(session, ban.telegram_user_id, lifted_chats)
+    unbanned, failed = await _lift_telegram_bans(session, ban.telegram_user_id, lifted_chats)
     app = get_application()
     refused = await lift_derived_refusals(
         session, _chain, app.bot if app else None, active_ids
     )
+    closed = await _close_appeals(session, ban.telegram_user_id, unbanned)
+    not_told = await _tell_unbanned(session, ban.telegram_user_id, failed)
     return {
         "ok": True,
         "ban_id": ban.id,
         "status": ban.status,
-        "message": reinstatement_success_message(),
+        "message": f"Ban lifted. The person was {'not ' if not_told else ''}told.",
         "telegram_unban_failed": sorted({*failed, *refused}),
+        "appeals_closed": closed,
+        "person_told": not_told is None,
+        "person_not_told": not_told,
     }
+
+
+async def _close_appeals(
+    session: AsyncSession, user_id: int | None, unbanned: set[int]
+) -> list[int]:
+    """Approve the account's undecided appeals about bans that are no longer in force."""
+    if user_id is None:
+        return []
+    active = set(
+        await session.scalars(
+            select(Ban.id).where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+        )
+    )
+    # The chats whose admins got a card for an appeal.
+    protected = {*await get_registered_channel_ids(session), get_settings().channel_id}
+    closed: list[int] = []
+    for appeal in await session.scalars(
+        select(AppealRecord)
+        .where(
+            AppealRecord.telegram_user_id == user_id,
+            AppealRecord.status == APPEAL_STATUS_PENDING,
+        )
+        .order_by(AppealRecord.id)
+    ):
+        # One that names no ban may be about any of them.
+        if appeal.ban_id in active or (appeal.ban_id is None and active):
+            continue
+        ban = await session.get(Ban, appeal.ban_id) if appeal.ban_id else None
+        chat_id = ban.channel_id if ban else None
+        # Unban on the card is what lifts a Telegram ban that this unban did not.
+        if chat_id and chat_id in protected and chat_id not in unbanned:
+            continue
+        appeal.status = APPEAL_STATUS_APPROVED
+        closed.append(appeal.id)
+        if chat_id:
+            await forget_appeal(session, chat_id, user_id)
+    await session.commit()
+    return closed
+
+
+async def _tell_unbanned(
+    session: AsyncSession, user_id: int | None, failed: list[int]
+) -> str | None:
+    """Message the unbanned person; returns why they were not told, or None."""
+    if user_id is None:
+        return "the ban names no Telegram account"
+    other = await session.scalar(
+        select(Ban.id)
+        .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+        .limit(1)
+    )
+    # No connection is held while Telegram is called.
+    await session.commit()
+    app = get_application()
+    if app is None:
+        return "the bot is not running"
+    if other:
+        text = (
+            "A ban on your account was lifted, but another ban still applies, so you may "
+            "still be refused."
+        )
+    elif failed:
+        text = (
+            "Your ban was lifted, but I could not unban you in every chat yet, so you may "
+            "still be refused."
+        )
+    else:
+        text = "Your ban was lifted. Ask to join again to get a new link."
+    try:
+        await app.bot.send_message(chat_id=user_id, text=text)
+    except TelegramError as exc:
+        logger.warning("Could not notify user %s: %s", user_id, exc)
+        return str(exc)
+    return None
 
 
 async def _active_ban_ids(session: AsyncSession, body: UnbanBody) -> list[int]:
@@ -150,10 +232,13 @@ async def _chats_of_active_bans(session: AsyncSession, body: UnbanBody) -> set[i
 
 async def _lift_telegram_bans(
     session: AsyncSession, user_id: int | None, chats: set[int]
-) -> list[int]:
-    """Unban in each chat no remaining record keeps them out of; returns those that failed."""
+) -> tuple[set[int], list[int]]:
+    """Unban in each chat no remaining record keeps them out of.
+
+    Returns the chats where that was done and those where it failed.
+    """
     if user_id is None or not chats:
-        return []
+        return set(), []
     remaining = set(
         await session.scalars(
             select(Ban.channel_id).where(
@@ -164,8 +249,9 @@ async def _lift_telegram_bans(
     # No connection is held while Telegram is called.
     await session.commit()
     if remaining & {None, 0}:
-        return []
+        return set(), []
     app = get_application()
+    unbanned: set[int] = set()
     failed: list[int] = []
     for chat_id in sorted(chats - remaining):
         if app is None:
@@ -175,10 +261,11 @@ async def _lift_telegram_bans(
             await app.bot.unban_chat_member(
                 chat_id=chat_id, user_id=user_id, only_if_banned=True
             )
+            unbanned.add(chat_id)
         except TelegramError as exc:
             logger.warning("Could not unban %s in %s: %s", user_id, chat_id, exc)
             failed.append(chat_id)
-    return failed
+    return unbanned, failed
 
 
 @router.post("/appeals")

@@ -213,7 +213,7 @@ async def test_keep_ban(db: AsyncSession) -> None:
 @pytest.mark.parametrize(
     ("chat", "presser", "reply"),
     [
-        (CHANNEL_A, ADMIN_B, "Only channel administrators can use this action."),
+        (CHANNEL_A, ADMIN_B, "Only administrators can use this action."),
         (
             CHANNEL_B,
             ADMIN_B,

@@ -70,13 +70,13 @@ function showExpiredLink(detail) {
   } else {
     // The join request is still open, so Telegram offers no second one.
     $("expired-instructions").textContent =
-      `To get a new link for ${channelTitle || "the channel"}, send /verify to the bot that sent you this link, in a private chat.`;
+      `To get a new link for ${channelTitle || "the chat"}, send /verify to the bot that sent you this link, in a private chat.`;
   }
 
   const link = $("channel-link");
   if (channelUrl) {
     link.href = channelUrl;
-    link.textContent = channelTitle ? `Open ${channelTitle}` : "Open channel in Telegram";
+    link.textContent = channelTitle ? `Open ${channelTitle}` : "Open the chat in Telegram";
     link.classList.remove("hidden");
   } else {
     link.classList.add("hidden");
