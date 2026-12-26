@@ -390,15 +390,27 @@ def _risk_score_from_factors(risk_factors: list[str]) -> float | None:
     return max(scores) if scores else None
 
 
+# The most of a person's name or username that a card shows.
+CARD_NAME_LENGTH = 64
+
+
 def format_elevated_risk_body(
     *,
     user_id: int,
     reason: str,
     risk_factors: list[str] | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Build admin log body for elevated-risk verification holds."""
     factors = risk_factors or []
-    lines = [
+    lines = []
+    # A name is the joiner's own text: kept to one line, so it cannot pose as one of the card's.
+    if display_name and (shown := " ".join(display_name.split())[:CARD_NAME_LENGTH]):
+        lines.append(f"Display name: {shown}")
+    if username:
+        lines.append(f"Username: @{username[:CARD_NAME_LENGTH]}")
+    lines += [
         f"User ID: {user_id}",
         f"Reason: {reason}",
     ]
@@ -422,12 +434,16 @@ def format_pending_review_body(
     risk_factors: list[str] | None = None,
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Build ops channel body for pending ban-evasion review."""
     body = format_elevated_risk_body(
         user_id=user_id,
         reason=reason,
         risk_factors=risk_factors,
+        display_name=display_name,
+        username=username,
     )
     if matched_ban_id is not None:
         body = f"{body}\nMatched ban ID: {matched_ban_id}"
@@ -492,6 +508,8 @@ def _build_log_body(
     ban_fingerprint: str | None,
     matched_ban_id: int | None = None,
     ban_history: str | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Resolve the message body for a log channel event."""
     if event_type == "ELEVATED_RISK" and user_id is not None:
@@ -499,6 +517,8 @@ def _build_log_body(
             user_id=user_id,
             reason=reason or "",
             risk_factors=risk_factors,
+            display_name=display_name,
+            username=username,
         )
     if event_type == "PENDING_REVIEW" and user_id is not None:
         return format_pending_review_body(
@@ -507,6 +527,8 @@ def _build_log_body(
             risk_factors=risk_factors,
             matched_ban_id=matched_ban_id,
             ban_history=ban_history,
+            display_name=display_name,
+            username=username,
         )
     if event_type in {"BAN_EVASION", "BLOCKED"} and user_id is not None:
         return format_ban_evasion_body(
@@ -1180,6 +1202,8 @@ async def log_to_ops_channel(
     count_once: tuple | None = None,
     on_done: Callable[[int | None], Awaitable[None]] | None = None,
     appeal_id: int | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> asyncio.Future:
     """Queue a structured alert with optional Permit/Deny actions for the admins.
 
@@ -1207,6 +1231,8 @@ async def log_to_ops_channel(
         match_score=match_score,
         ban_fingerprint=ban_fingerprint,
         appeal_id=appeal_id,
+        display_name=display_name,
+        username=username,
     )
     return await send_to_admins(
         app,
@@ -1253,6 +1279,8 @@ def build_alert_card(
     match_score: float | None = None,
     ban_fingerprint: str | None = None,
     appeal_id: int | None = None,
+    display_name: str | None = None,
+    username: str | None = None,
 ) -> tuple[str, InlineKeyboardMarkup | None]:
     """The text and buttons of one admin alert."""
     prefix = {
@@ -1279,6 +1307,8 @@ def build_alert_card(
         ban_fingerprint=ban_fingerprint,
         matched_ban_id=matched_ban_id,
         ban_history=ban_history,
+        display_name=display_name,
+        username=username,
     )
     message = f"{prefix}\n\n{message_body}"
     keyboard = None
