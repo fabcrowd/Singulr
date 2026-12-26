@@ -739,6 +739,7 @@ async def alert_link_not_sent(app: Application, channel_id: int, user_id: int, b
         if last.delivered:
             await mark_announced(channel_id, [user_id])
         return
+    body = f"{body}\nYou can also send /held to me: it has buttons to let them in without a check or to decline."
     if last and last.repeats:
         body = f"{body}\nRequests since the last alert about them: {last.repeats}"
     current = _link_alerts[key] = _LinkAlert(now)

@@ -23,7 +23,14 @@ from singulr.bot.chat_setup import (
 from singulr.bot.handlers import on_callback, on_reset_callback, on_verify_channel_callback
 from singulr.bot.security_wizard import on_setup_policy_callback
 from singulr.services import telegram_actions
+from tests import test_dbg_r4_verifyflow as verifyflow
+from tests.test_dbg_r2_joinflow import CHAT, _ask_to_join
 from tests.test_dbg_r2_wizard import ADMIN, ALPHA, _Bot, bot  # noqa: F401
+from tests.verify_helpers import drain_alerts
+
+# The blocked joiner of round 4, with its database, settings and installed chat.
+file_db = verifyflow.file_db
+installed = verifyflow.installed
 
 PACKAGE = Path(__file__).resolve().parents[1] / "singulr"
 
@@ -203,3 +210,17 @@ def test_no_message_calls_a_protected_chat_a_channel_unasked() -> None:
         if re.search(r"(?i)\bchannels?\b|cross-channel", text):
             wrong.append((where, text))
     assert not wrong, wrong
+
+
+# --- the alert about a link that could not be sent ---
+
+
+@pytest.mark.asyncio
+async def test_the_link_not_sent_alert_says_where_to_act(installed: None) -> None:
+    app = verifyflow._blocked_app()
+
+    await _ask_to_join(app, CHAT)
+    await drain_alerts()
+
+    (card,) = verifyflow._cards(app)
+    assert "/held" in card
