@@ -1037,7 +1037,7 @@ async def check_known_bad(
                 and await _only_cleared_chain_entries(session, chain, fingerprint_hash, cleared)
             ):
                 outcomes.append(
-                    (foreign_decision, "Cross-channel network history requires review", None)
+                    (foreign_decision, "Network history from other chats requires review", None)
                 )
     except ChainUnavailableError:
         chain_down = True
@@ -1101,7 +1101,7 @@ async def check_known_bad(
                 outcomes.append(
                     (
                         foreign_decision,
-                        "Repeated ban-evasion attempts across protected channels",
+                        "Repeated ban-evasion attempts across protected chats",
                         None,
                     )
                 )

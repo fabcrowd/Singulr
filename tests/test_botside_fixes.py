@@ -255,7 +255,7 @@ async def test_admitted_dm_is_well_formed() -> None:
 
     message = _sent(app, USER)[0]
     _assert_deliverable(message)
-    assert '<a href="https://t.me/crypto_news">Open channel</a>' in message["text"]
+    assert '<a href="https://t.me/crypto_news">Open group</a>' in message["text"]
 
 
 @pytest.mark.asyncio

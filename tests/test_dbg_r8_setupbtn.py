@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ast
+import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from telegram import Update
@@ -19,6 +22,7 @@ from singulr.bot.chat_setup import (
 )
 from singulr.bot.handlers import on_callback, on_reset_callback, on_verify_channel_callback
 from singulr.bot.security_wizard import on_setup_policy_callback
+from singulr.services import telegram_actions
 from tests.test_dbg_r2_wizard import ADMIN, ALPHA, _Bot, bot  # noqa: F401
 
 PACKAGE = Path(__file__).resolve().parents[1] / "singulr"
@@ -131,3 +135,71 @@ async def test_a_dashboard_change_button_opens_its_question(
 
     assert bot.sent, "the tap was swallowed"
     assert bot.sent[-1][1].startswith(f"Change: {label}")
+
+
+# --- what the protected chat is called ---
+
+
+def _chat_app(chat_type: str) -> SimpleNamespace:
+    chat = SimpleNamespace(type=chat_type, title="Harbor Readers", username="harbor")
+    return SimpleNamespace(
+        bot=SimpleNamespace(get_chat=AsyncMock(return_value=chat), send_message=AsyncMock())
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("chat_type", "word"), [("supergroup", "group"), ("channel", "channel")])
+async def test_an_admitted_joiner_is_told_what_the_chat_is(chat_type: str, word: str) -> None:
+    app = _chat_app(chat_type)
+
+    await telegram_actions.notify_user_result(app, 5, approved=True, channel_id=ALPHA)
+    await telegram_actions.notify_letting_in(app, ALPHA, 5, with_link=True)
+
+    told = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
+    assert f"open the {word}." in told[0]
+    assert all(f">Open {word}</a>" in text for text in told), told
+
+
+# Words that name a channel as such, or a setting or table of that name.
+_CHANNEL_ON_PURPOSE = (
+    "group or channel",
+    "For a channel, remove me",
+    "a channel calls it",
+    "is a public channel",
+    "channel settings and make the channel private",
+    "Protected channel",
+)
+
+
+def _texts_in_the_code() -> list[tuple[str, str]]:
+    """Every written sentence of the package, without docstrings and log lines."""
+    found = []
+    for path in PACKAGE.rglob("*.py"):
+        if path.name in ("db.py", "config.py", "main.py", "chain_mapping.py"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        unsaid = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+                unsaid.add(node.value)
+            if isinstance(node, ast.Call) and ast.unparse(node.func).startswith("logger."):
+                unsaid.update(ast.walk(node))
+        found.extend(
+            (f"{path.name}:{node.lineno}", node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and node not in unsaid
+            and isinstance(node.value, str)
+            and " " in node.value
+        )
+    return found
+
+
+def test_no_message_calls_a_protected_chat_a_channel_unasked() -> None:
+    wrong = []
+    for where, text in _texts_in_the_code():
+        for phrase in _CHANNEL_ON_PURPOSE:
+            text = text.replace(phrase, "")
+        if re.search(r"(?i)\bchannels?\b|cross-channel", text):
+            wrong.append((where, text))
+    assert not wrong, wrong

@@ -26,6 +26,7 @@ from singulr.bot.install_help import (
     send_share_link,
 )
 from singulr.config import Settings, get_settings
+from singulr.copy.chat import chat_word
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.services.chat_migration import current_chat_id, hold_question, release_question
 from singulr.services.markers import owe_link, owed_link_recipient, take_owed_link
@@ -593,7 +594,7 @@ async def user_can_remove_channel_install(
     return (
         False,
         f"Only a current administrator of {title} can remove it. "
-        "Re-join as admin if you left that channel.",
+        f"Re-join as admin if you left that {chat_word(channel.chat_type)}.",
     )
 
 
@@ -826,7 +827,7 @@ async def _owned_channels(session: AsyncSession, query, user_id: int) -> list[Ch
 
 
 _PROTECTED_STAYS_TEXT = (
-    "That chat is a protected channel. To change it, send /setup to me in private "
+    "That chat is a protected {word}. To change it, send /setup to me in private "
     "and tap Remove."
 )
 
@@ -1053,7 +1054,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
 
         if row and row.role == ROLE_CHANNEL and role != ROLE_CHANNEL:
             if query.message:
-                await query.message.reply_text(_PROTECTED_STAYS_TEXT)
+                await query.message.reply_text(_PROTECTED_STAYS_TEXT.format(word=chat_word(row.chat_type)))
             return
 
         if role == "skip":
@@ -1095,7 +1096,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
                     body = _tenant_status_text(row, *await _support_names(session, chat_id))
                     await session.commit()
                     await query.message.reply_text(
-                        f'"{title}" is already your protected channel.\n\n{body}'
+                        f'"{title}" is already your protected {chat_word(row.chat_type)}.\n\n{body}'
                     )
                 return
             given_up = _job_of(row)
@@ -1124,7 +1125,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
         if not channels:
             if query.message:
                 await query.message.reply_text(
-                    "Register your protected channel first — add me to the channel "
+                    "Register your protected chat first — add me to the group or channel "
                     "you want me to guard, then assign this chat again."
                 )
             return
@@ -1132,7 +1133,7 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             await session.commit()
             if query.message:
                 await query.message.reply_text(
-                    f'Which channel should "{title}" serve?',
+                    f'Which protected chat should "{title}" serve?',
                     reply_markup=_channel_pick_keyboard(role, chat_id, channels),
                 )
             return
@@ -1187,7 +1188,7 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             return
         if row.role == ROLE_CHANNEL:
             if query.message:
-                await query.message.reply_text(_PROTECTED_STAYS_TEXT)
+                await query.message.reply_text(_PROTECTED_STAYS_TEXT.format(word=chat_word(row.chat_type)))
             return
         title = row.title or str(chat_id)
         refusal = await _post_refusal(context.bot, role, row, channel, title)
@@ -1237,7 +1238,7 @@ async def format_setup_status(rows: list[ChatRole]) -> tuple[str, InlineKeyboard
     channels = [r for r in rows if r.role == ROLE_CHANNEL]
     if not channels:
         return (
-            "No channels configured yet.\n\n"
+            "No chats configured yet.\n\n"
             + admin_install_guide_text()
             + "\n\n"
             "Telegram bots cannot list chats they are already in, so after a "
@@ -1442,7 +1443,8 @@ async def on_setup_remove_callback(update: Update, context: ContextTypes.DEFAULT
         )
         if not allowed:
             await query.message.reply_text(
-                denial or "Only an administrator of that channel can remove it."
+                denial
+                or f"Only an administrator of that {chat_word(channel.chat_type)} can remove it."
             )
             return
         title = channel.title or str(channel_id)

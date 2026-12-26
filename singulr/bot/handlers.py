@@ -49,6 +49,7 @@ from singulr.bot.ban_flow import (
 )
 from singulr.config import get_settings
 from singulr.db import SessionLocal
+from singulr.copy.chat import chat_word_of
 from singulr.copy.member import BANNED_DM, BANNED_IN_DM, BANNED_NO_CHAT_DM, CHAT_UNAVAILABLE_DM
 from singulr.domain.ban_taxonomy import (
     DEVICE_MATCH_REASONS,
@@ -143,7 +144,7 @@ logger = logging.getLogger(__name__)
 
 # How long after asking to join a person can still get a link with /start.
 VERIFY_RECENT_DAYS = 7
-NOT_ADMIN_TEXT = "Only channel administrators can use this action."
+NOT_ADMIN_TEXT = "Only administrators can use this action."
 # Telegram lets a bot message a join requester for 5 minutes (ChatJoinRequest.user_chat_id).
 STALE_JOIN_SECONDS = 300
 # How long a channel's linked discussion group, or its having none, is trusted.
@@ -239,7 +240,7 @@ def _parse_channel_user_callback(payload: str) -> tuple[int, int]:
     return settings.channel_id, int(payload)
 
 
-def _rate_limit_text(retry_at: datetime | None) -> str:
+def _rate_limit_text(retry_at: datetime | None, word: str) -> str:
     """Plain-words reply for a user who has used up their verification links."""
     if retry_at is None:
         when = "Please try again later by sending /verify to me in a private chat"
@@ -255,7 +256,7 @@ def _rate_limit_text(retry_at: datetime | None) -> str:
         when = f"Send /verify to me in a private chat in about {' and '.join(parts)}"
     return (
         "You have requested too many verification links today. "
-        f"{when}, or contact the channel admin."
+        f"{when}, or contact the {word} admin."
     )
 
 
@@ -436,7 +437,8 @@ async def _send_verify_link(app: Application, message, user, channel_id: int) ->
         async with SessionLocal() as session:
             token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as exc:
-        await message.reply_text(_rate_limit_text(exc.retry_at))
+        word = await chat_word_of(app.bot, channel_id)
+        await message.reply_text(_rate_limit_text(exc.retry_at, word))
         return
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     await message.reply_text(f"Tap to verify:\n{url}")
@@ -482,7 +484,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         ).all()
     options = [(row.chat_id, row.title or str(row.chat_id)) for row in rows]
     if settings.channel_id and settings.channel_id not in [cid for cid, _ in options]:
-        options.insert(0, (settings.channel_id, "your channel"))
+        options.insert(0, (settings.channel_id, "your chat"))
     await ask_pending_setups(update.message, pending)
     if options:
         own = await _own_verification_chats(update.effective_user.id)
@@ -515,8 +517,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             ]
         )
         await update.message.reply_text(
-            "Which channel do you want to verify for?\n\n"
-            "Channel admin installing Singulr? Send /help for the install guide.",
+            "Which chat do you want to verify for?\n\n"
+            "Installing Singulr as an admin? Send /help for the install guide.",
             reply_markup=keyboard,
         )
         return
@@ -956,9 +958,10 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             token = await create_token(session, user.id, channel_id, **facts)
     except TokenRateLimitError as limit:
         try:
+            word = await chat_word_of(context.application.bot, channel_id)
             await context.application.bot.send_message(
                 chat_id=user.id,
-                text=_rate_limit_text(limit.retry_at),
+                text=_rate_limit_text(limit.retry_at, word),
             )
             await _record_joiner(channel_id, user, LINK_SENT)
         except Exception as exc:  # noqa: BLE001
@@ -1470,7 +1473,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("deny_"))
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text("Only administrators can use this action.")
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
@@ -1514,14 +1517,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not removed:
             await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
         else:
-            await _confirm_to_admin(query, f"User {user_id} denied and banned from the channel.")
+            word = await chat_word_of(context.application.bot, channel_id)
+            await _confirm_to_admin(query, f"User {user_id} denied and banned from the {word}.")
         async with SessionLocal() as session:
             await notify_linked_accounts(context.application, session, channel_id, user_id)
     elif data.startswith("details_"):
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("details_"))
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text("Only administrators can use this action.")
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
@@ -1655,7 +1659,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         channel_id, user_id = _parse_channel_user_callback(data.removeprefix("ban_"))
         if not await _require_ops_admin(query, channel_id):
             if query.message:
-                await query.message.reply_text("Only channel administrators can use this action.")
+                await query.message.reply_text("Only administrators can use this action.")
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return

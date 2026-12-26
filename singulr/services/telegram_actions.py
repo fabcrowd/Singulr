@@ -18,6 +18,7 @@ from telegram.ext import Application
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
+from singulr.copy.chat import chat_word, chat_word_of
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.outbound import Destination, retry_seconds, sender
@@ -149,10 +150,10 @@ async def notify_user_result(
     """Tell the user the verification outcome."""
     if approved:
         link = await channel_open_link(app, channel_id) if channel_id else None
+        word = await chat_word_of(app.bot, channel_id) if channel_id else "chat"
+        text = APPROVE_DM.format(chat=word)
         if link:
-            text = f'{escape(APPROVE_DM, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
-        else:
-            text = APPROVE_DM
+            text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open {word}</a>'
     elif held:
         text = PENDING_DM
     else:
@@ -183,14 +184,15 @@ async def notify_letting_in(
     Telegram lets a bot message a join requester only until the request is processed.
     """
     try:
-        title = (await app.bot.get_chat(channel_id)).title
+        chat = await app.bot.get_chat(channel_id)
+        title, word = chat.title, chat_word(getattr(chat, 'type', None))
     except Exception:  # noqa: BLE001 — the message is sent without the title
-        title = None
+        title, word = None, "chat"
     opening = ADMIN_APPROVED_DM if by_admin else PASSED_DM
     text = f"{opening} I am letting you {f'into {title}' if title else 'in'} now."
     link = await channel_open_link(app, channel_id) if with_link else None
     if link:
-        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open channel</a>'
+        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open {word}</a>'
     try:
         await app.bot.send_message(
             chat_id=user_id, text=text, parse_mode="HTML" if link else None
@@ -277,7 +279,7 @@ _EVASION_SIGNAL_LABELS: dict[str, str] = {
     "shared_fingerprint_ban_match": "Device model matches a banned user's",
     "rhythm_ranks_linked_ban": "Typing rhythm is closest to a linked banned user",
     "ip_velocity": "Multiple Telegram accounts recently verified from this IP",
-    "prior_blocks": "Prior cross-channel verification denials",
+    "prior_blocks": "Prior verification denials in other chats",
     "no_username": "Telegram account has no username",
     "no_profile_photo": "Telegram account has no profile photo",
 }
@@ -305,10 +307,10 @@ def _humanize_risk_factor(factor: str) -> str | None:
         parts = factor.split(":")
         if len(parts) == 3:
             category = parts[1].replace("_", " ")
-            return f"Banned on another channel: {category} ({parts[2]})"
+            return f"Banned in another chat: {category} ({parts[2]})"
     if factor.startswith("prior_blocks:"):
         raw = factor.split(":", 1)[1]
-        return f"Recently denied entry to other protected channels ({raw}×)"
+        return f"Recently denied entry to other protected chats ({raw}×)"
     if factor.startswith("automation_signal:"):
         parts = factor.split(":")
         if len(parts) == 3:

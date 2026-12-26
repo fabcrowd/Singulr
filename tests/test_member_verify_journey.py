@@ -56,7 +56,7 @@ async def test_approve_sends_channel_link_dm(monkeypatch: pytest.MonkeyPatch) ->
 
     link.assert_awaited_once_with(app, 42)
     [told] = [c.kwargs for c in app.bot.send_message.await_args_list if c.kwargs["chat_id"] == 501]
-    assert '<a href="https://t.me/testchannel">Open channel</a>' in told["text"]
+    assert '<a href="https://t.me/testchannel">Open chat</a>' in told["text"]
     notify.assert_not_awaited()
 
 

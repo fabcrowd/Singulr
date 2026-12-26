@@ -553,7 +553,7 @@ async def test_reclick_protected_channel_shows_status_not_reregister(session_fac
     await on_chat_setup_callback(update, context)
 
     text = update.callback_query.message.reply_text.await_args.args[0]
-    assert "already your protected channel" in text
+    assert "already your protected chat" in text
     assert "registered as your protected channel" not in text
     assert "Log chat" in text or "Log:" in text
 
@@ -669,7 +669,7 @@ async def test_ops_assignment_without_channel_asks_to_register_first(session_fac
     await on_chat_setup_callback(update, context)
 
     text = update.callback_query.message.reply_text.await_args.args[0]
-    assert "protected channel first" in text
+    assert "protected chat first" in text
     async with session_factory() as session:
         row = await session.get(ChatRole, -20)
     assert row.role == ROLE_PENDING
@@ -986,7 +986,7 @@ async def test_setup_status_empty_explains_rediscovery() -> None:
     from singulr.bot.chat_setup import format_setup_status
 
     text, keyboard = await format_setup_status([])
-    assert "No channels configured yet" in text
+    assert "No chats configured yet" in text
     assert "@mention" in text
     assert "cannot list chats" in text
     assert keyboard is None

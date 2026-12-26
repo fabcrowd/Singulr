@@ -10,7 +10,7 @@ UNDER_REVIEW_BODY = (
 PENDING_DM = (
     "Verification under review — once completed, you will receive a notification in Telegram DMs."
 )
-APPROVE_DM = "You're in! Tap below to open the channel."
+APPROVE_DM = "You're in! Tap below to open the {chat}."
 # Sent before a join request is approved, so they promise nothing.
 PASSED_DM = "You passed the check."
 ADMIN_APPROVED_DM = "An admin approved your request."

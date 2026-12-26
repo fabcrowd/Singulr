@@ -13,6 +13,7 @@ from telegram.ext import ContextTypes
 
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.chat_setup import ROLE_CHANNEL, _user_administers_chat, user_can_remove_channel_install
+from singulr.copy.chat import chat_word
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
 
@@ -69,7 +70,7 @@ def _reset_warning_text(channels: list[ChatRole]) -> str:
     """Warning copy before clearing installs."""
     names = "\n".join(f"• {ch.title or ch.chat_id}" for ch in channels)
     return (
-        "⚠️ Reset Singulr for ALL of your channels?\n\n"
+        "⚠️ Reset Singulr for ALL of your chats?\n\n"
         f"This will remove Singulr configuration for:\n{names}\n\n"
         "What happens:\n"
         "• I will delete your install settings and try to leave each linked chat\n"
@@ -108,7 +109,7 @@ def _reset_complete_text(
         lines.extend(f"• {name}" for name in manual)
         lines.append("")
     if channels:
-        lines.append("To use Singulr again, add me to a channel and send /setup in DM.")
+        lines.append("To use Singulr again, add me to a group or channel and send /setup in DM.")
     return "\n".join(lines).rstrip()
 
 
@@ -137,7 +138,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "• /cancel — exit the /security wizard\n"
         "• /help — show this message again\n"
         "• /appeal — banned by mistake? Ask the admins to look again\n"
-        "• /start — member verification link (after a channel is installed)"
+        "• /start — member verification link (after a chat is installed)"
     )
 
 
@@ -154,7 +155,7 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     channels = await _owned_protected_channels(context.bot, user.id)
     if not channels:
         await message.reply_text(
-            "You don't have any Singulr channel installs to reset.\n\n"
+            "You don't have any Singulr chat installs to reset.\n\n"
             "If you only added me to a log or admin group, remove me manually from "
             "that chat's administrator list."
         )
@@ -173,10 +174,10 @@ async def clear_single_tenant(
     async with SessionLocal() as session:
         channel = await session.get(ChatRole, channel_id)
     if not channel or channel.role != ROLE_CHANNEL:
-        return None, [], [], "That protected channel install was not found."
+        return None, [], [], "That protected chat install was not found."
     allowed, denial = await user_can_remove_channel_install(bot, user_id, channel)
     if not allowed:
-        return None, [], [], denial or "Only an administrator of that channel can remove its install."
+        return None, [], [], denial or f"Only an administrator of that {chat_word(channel.chat_type)} can remove its install."
 
     rows = await _collect_tenant_rows(user_id, [channel_id])
     chat_ids = {row.chat_id for row in rows}

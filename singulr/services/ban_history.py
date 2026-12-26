@@ -17,7 +17,7 @@ def format_ban_history_list(bans: list[Ban]) -> str:
         date_label = banned_at.date().isoformat() if banned_at else "unknown date"
         reason = ban.reason.strip() or ban.category
         status_note = f" [{ban.status}]" if ban.status != "active" else ""
-        origin = f" in channel {ban.channel_id}" if ban.channel_id else ""
+        origin = f" in chat {ban.channel_id}" if ban.channel_id else ""
         identity_parts = [
             f"@{ban.username_snapshot}" if ban.username_snapshot else None,
             ban.display_name_snapshot,

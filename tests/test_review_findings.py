@@ -712,7 +712,7 @@ async def test_forged_ban_step_for_another_community_is_refused(db: AsyncSession
     ):
         update, context = _query(data, ADMIN_A, app)
         await handlers.on_callback(update, context)
-        assert _replies(update) == ["Only channel administrators can use this action."]
+        assert _replies(update) == ["Only administrators can use this action."]
     assert await _bans(db) == []
 
 
