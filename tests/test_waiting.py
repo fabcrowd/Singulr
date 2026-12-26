@@ -23,6 +23,7 @@ from singulr.models import ChatRole, MessageLog, Profile, WaitingPerson
 from singulr.services import outbound, retention, telegram_actions, waiting
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.identity import is_known_in_chat
+from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.outbound import Destination, sender
 from singulr.services.watcher import ALERT_MARK
 from tests import telegram_fake as fake
@@ -658,7 +659,7 @@ async def test_the_primary_chat_is_never_guessed(
 @pytest.mark.parametrize(
     ("features", "known"),
     [
-        ({telegram_actions.PRIVATE_CARD_MARK: "1"}, False),
+        ({PRIVATE_CARD_MARK: "1"}, False),
         ({ALERT_MARK: "5"}, False),
         ({"avg_word_len": 4.0}, True),
     ],

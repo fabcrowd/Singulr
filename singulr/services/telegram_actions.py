@@ -7,7 +7,6 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from functools import partial
 from html import escape
 
@@ -20,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from singulr.config import get_settings
 from singulr.copy.chat import chat_word, chat_word_of
 from singulr.domain.ban_taxonomy import BanCategory
-from singulr.services.markers import PRIVATE_CARD_MARK
 from singulr.services.outbound import Destination, retry_seconds, sender
 from singulr.services.waiting import mark_announced
 from singulr.services.identity import (
@@ -965,39 +963,6 @@ async def _installer_of(channel_id: int) -> tuple[int | None, str]:
     return row.assigned_by, row.title or str(channel_id)
 
 
-async def _remember_private_recipient(channel_id: int, user_id: int) -> None:
-    """Lets this admin use /held in private. Never fails the alert that was just sent."""
-    from sqlalchemy import select
-
-    from singulr.db import SessionLocal
-    from singulr.models import MessageLog
-
-    try:
-        async with SessionLocal() as session:
-            row = await session.scalar(
-                select(MessageLog)
-                .where(
-                    MessageLog.telegram_user_id == user_id,
-                    MessageLog.channel_id == channel_id,
-                    MessageLog.message_features[PRIVATE_CARD_MARK].as_string().is_not(None),
-                )
-                .limit(1)
-            )
-            if row is None:
-                session.add(
-                    MessageLog(
-                        telegram_user_id=user_id,
-                        channel_id=channel_id,
-                        message_features={PRIVATE_CARD_MARK: "1"},
-                    )
-                )
-            else:
-                row.timestamp = datetime.now(UTC)
-            await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not record that %s got a private alert: %s", user_id, exc)
-
-
 async def send_to_admins(
     app: Application,
     channel_id: int,
@@ -1056,11 +1021,6 @@ async def _admin_route(
     installer, title = await _installer_of(channel_id) if dm_installer else (None, "")
     log_chat = await resolve_log_chat_id(channel_id)
 
-    async def _send_private(admin: int, note: str) -> None:
-        await send(admin, note)
-        if admin != installer:
-            await _remember_private_recipient(channel_id, admin)
-
     async def route() -> AsyncIterator[Destination]:
         if ops_chat:
             yield Destination(ops_chat, partial(send, ops_chat, ""))
@@ -1080,7 +1040,7 @@ async def _admin_route(
                 if informational:
                     _private_sent.setdefault(channel_id, []).append(slot)
                 async for admin in _private_recipients(app, channel_id, installer):
-                    yield Destination(admin, partial(_send_private, admin, note))
+                    yield Destination(admin, partial(send, admin, note))
                 if informational and slot in _private_sent.get(channel_id, []):
                     _private_sent[channel_id].remove(slot)
         if log_chat and log_chat != ops_chat:
