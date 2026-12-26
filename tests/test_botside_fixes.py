@@ -103,6 +103,8 @@ def _admin_callback(data: str) -> MagicMock:
     query = MagicMock(data=data)
     query.answer = AsyncMock()
     query.from_user.id = 1
+    query.from_user.first_name = "Ada"
+    query.from_user.last_name = query.from_user.username = None
     query.get_bot.return_value.get_chat_member = AsyncMock(
         return_value=MagicMock(status="administrator")
     )

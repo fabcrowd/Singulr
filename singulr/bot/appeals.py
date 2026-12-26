@@ -20,6 +20,8 @@ from singulr.bot.handlers import (
     _full_name,
     _person,
     _require_ops_admin,
+    log_decision,
+    log_lifted_refusals,
     no_record_text,
 )
 from singulr.config import get_settings
@@ -46,6 +48,7 @@ from singulr.services.reinstatement import (
 from singulr.services.telegram_actions import (
     alert_failed_unbans,
     build_alert_card,
+    decision_line,
     get_channel_title,
     log_to_ops_channel,
     resolve_admin_ops_chat_id,
@@ -263,6 +266,13 @@ async def appeal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 user_id=user.id,
                 appeal_id=appeal.id,
                 body=_card_body(_person(user), user.id, title, bans[0]),
+                log_line=decision_line(
+                    "✋ Appeal opened",
+                    user.id,
+                    _full_name(user),
+                    user.username,
+                    "They ask for their ban to be lifted.",
+                ),
             )
             await message.reply_text(
                 f"Your request was sent to the admins of {title}. You will hear from me "
@@ -295,7 +305,12 @@ async def _decide_all(
 
 
 async def _lift_refusals(
-    app, session: AsyncSession, chain: ChainClient, user_id: int, lifted_in: int
+    app,
+    session: AsyncSession,
+    chain: ChainClient,
+    user_id: int,
+    lifted_in: int,
+    lifted: list[tuple[int, int]],
 ) -> None:
     """Lift what other chats recorded only because they refused the account for a trusted ban."""
     trusted = get_settings().trusted_channel_id_list
@@ -321,6 +336,7 @@ async def _lift_refusals(
                 await local_unban(session, chain, ban_id=ban.id)
         await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
         await session.commit()
+        lifted.append((channel_id, user_id))
 
 
 async def _who_still_bans(session: AsyncSession, ban: Ban) -> tuple[str, str]:
@@ -386,6 +402,9 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 return
             await _decide_all(session, user_id, channel_id, APPEAL_STATUS_DENIED)
             await session.commit()
+            await log_decision(
+                app, channel_id, user_id, "✋ Ban kept by {admin} on appeal", admin=query.from_user
+            )
             await _tell(app, user_id, KEPT_TEXT)
             await _close_card(query, f"Ban kept by {_person(query.from_user)}.")
             return
@@ -414,9 +433,10 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         await _decide_all(session, user_id, channel_id, APPEAL_STATUS_APPROVED)
         await session.commit()
-        await _lift_refusals(app, session, chain, user_id, channel_id)
+        refusals: list[tuple[int, int]] = []
+        await _lift_refusals(app, session, chain, user_id, channel_id, refusals)
         failed = await lift_derived_refusals(
-            session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]]
+            session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]], refusals
         )
         other = await ban_beyond_this_chat(
             session,
@@ -427,6 +447,15 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         still = await _who_still_bans(session, other) if other else None
         await session.commit()
+    await log_decision(
+        app,
+        channel_id,
+        user_id,
+        "✅ Unbanned by {admin} on appeal",
+        f"This chat's record was removed, but {still[0]} still applies." if still else "",
+        admin=query.from_user,
+    )
+    await log_lifted_refusals(app, refusals)
     await alert_failed_unbans(app, failed)
     admin = _person(query.from_user)
     if still is None:

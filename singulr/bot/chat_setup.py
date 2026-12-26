@@ -62,19 +62,15 @@ _ROLE_SETTINGS_ATTR = {
     ROLE_LOG: "log_channel_id",
 }
 
-# The log chat gets only part of what happens: each text that describes it says which.
+# Each text that describes the log chat says what is posted there.
 _LOG_POSTS = (
-    "who was let in straight after the check, name changes, who passed the check but "
-    "could not be let in and any alert with nowhere else to go"
-)
-_LOG_REST = (
-    "Holds and your taps show on the alert cards, in your alerts group or in private "
-    "with me. Refusals go to your alerts group, or to the log chat if you have none; "
-    "/held lists who is waiting"
+    "a record of every decision: one line each time someone is let in, held, refused, "
+    "approved, declined, banned or unbanned, an appeal is opened or answered, a join request "
+    "is closed after 14 days or a name changes"
 )
 _LOG_OPTION = (
     "• A log chat: add me to a group or channel and tap Log chat. I post there "
-    f"{_LOG_POSTS}. {_LOG_REST}."
+    f"{_LOG_POSTS}."
 )
 
 _JOINED_STATUSES = {"member", "administrator"}
@@ -127,7 +123,7 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 
 
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
-_LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}. {_LOG_REST}"
+_LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}"
 # An admin who already protects one chat may want this one protected as well.
 _PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
 
@@ -978,7 +974,7 @@ async def _post_refusal(
     if role == ROLE_OPS:
         line = f"Alerts for {protected} will be posted here."
     else:
-        line = f"For {protected} I will post here {_LOG_POSTS}. {_LOG_REST}."
+        line = f"For {protected} I will post here {_LOG_POSTS}."
     try:
         await bot.send_message(chat_id=row.chat_id, text=line)
     except (BadRequest, Forbidden) as exc:

@@ -137,7 +137,7 @@ def test_role_question_uses_plain_labels() -> None:
     for line in (
         "Protect this chat: new members are checked before they get in",
         "Alerts group: I post here when something needs your decision",
-        "Log chat: I post here who was let in straight after the check, name changes",
+        "Log chat: I post here a record of every decision",
         "Bans you make are shared with other communities that use me, so they are warned "
         "about the same people. You can turn this off in /security.",
     ):

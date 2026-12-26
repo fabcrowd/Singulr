@@ -386,6 +386,16 @@ async def _close_one(
         )
     except TelegramError as exc:
         logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
+    from singulr.bot.handlers import log_decision
+
+    # Before the wait ends: its row can hold the only copy of the name.
+    await log_decision(
+        app,
+        channel_id,
+        user_id,
+        "⌛ Join request closed",
+        f"It waited {HELD_EXPIRY_DAYS} days without a decision.",
+    )
     await _end_wait(session_factory, channel_id, user_id)
     return True
 
