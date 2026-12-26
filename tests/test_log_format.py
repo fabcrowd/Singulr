@@ -66,7 +66,7 @@ def test_evasion_score_renders_signal_breakdown() -> None:
 
 
 def test_ban_history_line_includes_origin_channel() -> None:
-    """Local ban history lines name the channel the ban came from."""
+    """Local ban history lines name this chat by its title, never by its id."""
     from singulr.models import Ban
     from singulr.services.ban_history import format_ban_history_list
 
@@ -78,8 +78,9 @@ def test_ban_history_line_includes_origin_channel() -> None:
         username_snapshot="former_handle",
         display_name_snapshot="Former Name",
     )
-    line = format_ban_history_list([ban])
-    assert "in channel -1002000000333" in line
+    line = format_ban_history_list([ban], channel_id=-1002000000333, title="Harbor")
+    assert 'in "Harbor"' in line
+    assert "-1002000000333" not in line
     assert "@former_handle / Former Name" in line
 
 

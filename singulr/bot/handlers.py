@@ -215,6 +215,8 @@ async def _ban_history_for_fingerprint(
         rows = (
             await session.scalars(select(Ban).where(Ban.fingerprint_hash == fingerprint_hash))
         ).all()
+        chat = await session.get(ChatRole, channel_id)
+    title = chat.title if chat else None
     own_ids = {channel_id, None, 0, *get_settings().trusted_channel_id_list}
     own = [ban for ban in rows if ban.channel_id in own_ids]
     others = [
@@ -223,7 +225,10 @@ async def _ban_history_for_fingerprint(
         if ban.channel_id not in own_ids and ban.shared and ban.status == BAN_STATUS_ACTIVE
     ]
     own.sort(key=lambda ban: (ban.banned_at, ban.id))
-    lines = [format_ban_history_list(own[-BAN_HISTORY_SHOWN:])] if own else []
+    lines = []
+    if own:
+        shown = own[-BAN_HISTORY_SHOWN:]
+        lines.append(format_ban_history_list(shown, channel_id=channel_id, title=title))
     if len(own) > BAN_HISTORY_SHOWN:
         lines.append(f"and {len(own) - BAN_HISTORY_SHOWN} more")
     if others:

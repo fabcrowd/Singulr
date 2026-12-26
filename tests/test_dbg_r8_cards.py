@@ -110,3 +110,38 @@ async def test_approve_on_a_banned_account_never_offers_a_retry_that_fails(
     else:
         # Not on Telegram's list, so there is nothing to unban there.
         assert "Unban them first" not in reply and "/appeal" in reply, reply
+
+
+# --- View Profile's ban history ---------------------------------------------------
+
+
+async def test_ban_history_uses_words_and_names_only_this_chat(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL_B))
+    get_settings.cache_clear()
+    fingerprint = "0x" + "7e" * 32
+    profile = _profile(BANNED, status="held")
+    profile.fingerprint_hash = fingerprint
+    await _add(
+        db,
+        profile,
+        _channel(CHANNEL_A, ADMIN_A, "Harbor"),
+        _channel(CHANNEL_B, 222, "Rival Lagoon"),
+    )
+    for chat_id, reason in ((CHANNEL_A, "admin_deny"), (CHANNEL_B, "admin_ban")):
+        await record_ban(
+            db,
+            telegram_user_id=BANNED,
+            channel_id=chat_id,
+            reason=reason,
+            fingerprint_hash=fingerprint,
+        )
+    app = _admin_app()
+
+    [body] = await _tap(f"details_{CHANNEL_A}_{BANNED}", app)
+
+    history = body.split("Prior bans:")[1]
+    assert 'in "Harbor"' in history and "in a trusted chat" in history, history
+    for code in ("admin_deny", "admin_ban", "_", str(CHANNEL_A), str(CHANNEL_B), "Rival"):
+        assert code not in history, history
