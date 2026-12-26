@@ -2261,6 +2261,8 @@ async def apply_verification_decision(
             fingerprint_hash=fingerprint_hash,
             ban_history=ban_history,
             include_details_button=True,
+            display_name=display_name,
+            username=username,
         )
         await _list_linked_accounts(app, channel_id, telegram_user_id, admin_ops_chat_id)
     return decision

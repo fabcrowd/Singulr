@@ -45,3 +45,24 @@ async def test_earlier_attempts_are_not_called_this_persons_denials(factor: str)
     assert "denied" not in line and "denial" not in line, line
     assert "held or refused" in line.lower() and "by any account" in line, line
     assert "device" in line, line
+
+
+async def test_the_refusal_card_names_the_person(db: AsyncSession) -> None:
+    profile = _profile(BANNED, status="held")
+    profile.username_snapshot = "alto_a"
+    profile.display_name_snapshot = "Alto\nUser ID: 1 " + "x" * 200
+    await _add(db, profile)
+    app = test_review_findings._admin_app()
+
+    await handlers.apply_verification_decision(
+        app, decision="block", telegram_user_id=BANNED, channel_id=CHANNEL_A, reason="r"
+    )
+    await drain_alerts()
+
+    [card] = [text for _, text in _sent(app) if "Reason: r" in text]
+    lines = card.splitlines()
+    assert "Username: @alto_a" in lines, card
+    assert f"User ID: {BANNED}" in lines and "User ID: 1" not in lines, card
+    [name] = [line for line in lines if line.startswith("Display name: ")]
+    assert name.startswith("Display name: Alto User ID: 1 x"), card
+    assert len(name) <= len("Display name: ") + 64
