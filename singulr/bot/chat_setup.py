@@ -63,11 +63,12 @@ _ROLE_SETTINGS_ATTR = {
 
 # The log chat gets only part of what happens: each text that describes it says which.
 _LOG_POSTS = (
-    "who passed the check and got in, name changes, joins I could not complete "
-    "and any alert with nowhere else to go"
+    "who was let in straight after the check, name changes, who passed the check but "
+    "could not be let in and any alert with nowhere else to go"
 )
 _LOG_REST = (
-    "Holds, refusals and your taps show on the alert cards in your alerts group; "
+    "Holds and your taps show on the alert cards, in your alerts group or in private "
+    "with me. Refusals go to your alerts group, or to the log chat if you have none; "
     "/held lists who is waiting"
 )
 _LOG_OPTION = (

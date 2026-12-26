@@ -20,11 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # What the bot posts to a log chat, and where the decisions it does not log are seen.
 SAYS = (
-    "passed the check",
+    # Someone an admin let in later, with Approve (retry) or Approve, is not logged.
+    "let in straight after the check",
     "name changes",
-    "could not",
+    # Other joins the bot cannot complete are alerts, and reach the log chat only as such.
+    "passed the check but could not be let in",
     "nowhere else",
-    "alerts group",
+    # Without an alerts group, holds come in private and refusals go to the log chat.
+    "in your alerts group or in private with",
+    "to the log chat if you have none",
     "/held",
 )
 PROMISES = ("record of every decision", "keep a record", "keep the record", "keeps the record")
