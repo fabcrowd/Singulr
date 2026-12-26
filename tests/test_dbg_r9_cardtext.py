@@ -78,3 +78,30 @@ async def test_deny_on_a_held_card_is_not_recorded_as_ban_evasion(db: AsyncSessi
 
     ban = await db.scalar(select(Ban).where(Ban.telegram_user_id == BANNED))
     assert (ban.reason, ban.category) == ("admin_deny", "other")
+
+
+def _private_held(user_id: int, app: MagicMock) -> tuple:
+    update = MagicMock()
+    update.effective_chat.id = user_id
+    update.effective_chat.type = "private"
+    update.effective_user.id = user_id
+    update.message.sender_chat = None
+    update.message.is_topic_message = False
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.application = app
+    return update, context
+
+
+async def test_private_held_serves_an_admin_who_did_not_install(db: AsyncSession) -> None:
+    profile = _profile(BANNED, status="held")
+    profile.channel_id = CHANNEL_B
+    await _add(db, _channel(CHANNEL_A, ADMIN_A), _channel(CHANNEL_B, ADMIN_B), profile)
+    app = _app({(CHANNEL_B, SECOND_ADMIN): "administrator"})
+    update, context = _private_held(SECOND_ADMIN, app)
+
+    await handlers.held_command(update, context)
+    await drain_alerts()
+
+    update.message.reply_text.assert_not_awaited()
+    assert any(f"User ID: {BANNED}" in text for _, text in _sent(app))
