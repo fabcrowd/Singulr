@@ -401,7 +401,7 @@ async def test_submit_rejects_reused_token(
     assert second.status_code == 410
     detail = second.json()["detail"]
     assert detail["code"] == "link_used"
-    assert detail["channel_title"] == "the channel"
+    assert detail["channel_title"] == "the chat"
 
 
 @pytest.mark.asyncio
@@ -447,7 +447,7 @@ async def test_precheck_returns_410_for_expired_token(
     assert response.status_code == 410
     detail = response.json()["detail"]
     assert detail["code"] == "link_expired"
-    assert detail["channel_title"] == "the channel"
+    assert detail["channel_title"] == "the chat"
 
 
 @pytest.mark.asyncio
