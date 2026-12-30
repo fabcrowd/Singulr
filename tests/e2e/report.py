@@ -107,7 +107,7 @@ EXPECTED: dict[tuple[str, str], int] = {
     ("waiting", "test_one_decision_settles_every_appeal_card"): 1,
     ("waiting", "test_appeal_card_older_than_the_ban_is_out_of_date"): 1,
     ("waiting", "test_start_and_verify_answer_only_in_private"): 2,
-    ("waiting", "test_r11_social_blocklist_denies"): 1,
+    ("waiting", "test_r11_social_blocklist_holds"): 1,
     ("attacks", "test_x19b_bot_removed_mid_flow"): 2,
     ("appeals", "test_innocent_person_appeals_and_can_join_again"): 2,
     ("appeals", "test_second_appeal_inside_the_week_is_refused_politely"): 2,

@@ -701,10 +701,11 @@ _NEEDS_A_PERSON = frozenset(
         "UNBAN_FAILED",
     }
 )
-# The record of an automatic refusal: the installer is told of it without an alerts chat.
-_REFUSALS = frozenset({"BLOCKED", "BAN_EVASION"})
+# The record of a ban (an automatic refusal, or an admin's): the installer is told of it
+# without an alerts chat.
+_BAN_RECORDS = frozenset({"BLOCKED", "BAN_EVASION", "BANNED"})
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
-_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"}) | _REFUSALS
+_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"}) | _BAN_RECORDS
 # A person is waiting to get in: a full queue drops these after the others.
 _PERSON_WAITING = frozenset(
     {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS", "APPEAL"}
@@ -989,6 +990,7 @@ async def send_to_admins(
     dm_installer: bool = True,
     informational: bool = False,
     count_once: tuple | None = None,
+    actor_id: int | None = None,
     droppable: bool = True,
     on_done: Callable[[int | None], Awaitable[None]] | None = None,
 ) -> asyncio.Future:
@@ -1014,6 +1016,7 @@ async def send_to_admins(
         dm_installer=dm_installer,
         informational=informational,
         count_once=count_once,
+        actor_id=actor_id,
     )
     return sender.submit(home, route, droppable=droppable, on_done=on_done)
 
@@ -1027,6 +1030,7 @@ async def _admin_route(
     dm_installer: bool = True,
     informational: bool = False,
     count_once: tuple | None = None,
+    actor_id: int | None = None,
 ) -> tuple[int, AsyncIterator[Destination]]:
     """The chat an alert queues for first, and its fallback chain.
 
@@ -1036,6 +1040,10 @@ async def _admin_route(
     ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
     installer, title = await _installer_of(channel_id) if dm_installer else (None, "")
     log_chat = await resolve_log_chat_id(channel_id)
+    # An admin who just pressed the button is not messaged about their own action.
+    own_action = actor_id is not None and installer == actor_id
+    if own_action:
+        installer = None
 
     async def route() -> AsyncIterator[Destination]:
         if ops_chat:
@@ -1056,6 +1064,8 @@ async def _admin_route(
                 if informational:
                     _private_sent.setdefault(channel_id, []).append(slot)
                 async for admin in _private_recipients(app, channel_id, installer):
+                    if admin == actor_id:
+                        continue
                     yield Destination(admin, partial(send, admin, note))
                 if informational and slot in _private_sent.get(channel_id, []):
                     _private_sent[channel_id].remove(slot)
@@ -1064,7 +1074,8 @@ async def _admin_route(
         if limited:
             _count_not_shown(app, channel_id, count_once)
             return
-        logger.error("Nobody could be told about an alert for chat %s", channel_id)
+        if not own_action:
+            logger.error("Nobody could be told about an alert for chat %s", channel_id)
 
     return ops_chat or installer or log_chat or channel_id, route()
 
@@ -1227,6 +1238,7 @@ async def log_to_ops_channel(
     display_name: str | None = None,
     username: str | None = None,
     log_line: str | None = None,
+    actor_id: int | None = None,
 ) -> asyncio.Future:
     """Queue a structured alert with optional Permit/Deny actions for the admins.
 
@@ -1265,12 +1277,44 @@ async def log_to_ops_channel(
         message,
         admin_ops_chat_id=admin_ops_chat_id,
         reply_markup=keyboard,
-        dm_installer=event_type in _NEEDS_A_PERSON | _REFUSALS,
+        dm_installer=event_type in _NEEDS_A_PERSON | _BAN_RECORDS,
         informational=event_type in _INFORMATIONAL,
         count_once=count_once,
+        actor_id=actor_id,
         droppable=event_type not in _PERSON_WAITING,
         on_done=on_done,
     )
+
+
+async def publish_ban(
+    app: Application,
+    channel_id: int,
+    user_id: int,
+    headline: str,
+    reason: str,
+    *,
+    name: str | None = None,
+    username: str | None = None,
+    actor_id: int | None = None,
+) -> None:
+    """Publish a ban to the alerts chat with its reason, and record it in the log chat.
+
+    Without an alerts chat the installer is told, unless ``actor_id`` says they are the
+    admin whose button made the ban.
+    """
+    line = decision_line(headline, user_id, name, username, reason)
+    try:
+        await log_to_ops_channel(
+            app,
+            "BANNED",
+            channel_id=channel_id,
+            body=line,
+            user_id=user_id,
+            log_line=line,
+            actor_id=actor_id,
+        )
+    except Exception:  # noqa: BLE001 — the ban is recorded: publishing is best-effort
+        logger.exception("Could not publish the ban of user %s", user_id)
 
 
 async def alert_failed_unbans(app: Application, failed: dict[int, list[int]]) -> None:
@@ -1335,7 +1379,8 @@ def build_alert_card(
         display_name=display_name,
         username=username,
     )
-    message = f"{prefix}\n\n{message_body}"
+    # The line about a ban names itself; it has no heading.
+    message = message_body if event_type == "BANNED" else f"{prefix}\n\n{message_body}"
     keyboard = None
     rows: list[list[InlineKeyboardButton]] = []
     if user_id and event_type == "PENDING_REVIEW":

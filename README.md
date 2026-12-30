@@ -29,6 +29,8 @@ and 6 wait for one tap because they use the same phone model as a banned person.
 What the check can and cannot do:
 
 - A banned account, a banned browser, or a banned device on the banned person's network is refused.
+- Only someone who was banned before is refused or banned by the check. Automation signs and a name on the
+  blocklist hold the person for an admin instead, at every level. Leaving a chat and returning is not a ban.
 - A device that looks like a banned one is held or noted, never refused on that alone: identical phones are
   different people.
 - The current page captures no typing. Older clients can still submit samples. Their replay patterns
@@ -50,7 +52,8 @@ You need the bot running somewhere (next section). Then, in Telegram:
 4. Share that link. Everyone who uses it is checked before they get in.
 
 That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private, and so does
-the record of an automatic refusal (a few an hour; the rest are counted). Optional,
+the record of every ban with its reason: an automatic refusal, and a ban made with a button, in Telegram or through
+the operator API (a few an hour; the rest are counted; you are not messaged about your own button). Optional,
 at any time:
 
 - Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.

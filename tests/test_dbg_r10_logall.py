@@ -189,7 +189,7 @@ async def test_an_admin_declining_is_logged(logged: AsyncSession) -> None:
 @pytest.mark.parametrize(
     ("data", "detail"),
     [
-        (f"deny_{CHANNEL_A}_{BANNED}", "Category: other."),
+        (f"deny_{CHANNEL_A}_{BANNED}", "They denied the verification request. Category: other."),
         (
             f"ban_sev_high_{BanCategory.SPAM.value}_{CHANNEL_A}_{BANNED}",
             "Category: spam (high).",
@@ -231,7 +231,8 @@ async def test_a_ban_and_an_unban_made_in_telegram_are_logged(logged: AsyncSessi
     await _member_change(app, ChatMemberBanned, ChatMemberLeft)
 
     assert _log(app) == [
-        f"🚫 Banned by Actor in Telegram: {TARGET}. No category chosen.",
+        f"🚫 Banned by Actor in Telegram: {TARGET}. "
+        "An admin banned or removed them in Telegram. No category chosen.",
         f"✅ Unbanned by Actor in Telegram: {TARGET}.",
     ]
 

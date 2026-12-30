@@ -180,10 +180,10 @@ async def test_join_burst_adds_risk_factor_at_verify(
 
 
 @pytest.mark.asyncio
-async def test_webdriver_is_denied_under_strict_preset(
+async def test_webdriver_is_held_under_strict_preset(
     db_session: AsyncSession,
 ) -> None:
-    """Strict denies a webdriver browser even when the automation mode says pending."""
+    """Strict holds a webdriver browser: no earlier ban, so no denial."""
     from dataclasses import replace
 
     policy = replace(
@@ -203,7 +203,7 @@ async def test_webdriver_is_denied_under_strict_preset(
         policy=policy,
     )
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert "automation_score:30" in result.risk_factors
     assert result.reason == "Automation signals detected"
 
@@ -589,11 +589,11 @@ async def test_ip_velocity_alone_admits_and_is_recorded(db_session: AsyncSession
 
 
 @pytest.mark.asyncio
-async def test_social_hard_category_instant_ban(
+async def test_social_hard_category_holds(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Hard social category in instant_ban list blocks immediately."""
+    """Hard social category in instant_ban list holds: there is no earlier ban."""
     monkeypatch.setenv("SOCIAL_PROFILE_PROVIDER", "mock")
     monkeypatch.setenv("MOCK_SOCIAL_HARD_USER_IDS", "7777")
     from singulr.config import get_settings
@@ -610,7 +610,7 @@ async def test_social_hard_category_instant_ban(
         policy=_DEFAULT_POLICY,
     )
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert any("social_hard" in factor for factor in result.risk_factors)
 
 

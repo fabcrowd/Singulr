@@ -213,8 +213,7 @@ def test_r9c_submit_within_3_seconds(preset, app, fake):
     answer = a.api_verify(link, a.Device(), pace=False)
     elapsed = a.time.monotonic() - started
     assert elapsed < a.MIN_VERIFY_SECONDS, f"the machine was too slow for this row: {elapsed:.1f}s"
-    expected = "DENY" if preset == "strict" else "HOLD"
-    a.assert_outcome(community, user, expected, f"R9c by the server clock ({answer})")
+    a.assert_outcome(community, user, "HOLD", f"R9c by the server clock ({answer})")
 
 
 def _replayed(events: list[dict], how: str) -> list[dict]:

@@ -41,7 +41,7 @@ def _press(data: str, app):
     query = MagicMock()
     query.data = data
     query.answer = AsyncMock()
-    query.from_user = SimpleNamespace(id=ADMIN)
+    query.from_user = SimpleNamespace(id=ADMIN, first_name="Ada", last_name=None, username=None)
     query.message.reply_text = AsyncMock()
     query.get_bot.return_value.get_chat_member = AsyncMock(
         return_value=SimpleNamespace(status="administrator")

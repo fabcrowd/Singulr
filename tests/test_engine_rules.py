@@ -362,7 +362,7 @@ _R9_CASES = {
 }
 
 
-@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, DENY))
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, HOLD))
 @pytest.mark.parametrize("case", ["webdriver", "headless_ua"])
 async def test_r9a_driven_browser(
     db_session: AsyncSession, case: str, preset: str, expected: Decision
@@ -387,7 +387,7 @@ async def test_r9b_weak_automation_signs(db_session: AsyncSession, preset: str, 
     assert "automation_score:60" in result.risk_factors
 
 
-@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, DENY))
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, HOLD))
 @pytest.mark.parametrize("case", ["constant_timing", "too_fast"])
 async def test_r9c_scripted_typing(
     db_session: AsyncSession, case: str, preset: str, expected: Decision
@@ -398,19 +398,20 @@ async def test_r9c_scripted_typing(
 
 @pytest.mark.parametrize("preset", PRESETS)
 @pytest.mark.parametrize("case", list(_R9_CASES))
-async def test_r9_block_mode_denies(db_session: AsyncSession, case: str, preset: str) -> None:
+async def test_r9_block_mode_holds_without_an_earlier_ban(db_session: AsyncSession, case: str, preset: str) -> None:
     policy = _policy(preset, automation_flag_mode="block")
     result = await _check(db_session, preset, policy=policy, **_R9_CASES[case])
-    assert result.decision == DENY
+    assert result.decision == HOLD
+    assert result.matched_ban_id is None
 
 
 async def test_stronger_rule_wins_over_an_earlier_weaker_one(db_session: AsyncSession) -> None:
-    """R6 (hold) must not hide R9a (deny at strict)."""
-    await _add(db_session, _member(device_token_hash=TOKEN))
+    """R4a's note at open must not hide R9a (hold)."""
+    await _add(db_session, _ban())
     result = await _check(
-        db_session, "strict", device_token_hash=TOKEN, env_flags={"webdriver": True}
+        db_session, "open", fingerprint_hash=FP, env_flags={"webdriver": True}
     )
-    assert result.decision == DENY
+    assert result.decision == HOLD
 
 
 # --- R10 --------------------------------------------------------------------
@@ -457,7 +458,7 @@ async def test_unshared_ban_of_another_community_is_invisible(db_session: AsyncS
 # --- R11 --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("preset", "expected"), _by_preset(DENY, DENY, DENY))
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, HOLD))
 async def test_r11_hard_social_category(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -822,7 +823,7 @@ async def test_weak_fingerprint_does_not_soften_a_device_token_ban(
 _CONSTANT = [0.0] + [200.0] * 29
 
 
-@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, DENY))
+@pytest.mark.parametrize(("preset", "expected"), _by_preset(HOLD, HOLD, HOLD))
 @pytest.mark.parametrize("method", ["input_timing", "key_events"])
 @pytest.mark.parametrize(
     "flights", [_CONSTANT, [0.0] + [40.0, 90.0] * 8], ids=["constant", "too_fast"]

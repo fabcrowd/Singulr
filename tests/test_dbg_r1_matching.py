@@ -170,7 +170,8 @@ async def test_preset_name_is_read_without_regard_to_case(
 
     result = await _check(db_session, env_flags={"webdriver": True})
 
-    assert result.decision == Decision.BLOCK, result.risk_factors
+    assert (await get_effective_channel_policy(db_session, HERE)).security_preset == "strict"
+    assert result.decision == Decision.PENDING, result.risk_factors
 
 
 def test_unknown_preset_name_stops_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
