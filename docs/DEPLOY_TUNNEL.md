@@ -6,7 +6,21 @@ Docker network. Only the app joins the database network. No host ports are publi
 Leave the poker repository, proxy, firewall inbound rules and containers alone.
 The VPS still shares CPU, memory and uptime. Check available capacity before starting.
 
-## Prepare the hostname
+## Existing workers.dev pilot
+
+The pilot uses [the public verification Worker](https://singulr-verify-d26baada.fabcrowd.workers.dev/verify).
+The Worker reaches the `singulr-pilot` HTTP VPC service over the tunnel at
+`app:8000`. This setup uses Docker DNS and needs no custom hostname or DNS changes.
+Skip the custom hostname instructions below. Keep the connector token on the host.
+
+Run `node --test tests/worker.test.mjs` before publishing changes with
+`npx wrangler@4.177.0 deploy --config deploy/wrangler.jsonc` from an authorized account.
+The VPC binding ID identifies the service in that account. Change it if the service
+is replaced. The public Worker permits only verification endpoints, their assets,
+terms, privacy and health. Leave ADMIN_API_KEY out of the public smoke test environment.
+Keep the pilot private while Workers VPC is in beta.
+
+## Optional custom hostname
 
 1. Use a hostname in a Cloudflare-managed zone. Create a dedicated remotely managed
    [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) for Singulr.
