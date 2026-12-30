@@ -6,9 +6,9 @@ Docker network. Only the app joins the database network. No host ports are publi
 Leave the poker repository, proxy, firewall inbound rules and containers alone.
 The VPS still shares CPU, memory and uptime. Check available capacity before starting.
 
-## Existing workers.dev pilot
+## Existing Pages pilot
 
-The pilot uses [the public verification Worker](https://singulr-verify-d26baada.fabcrowd.workers.dev/verify).
+The public Pages project forwards requests over a private service binding to the verification Worker. Keep the Pages hostname in PUBLIC_BASE_URL on the server. Leave the Worker?s public and preview URLs disabled.
 The Worker reaches the `singulr-pilot` HTTP VPC service over the tunnel at
 `app:8000`. This setup uses Docker DNS and needs no custom hostname or DNS changes.
 Skip the custom hostname instructions below. Keep the connector token on the host.

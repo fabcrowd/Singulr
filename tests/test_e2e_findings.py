@@ -115,10 +115,10 @@ def _cards(app: MagicMock) -> list:
 # --- 1: appeals ------------------------------------------------------------------
 
 
-async def test_the_denied_message_says_how_to_appeal() -> None:
+async def test_the_denied_message_is_one_word() -> None:
     from singulr.copy.member import RESTRICTED_DM
 
-    assert RESTRICTED_DM == f"This verification could not be completed. {APPEAL_HINT}"
+    assert RESTRICTED_DM == "denied"
 
 
 async def test_appeal_sends_one_card_to_the_admins(db: AsyncSession) -> None:
@@ -563,7 +563,7 @@ async def test_nobody_is_told_you_are_in_before_it_is_sure(db: AsyncSession) -> 
     assert await _auto_admit(app) == "pending"
 
     early, followup = _dms(app, 1)
-    assert early.startswith("You passed the check. I am letting you into Harbor now.")
+    assert early == "verified"
     assert followup == "I could not let you in yet. The admins have been told and will sort it out."
 
 
@@ -685,7 +685,7 @@ async def test_approving_a_vanished_request_never_says_they_are_in(
 
     # The request is only known to be gone once the approval fails.
     assert [text for chat, text in _sent(app) if chat == BANNED] == [
-        "An admin approved your request. I am letting you into Harbor now.",
+        "verified",
         "Your request to join is no longer open. Ask to join the chat again.",
     ]
 

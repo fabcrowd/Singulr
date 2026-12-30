@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from html import escape
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,8 +27,8 @@ from tests.verify_helpers import drain_alerts
 
 db = test_review_findings.db
 
-AUTOMATIC = "You passed the check. I am letting you into Harbor now."
-BY_ADMIN = "An admin approved your request. I am letting you into Harbor now."
+AUTOMATIC = "verified"
+BY_ADMIN = "verified"
 NOT_YET = "I could not let you in yet. The admins have been told and will sort it out."
 GONE = "Your request to join is no longer open. Ask to join the chat again."
 
@@ -77,8 +76,8 @@ async def test_an_automatic_admission_tells_first_and_promises_nothing(db: Async
 
     assert await _decide(app) == "approve"
 
-    link = '<a href="https://t.me/harbor">Open chat</a>'
-    assert log == [f"{AUTOMATIC}\n\n{link}", "approve"]
+    assert log == [AUTOMATIC, "approve"]
+    assert app.bot.send_message.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0].url == "https://t.me/harbor"
 
 
 @pytest.mark.parametrize("button", ["approve", "permit", "letin"])
@@ -138,16 +137,16 @@ async def test_without_a_title_the_message_leaves_it_out(db: AsyncSession) -> No
 
     await _decide(app)
 
-    assert log[0].startswith("You passed the check. I am letting you in now.")
+    assert log[0] == "verified"
 
 
-async def test_a_title_is_escaped_beside_the_link(db: AsyncSession) -> None:
+async def test_a_title_is_omitted_from_the_result(db: AsyncSession) -> None:
     app = _harbor_app("A <b> & B")
     log = _ordered(app)
 
     await _decide(app)
 
-    assert escape("A <b> & B", quote=False) in log[0]
+    assert log[0] == "verified"
 
 
 async def test_a_current_member_is_told_they_are_in(db: AsyncSession) -> None:
@@ -160,7 +159,7 @@ async def test_a_current_member_is_told_they_are_in(db: AsyncSession) -> None:
     assert await _decide(app) == "approve"
 
     [told] = log
-    assert told.startswith(escape("You're in!", quote=False))
+    assert told == "verified"
 
 
 # --- 2: /start and /verify are private -------------------------------------------

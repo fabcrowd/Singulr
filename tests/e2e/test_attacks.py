@@ -33,7 +33,7 @@ def _held(community) -> int:
 
 @pytest.mark.parametrize("how", ["automatic-deny", "admin-deny-and-ban"])
 def test_deny_tells_how_to_appeal(how, app, fake, web):
-    """The DENY row of the Outcomes table: not admitted, and how to appeal."""
+    """The denial DM is one word. The automatic denial page explains appeals."""
     community = a.install(fake)
     page_text = ""
     if how == "automatic-deny":
@@ -55,10 +55,9 @@ def test_deny_tells_how_to_appeal(how, app, fake, web):
     else:  # the admin's own press adds replies to the alerts chat
         assert fake.member(community.protected, user)["status"] == "kicked"
     told = a.dms(fake, user)[-1]
-    shown = [told, page_text] if how == "automatic-deny" else [told]
-    assert all("/appeal" in text for text in shown), (
-        f"DENY does not say how to appeal. Telegram DM: {told!r}; page: {page_text!r}"
-    )
+    assert told == "denied"
+    if how == "automatic-deny":
+        assert "/appeal" in page_text
 
 
 def test_x1_used_link_says_it_was_used(app, fake, web):

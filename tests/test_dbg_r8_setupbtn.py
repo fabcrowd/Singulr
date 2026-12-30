@@ -162,9 +162,9 @@ async def test_an_admitted_joiner_is_told_what_the_chat_is(chat_type: str, word:
     await telegram_actions.notify_user_result(app, 5, approved=True, channel_id=ALPHA)
     await telegram_actions.notify_letting_in(app, ALPHA, 5, with_link=True)
 
-    told = [call.kwargs["text"] for call in app.bot.send_message.await_args_list]
-    assert f"open the {word}." in told[0]
-    assert all(f">Open {word}</a>" in text for text in told), told
+    told = [call.kwargs for call in app.bot.send_message.await_args_list]
+    assert [m["text"] for m in told] == ["verified", "verified"]
+    assert all(m["reply_markup"].inline_keyboard[0][0].text == f"Open {word}" for m in told)
 
 
 # Words that name a channel as such, or a setting or table of that name.

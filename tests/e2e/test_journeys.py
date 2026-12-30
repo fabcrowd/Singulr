@@ -121,7 +121,7 @@ def test_hold_then_deny_and_ban(name, start_app, fake, web):
         if c["method"] == "declineChatJoinRequest" and c["ok"] and c["params"]["user_id"] == second
     ]
     assert declined, "the join request was not declined"
-    assert "could not be completed" in a.dms(fake, second)[-1], a.dms(fake, second)
+    assert a.dms(fake, second)[-1] == "denied", a.dms(fake, second)
     bans = a.httpx.get(
         f"{app.url}/api/admin/bans", headers={"x-admin-key": harness.ADMIN_KEY}, trust_env=False
     ).json()
