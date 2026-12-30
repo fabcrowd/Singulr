@@ -2,15 +2,17 @@
 
 import asyncio
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select, update
-from sqlalchemy.exc import SQLAlchemyError
 from telegram import Update
 
 from singulr import db
 from singulr.models import JoinInbox
 from singulr.services.waiting import recover_decisions
+
+logger = logging.getLogger(__name__)
 
 
 class JoinQueue(asyncio.Queue):
@@ -36,7 +38,8 @@ class JoinQueue(asyncio.Queue):
                     "user_chat_id": request.user_chat_id,
                 },
             })
-            for delay in (1, 2, 4, None):
+            delay = 1
+            while True:
                 try:
                     async with db.SessionLocal() as session:
                         if await session.get(JoinInbox, (self.bot_id, item.update_id)):
@@ -46,10 +49,15 @@ class JoinQueue(asyncio.Queue):
                         ))
                         await session.commit()
                     break
-                except SQLAlchemyError:
-                    if delay is None:
-                        raise
+                except Exception as error:
+                    # Raising would end polling. Log the type only: database
+                    # error messages can carry the payload.
+                    logger.error(
+                        "Join update %s not stored (%s); retrying in %ss",
+                        item.update_id, type(error).__name__, delay,
+                    )
                     await asyncio.sleep(delay)
+                    delay = min(delay * 2, 30)
         await super().put(item)
 
     async def restore(self):
