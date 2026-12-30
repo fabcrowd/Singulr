@@ -1,3 +1,5 @@
+**Next build — 2026-12-28.** Start with the [detection upgrade handoff](DETECTION_HANDOFF.md). The older deployment notes below are historical.
+
 ## HANDOFF_SUMMARY (2026-12-25, after the end-to-end suite, the detection tuning and its follow-up)
 
 **Read this first.** Then `tests/e2e/EXPECTATIONS.md` (who must be admitted, noted, held or denied), `docs/BALANCE.md` (what was measured and what it costs), `tasks/todo.md` (Goal 2 status at the top, Goal 1 below it), `docs/DEPLOY_SHARED_HOST.md`.
