@@ -240,8 +240,8 @@ def _preset_question_text() -> str:
         "someone banned this week, a few warning signs.\n\n"
         "Strict\n"
         "Held for you: any device like a banned one, a second account in one browser, "
-        "a ban from another community, a network used by someone banned this week. "
-        "Automated browsers are refused.\n"
+        "a ban from another community, a network used by someone banned this week, "
+        "automated browsers.\n"
         "Let in with a note: weaker warning signs added together.\n\n"
         "Tap one."
     )
@@ -265,7 +265,7 @@ def _social_question_text() -> str:
     )
     if has_profile_list():
         text += (
-            "\nA ✓ on a type means I refuse people who are listed for it. "
+            "\nA ✓ on a type means I hold people who are listed for it, for you to decide. "
             "Tap a type to change it."
         )
     return f"{text}\n\nTap Continue when done."
@@ -274,9 +274,9 @@ def _social_question_text() -> str:
 def _automation_question_text() -> str:
     """Step 4: automated browsers and typing scripts."""
     return (
-        f"Step 4 of {_TOTAL_STEPS}. What about automated browsers and typing scripts?\n"
-        "Hold them: you decide each one. Refuse them: I turn them away.\n\n"
-        "Tap one."
+        f"Step 4 of {_TOTAL_STEPS}. Automated browsers and typing scripts\n"
+        "I hold them, and you decide each one.\n\n"
+        "Tap Hold them to go on."
     )
 
 
@@ -319,12 +319,9 @@ def _social_keyboard(
 
 
 def _automation_keyboard() -> InlineKeyboardMarkup:
-    """Hold or refuse automated sessions."""
+    """Go on from the automation step: they are always held."""
     return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("Hold them (recommended)", callback_data="sec_auto_pending")],
-            [InlineKeyboardButton("Refuse them", callback_data="sec_auto_block")],
-        ]
+        [[InlineKeyboardButton("Hold them", callback_data="sec_auto_pending")]]
     )
 
 
@@ -642,12 +639,11 @@ async def begin_policy_edit_from_setup(
             "Security policy is not configured yet. Finish the setup prompts first."
         )
         return
-    # Strict always refuses automation: an answer would change nothing.
+    # Automation is always held: a Strict chat is only told so.
     if step == 4 and row.security_preset == "strict":
         await query.message.reply_text(
-            f'"{_chat_title(role)}" is set to Strict. Strict always refuses automated '
-            "browsers and typing scripts, so there is nothing to choose here. To choose what "
-            "happens to them, send /setup, tap Level and pick another level."
+            f'"{_chat_title(role)}": automated browsers and typing scripts are held for you '
+            "to decide, at every level. There is nothing to choose here."
         )
         return
 
@@ -755,7 +751,7 @@ async def network_mode_selected(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
-    """Toggle profile checks and refused types, or move on."""
+    """Toggle profile checks and held types, or move on."""
     query = update.callback_query
     if not query or not query.data:
         return ConversationHandler.END
@@ -787,7 +783,7 @@ async def social_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     finished = await _finish_setup_edit_if_needed(query, context)
     if finished is not None:
         return finished
-    # Strict always refuses automation, so there is nothing to ask.
+    # A Strict chat skips the automation step.
     if context.user_data.get(WIZARD_PRESET_KEY) == "strict":
         return await _show_confirm(query, context)
     await query.edit_message_text(

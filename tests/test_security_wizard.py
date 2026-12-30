@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import Chat, Message, Update, User
 from telegram.constants import ChatType
 
+from singulr.bot import security_wizard
 from singulr.bot.security_wizard import (
     WIZARD_CHANNEL_KEY,
     WIZARD_EVASION_KEY,
@@ -33,7 +34,11 @@ from singulr.bot.security_wizard import (
 )
 from singulr.config import get_settings
 from singulr.models import ChannelSecuritySettings
-from singulr.services.channel_policy import resolve_wizard_thresholds, upsert_channel_security_settings
+from singulr.services.channel_policy import (
+    format_policy_summary,
+    resolve_wizard_thresholds,
+    upsert_channel_security_settings,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -358,3 +363,58 @@ async def test_confirm_restart_does_not_persist_partial_policy(
     row = await db_session.get(ChannelSecuritySettings, channel_id)
     assert row is not None
     assert row.security_preset == "balanced"
+
+
+@pytest.mark.parametrize("preset", ["open", "balanced", "strict"])
+@pytest.mark.parametrize("mode", ["flag", "pending", "block"])
+def test_summary_never_says_refused(preset: str, mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automation signs and listed names are held, whatever was stored."""
+    monkeypatch.setenv("SOCIAL_BLOCKLIST_PATH", "blocklist.json")
+    get_settings.cache_clear()
+    row = ChannelSecuritySettings(
+        channel_id=1,
+        security_preset=preset,
+        automation_flag_mode=mode,
+        social_profiling_enabled=True,
+        instant_ban_categories=["bot_abuse"],
+    )
+
+    summary = format_policy_summary(row)
+
+    get_settings.cache_clear()
+    assert "Automated browsers: held for you" in summary
+    assert "Held for you from the list: bot abuse" in summary
+    assert "refuse" not in summary.lower()
+
+
+def test_questions_never_offer_to_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the sentence about earlier bans says refused; automation has one button."""
+    monkeypatch.setenv("SOCIAL_BLOCKLIST_PATH", "blocklist.json")
+    get_settings.cache_clear()
+
+    levels = security_wizard._preset_question_text()
+    names = security_wizard._social_question_text()
+    automation = security_wizard._automation_question_text()
+    buttons = security_wizard._automation_keyboard().inline_keyboard
+
+    get_settings.cache_clear()
+    assert levels.lower().count("refuse") == 1  # the earlier-ban sentence
+    assert "refuse" not in (names + automation).lower()
+    assert "hold people who are listed" in names
+    assert [(b.text, b.callback_data) for row in buttons for b in row] == [
+        ("Hold them", "sec_auto_pending")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_old_refuse_button_is_taken_and_shown_as_holding() -> None:
+    """A "Refuse them" button still in a chat does not raise."""
+    context = MagicMock()
+    context.user_data = {WIZARD_CHANNEL_KEY: 100, WIZARD_PRESET_KEY: "balanced"}
+    update = _callback_update("sec_auto_block")
+
+    state = await automation_selected(update, context)
+
+    assert state == WizardState.CONFIRM
+    summary = update.callback_query.edit_message_text.await_args.args[0]
+    assert "Automated browsers: held for you" in summary
