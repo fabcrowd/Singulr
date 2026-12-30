@@ -444,7 +444,7 @@ class Decision(str, Enum):
     """Verification outcome.
 
     APPROVE admits, FLAG admits with a note to the admins, PENDING holds the
-    join request and BLOCK denies it.
+    join request and BLOCK denies it. BLOCK only follows a match with an earlier ban.
     """
 
     APPROVE = "approve"
@@ -1168,8 +1168,8 @@ async def check_known_bad(
         policy=effective_policy,
     )
     if automation_outcome is not None:
-        decision = Decision.BLOCK if automation_outcome.action == "block" else Decision.PENDING
-        outcomes.append((decision, automation_outcome.reason, None))
+        # No earlier ban, so it holds, also under strict and the block mode.
+        outcomes.append((Decision.PENDING, automation_outcome.reason, None))
 
     # R9d: a replayed sample holds at every preset and never denies.
     if keystroke_profile and await _sample_was_copied(
@@ -1266,7 +1266,7 @@ async def check_known_bad(
         )
         if hard:
             factors.append(f"social_hard:{hard}")
-            outcomes.append((Decision.BLOCK, f"Social profile — {hard}", None))
+            outcomes.append((Decision.PENDING, f"Social profile — {hard}", None))
         held = social.risk_score >= effective_policy.social_pending_score_threshold
         if held or social.risk_score >= ROLE_WORD_SCORE:
             for signal in social.soft_signals:

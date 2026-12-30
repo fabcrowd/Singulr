@@ -228,7 +228,7 @@ def format_policy_short_summary(row: ChannelSecuritySettings) -> str:
 
 
 def has_profile_list() -> bool:
-    """True when the operator configured a source that can name a type to refuse."""
+    """True when the operator configured a source that can name a type to hold."""
     settings = get_settings()
     return bool(
         settings.social_blocklist_path.strip()
@@ -251,8 +251,6 @@ def format_policy_summary(row: ChannelSecuritySettings) -> str:
     if row.social_profiling_enabled and has_profile_list():
         instant = row.instant_ban_categories or DEFAULT_INSTANT_BAN_CATEGORIES
         types = ", ".join(c.replace("_", " ") for c in instant)
-        lines.append(f"Refused from the list: {types}")
-    mode = row.automation_flag_mode or get_settings().default_automation_flag_mode
-    refused = row.security_preset == "strict" or mode == "block"
-    lines.append(f"Automated browsers: {'refused' if refused else 'held for you'}")
+        lines.append(f"Held for you from the list: {types}")
+    lines.append("Automated browsers: held for you")
     return "\n".join(lines)

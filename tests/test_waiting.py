@@ -413,7 +413,7 @@ async def test_leaving_or_joining_ends_the_wait(db: AsyncSession, new: type) -> 
     context.application = _admin_app()
     context.bot.id = BOT_ID
 
-    await handlers.on_chat_member(_member_update(old, new), context)
+    await handlers.on_chat_member(_member_update(old, new, actor=BANNED), context)
 
     assert await _rows(db) == []
 

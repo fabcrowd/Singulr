@@ -121,7 +121,7 @@ def test_x5_flood_past_the_rate_limit(app, fake, web):
     assert a.precheck(second, device).status_code == 200, "another link is affected"
     context = web.context(link, a.DESKTOP, address=flooder)
     page = context.new_page()
-    shown = a.open_link(page, link)
+    shown = a.open_and_verify(page, link)
     text = page.inner_text(f"#{shown}")
     assert "Too many attempts" in text and "restricted" not in text.lower(), text
 
@@ -213,8 +213,7 @@ def test_r9c_submit_within_3_seconds(preset, app, fake):
     answer = a.api_verify(link, a.Device(), pace=False)
     elapsed = a.time.monotonic() - started
     assert elapsed < a.MIN_VERIFY_SECONDS, f"the machine was too slow for this row: {elapsed:.1f}s"
-    expected = "DENY" if preset == "strict" else "HOLD"
-    a.assert_outcome(community, user, expected, f"R9c by the server clock ({answer})")
+    a.assert_outcome(community, user, "HOLD", f"R9c by the server clock ({answer})")
 
 
 def _replayed(events: list[dict], how: str) -> list[dict]:

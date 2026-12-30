@@ -322,7 +322,7 @@ def _change(old: str, new: str, user_id: int) -> MagicMock:
     change = MagicMock()
     change.chat.id = CHAT
     change.from_user.id = ADMIN
-    user = SimpleNamespace(id=user_id)
+    user = SimpleNamespace(id=user_id, first_name="Alex", last_name=None, username=None)
     change.old_chat_member = SimpleNamespace(status=old, user=user, is_member=False)
     change.new_chat_member = SimpleNamespace(
         status=new, user=user, is_member=False, until_date=None

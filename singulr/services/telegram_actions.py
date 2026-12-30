@@ -482,7 +482,6 @@ def format_ban_evasion_body(
     *,
     user_id: int,
     reason: str,
-    fingerprint_hash: str | None = None,
     risk_factors: list[str] | None = None,
     display_name: str | None = None,
     username: str | None = None,
@@ -493,8 +492,6 @@ def format_ban_evasion_body(
         f"User ID: {user_id}",
         f"Reason: {reason}",
     ]
-    if fingerprint_hash:
-        lines.append(f"Fingerprint: {truncate_fingerprint_hash(fingerprint_hash)}")
     factors = risk_factors or []
     signal_lines = [
         label
@@ -563,7 +560,6 @@ def _build_log_body(
         return format_ban_evasion_body(
             user_id=user_id,
             reason=reason or body or "",
-            fingerprint_hash=fingerprint_hash,
             risk_factors=risk_factors,
             display_name=display_name,
             username=username,
@@ -705,8 +701,11 @@ _NEEDS_A_PERSON = frozenset(
         "UNBAN_FAILED",
     }
 )
+# The record of a ban (an automatic refusal, or an admin's): the installer is told of it
+# without an alerts chat.
+_BAN_RECORDS = frozenset({"BLOCKED", "BAN_EVASION", "BANNED"})
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
-_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"})
+_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"}) | _BAN_RECORDS
 # A person is waiting to get in: a full queue drops these after the others.
 _PERSON_WAITING = frozenset(
     {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS", "APPEAL"}
@@ -737,6 +736,7 @@ class _HeldDigest:
     last_held: float = 0.0
     # The people the digest counts.
     users: list[int] = field(default_factory=list)
+    reasons: str = ""
     shown: int = 0
     # Chat, message and the private note in front of the text.
     message: tuple[int, int, str] | None = None
@@ -753,6 +753,7 @@ class _HeldDigest:
 
     def start_over(self) -> None:
         self.users = []
+        self.reasons = ""
         self.shown = 0
         self.message = None
 
@@ -991,6 +992,7 @@ async def send_to_admins(
     dm_installer: bool = True,
     informational: bool = False,
     count_once: tuple | None = None,
+    actor_id: int | None = None,
     droppable: bool = True,
     on_done: Callable[[int | None], Awaitable[None]] | None = None,
 ) -> asyncio.Future:
@@ -1016,6 +1018,7 @@ async def send_to_admins(
         dm_installer=dm_installer,
         informational=informational,
         count_once=count_once,
+        actor_id=actor_id,
     )
     return sender.submit(home, route, droppable=droppable, on_done=on_done)
 
@@ -1029,6 +1032,7 @@ async def _admin_route(
     dm_installer: bool = True,
     informational: bool = False,
     count_once: tuple | None = None,
+    actor_id: int | None = None,
 ) -> tuple[int, AsyncIterator[Destination]]:
     """The chat an alert queues for first, and its fallback chain.
 
@@ -1038,6 +1042,10 @@ async def _admin_route(
     ops_chat = await resolve_admin_ops_chat_id(channel_id, override=admin_ops_chat_id)
     installer, title = await _installer_of(channel_id) if dm_installer else (None, "")
     log_chat = await resolve_log_chat_id(channel_id)
+    # An admin who just pressed the button is not messaged about their own action.
+    own_action = actor_id is not None and installer == actor_id
+    if own_action:
+        installer = None
 
     async def route() -> AsyncIterator[Destination]:
         if ops_chat:
@@ -1058,6 +1066,8 @@ async def _admin_route(
                 if informational:
                     _private_sent.setdefault(channel_id, []).append(slot)
                 async for admin in _private_recipients(app, channel_id, installer):
+                    if admin == actor_id:
+                        continue
                     yield Destination(admin, partial(send, admin, note))
                 if informational and slot in _private_sent.get(channel_id, []):
                     _private_sent[channel_id].remove(slot)
@@ -1066,7 +1076,8 @@ async def _admin_route(
         if limited:
             _count_not_shown(app, channel_id, count_once)
             return
-        logger.error("Nobody could be told about an alert for chat %s", channel_id)
+        if not own_action:
+            logger.error("Nobody could be told about an alert for chat %s", channel_id)
 
     return ops_chat or installer or log_chat or channel_id, route()
 
@@ -1090,7 +1101,7 @@ async def _queue_held_digest(
         counted = digest.users[:count]
         try:
             await app.bot.edit_message_text(
-                chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count)
+                chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count) + digest.reasons
             )
         except RetryAfter:
             raise
@@ -1110,7 +1121,7 @@ async def _queue_held_digest(
         attempted = count
         counted = digest.users[:count]
         message = await app.bot.send_message(
-            chat_id=chat_id, text=note + _held_digest_text(count)
+            chat_id=chat_id, text=note + _held_digest_text(count) + digest.reasons
         )
         message_id = getattr(message, "message_id", None)
         if message_id is not None:
@@ -1155,6 +1166,7 @@ async def _digest_instead_of_card(
     admin_ops_chat_id: int | None,
     user_id: int | None,
     log_line: str | None,
+    reason: str | None,
 ) -> tuple[bool, asyncio.Future | None]:
     """Whether this held joiner is only counted, and if so the send that shows the count."""
     now = time.monotonic()
@@ -1166,6 +1178,12 @@ async def _digest_instead_of_card(
     if len(digest.cards) < HELD_CARDS_BEFORE_DIGEST:
         digest.cards.append(now)
         return False, None
+    detail = " ".join((reason or "Manual review required").split())[:300]
+    line = f"\n{user_id}: {detail}"
+    # Keep room for the private header and count. Never overwrite a queued batch.
+    if len((digest.reasons + line).encode("utf-16-le")) > 6000:
+        digest = _held[channel_id] = _HeldDigest(cards=digest.cards, last_held=now)
+    digest.reasons += line
     digest.users.append(user_id)
     if log_line:
         digest.lines.append(log_line)
@@ -1229,6 +1247,7 @@ async def log_to_ops_channel(
     display_name: str | None = None,
     username: str | None = None,
     log_line: str | None = None,
+    actor_id: int | None = None,
 ) -> asyncio.Future:
     """Queue a structured alert with optional Permit/Deny actions for the admins.
 
@@ -1236,7 +1255,7 @@ async def log_to_ops_channel(
     """
     if event_type == "PENDING_REVIEW":
         only_counted, shown = await _digest_instead_of_card(
-            app, channel_id, admin_ops_chat_id, user_id, log_line
+            app, channel_id, admin_ops_chat_id, user_id, log_line, reason
         )
         if only_counted:
             return shown
@@ -1261,18 +1280,56 @@ async def log_to_ops_channel(
         display_name=display_name,
         username=username,
     )
+    # A cap or self-notification suppression must not erase the only ban record.
+    if event_type in _BAN_RECORDS and not await resolve_log_chat_id(channel_id):
+        actor_id = None
+        informational = False
+    else:
+        informational = event_type in _INFORMATIONAL
     return await send_to_admins(
         app,
         channel_id,
         message,
         admin_ops_chat_id=admin_ops_chat_id,
         reply_markup=keyboard,
-        dm_installer=event_type in _NEEDS_A_PERSON,
-        informational=event_type in _INFORMATIONAL,
+        dm_installer=event_type in _NEEDS_A_PERSON | _BAN_RECORDS,
+        informational=informational,
         count_once=count_once,
-        droppable=event_type not in _PERSON_WAITING,
+        actor_id=actor_id,
+        droppable=event_type not in (_PERSON_WAITING | _BAN_RECORDS),
         on_done=on_done,
     )
+
+
+async def publish_ban(
+    app: Application,
+    channel_id: int,
+    user_id: int,
+    headline: str,
+    reason: str,
+    *,
+    name: str | None = None,
+    username: str | None = None,
+    actor_id: int | None = None,
+) -> None:
+    """Publish a ban to the alerts chat with its reason, and record it in the log chat.
+
+    Without an alerts chat the installer is told, unless ``actor_id`` says they are the
+    admin whose button made the ban.
+    """
+    line = decision_line(headline, user_id, name, username, reason)
+    try:
+        await log_to_ops_channel(
+            app,
+            "BANNED",
+            channel_id=channel_id,
+            body=line,
+            user_id=user_id,
+            log_line=line,
+            actor_id=actor_id,
+        )
+    except Exception:  # noqa: BLE001 — the ban is recorded: publishing is best-effort
+        logger.exception("Could not publish the ban of user %s", user_id)
 
 
 async def alert_failed_unbans(app: Application, failed: dict[int, list[int]]) -> None:
@@ -1337,7 +1394,8 @@ def build_alert_card(
         display_name=display_name,
         username=username,
     )
-    message = f"{prefix}\n\n{message_body}"
+    # The line about a ban names itself; it has no heading.
+    message = message_body if event_type == "BANNED" else f"{prefix}\n\n{message_body}"
     keyboard = None
     rows: list[list[InlineKeyboardButton]] = []
     if user_id and event_type == "PENDING_REVIEW":

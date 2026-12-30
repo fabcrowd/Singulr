@@ -15,7 +15,6 @@ import report
 
 pytestmark = pytest.mark.e2e
 
-WIZARD = ("Balanced", "Share my bans", "Continue", "Hold them", "Confirm")
 TITLE = "Harbor Readers"
 
 
@@ -221,8 +220,12 @@ def test_security_on_demand(chat_type, app, fake, row_name):
     try:
         protected, _, link = admin.install(a.rights_for(chat_type))
         admin.command("/security")
-        for label in WIZARD:
-            admin.tap(label)
+        admin.tap("Balanced")
+        admin.tap("Share my bans")
+        admin.tap("Continue")
+        admin.says("Step 4 of 5. Automated browsers and typing scripts")
+        admin.tap("Continue")
+        admin.tap("Confirm")
         admin.says("Security settings saved")
         before = admin.command("/setup")
         status = admin.says("Current setup", after=before)

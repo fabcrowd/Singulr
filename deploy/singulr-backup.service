@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up Singulr PostgreSQL
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/singulr/backup.sh
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=15min

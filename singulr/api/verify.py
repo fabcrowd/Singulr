@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from singulr.bot.handlers import (
     _bot_is_gone,
     apply_verification_decision,
     keep_for_admins,
+    log_identity,
 )
 from singulr.bot.runtime import get_application
 from singulr.config import VERIFICATION_SENTENCE, get_settings
@@ -61,7 +63,7 @@ from singulr.services.reverification import (
 )
 from singulr.services.rate_limit import allow_precheck_for_token, allow_verify_request
 from singulr.services.tokens import lookup_token, validate_token, claim_verification_token
-from singulr.services.telegram_actions import channel_open_link, is_in_chat
+from singulr.services.telegram_actions import channel_open_link, is_in_chat, publish_ban
 from singulr.services.keystroke_validation import down_gap_cv, submit_body_too_large
 from singulr.services.verify_ban import block_ban_taxonomy
 from singulr.services.verify_session import (
@@ -1141,6 +1143,49 @@ async def admin_ban(
         return await _ban_locked(body, session)
 
 
+# What a ban reason typed by the operator must not carry into a chat: hashes, IP and
+# phone numbers.
+_PRIVATE_IN_REASON = re.compile(
+    r"(?:0x)?[0-9a-fA-F]{16,}"
+    r"|(?:\d{1,3}\.){3}\d{1,3}"
+    r"|(?:[0-9a-fA-F]{0,4}:){2,}[0-9a-fA-F]{0,4}"
+    r"|\+?\d[\d ().-]{5,}\d"
+)
+
+
+async def _publish_api_ban(body: InternalBanBody) -> None:
+    """Tell the chat's admins of a ban made through the API."""
+    app = get_application()
+    # The operator's ban belongs to no one chat: the primary chat's admins are told.
+    channel_id = body.channel_id or get_settings().channel_id
+    reason = " ".join(_PRIVATE_IN_REASON.sub("[removed]", body.reason).split())[:200]
+    if body.reason == "admin_ban" or not reason:
+        detail = "No reason given."
+    else:
+        detail = f"Reason: {reason.replace('_', ' ').rstrip('.')}."
+    if not app or not channel_id:
+        # A global decision must never go to an unrelated tenant.
+        notice = f"Operator ban for user ID {body.telegram_user_id}. {detail}"
+        logger.info("%s", notice)
+        operator = get_settings().admin_telegram_id
+        if app and operator:
+            try:
+                await app.bot.send_message(chat_id=operator, text=notice)
+            except Exception:  # noqa: BLE001 - the ban is already committed
+                logger.warning("Could not notify the operator about the ban")
+        return
+    name, username = await log_identity(body.telegram_user_id, channel_id)
+    await publish_ban(
+        app,
+        channel_id,
+        body.telegram_user_id,
+        "🚫 Banned by the person who runs this bot",
+        detail,
+        name=name,
+        username=username,
+    )
+
+
 async def _ban_locked(body: InternalBanBody, session: AsyncSession) -> dict[str, Any]:
     fingerprint_hash = await persist_ban(
         session,
@@ -1148,4 +1193,5 @@ async def _ban_locked(body: InternalBanBody, session: AsyncSession) -> dict[str,
         channel_id=body.channel_id,
         reason=body.reason,
     )
+    await _publish_api_ban(body)
     return {"ok": True, "fingerprint_hash": fingerprint_hash}

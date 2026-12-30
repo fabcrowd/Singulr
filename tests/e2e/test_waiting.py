@@ -151,7 +151,7 @@ def test_start_and_verify_answer_only_in_private(command, app, fake):
     assert not said, f"{command} in the group was answered there: {said}"
 
 
-def test_r11_social_blocklist_denies(start_app, fake, tmp_path):
+def test_r11_social_blocklist_holds(start_app, fake, tmp_path):
     listed = tmp_path / "blocklist.json"
     listed.write_text(json.dumps({"entries": []}), encoding="utf-8")
     start_app(SOCIAL_BLOCKLIST_PATH=str(listed))
@@ -162,4 +162,4 @@ def test_r11_social_blocklist_denies(start_app, fake, tmp_path):
         encoding="utf-8",
     )
     answer = a.api_verify(a.ask_to_join(community, user))
-    a.assert_outcome(community, user, "DENY", f"R11, blocklisted account ({answer})")
+    a.assert_outcome(community, user, "HOLD", f"R11, blocklisted account ({answer})")

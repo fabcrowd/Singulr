@@ -419,13 +419,13 @@ async def test_many_held_joiners_make_ten_cards_and_one_digest(db: AsyncSession)
     assert len(sent) == 11
     assert sent[-1] == (
         OPS_B,
-        "1 more person is held. They stay out until you decide. Send /held to go through them.",
+        "1 more person is held. They stay out until you decide. Send /held to go through them.\n11: hold",
     )
     edit = app.bot.edit_message_text.await_args.kwargs
     assert (edit["chat_id"], edit["message_id"]) == (OPS_B, 11)
     assert edit["text"] == (
         "190 more people are held. They stay out until you decide. "
-        "Send /held to go through them."
+        "Send /held to go through them." + "".join(f"\n{i}: hold" for i in range(11, 201))
     )
 
 

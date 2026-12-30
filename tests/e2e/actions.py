@@ -23,7 +23,9 @@ from fake_telegram.client import BotMessage, FakeTelegramClient
 PROFILES = harness.PROFILES
 DESKTOP = PROFILES["desktop-chromium"]
 LINK_IN_TEXT = re.compile(r"https://t\.me/\+\S+")
-END_STATES = "#success:not(.hidden), #pending:not(.hidden), #blocked:not(.hidden)"
+END_STATES = ", ".join(
+    f"#{state}:not(.hidden)" for state in ("success", "pending", "blocked", "expired", "error")
+)
 SHOWN = "document.querySelector('.state:not(.hidden)').id"
 OK_ENV = {
     "webdriver": False,
@@ -413,6 +415,17 @@ def fill_form(page, profile, persona, *, by_word: bool = False) -> None:
     page.check("#privacy")
     assert page.locator("#typed").count() == 0
     page.wait_for_selector("#submit:not([disabled])")
+
+
+def open_and_verify(page, link: str) -> str:
+    """Open the link, consent, press Verify and return the state the page ends in."""
+    shown = open_link(page, link)
+    if shown != "form":
+        return shown
+    page.check("#privacy")
+    page.click("#submit")
+    page.wait_for_selector(END_STATES, timeout=30_000)
+    return page.evaluate(SHOWN)
 
 
 def block_fingerprint_script(page) -> None:

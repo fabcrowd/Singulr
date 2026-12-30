@@ -261,7 +261,7 @@ async def test_fail_closed_forces_pending_on_provider_error(db_session: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_matching_blocks_blocklist_hard_category(
+async def test_matching_holds_blocklist_hard_category(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -288,7 +288,7 @@ async def test_matching_blocks_blocklist_hard_category(
         policy=_policy(),
         token_row=row,
     )
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
     assert any("social_hard" in factor for factor in result.risk_factors)
 
 

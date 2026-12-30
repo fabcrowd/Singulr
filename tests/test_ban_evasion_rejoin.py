@@ -251,7 +251,6 @@ def test_format_ban_evasion_includes_signals() -> None:
     body = format_ban_evasion_body(
         user_id=1,
         reason="block",
-        fingerprint_hash="0x" + "b" * 64,
         risk_factors=["exact_fingerprint_match", "ip_hash_match"],
     )
     assert "Signals:" in body

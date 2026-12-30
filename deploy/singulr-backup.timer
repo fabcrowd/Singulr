@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Singulr PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 07:25:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

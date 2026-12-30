@@ -150,8 +150,14 @@ def test_reload_with_the_script_blocked(preset, app, fake, web):
         "request",
         lambda r: sent.append(r.post_data_json) if "/api/verify/" in r.url else None,
     )
+    # The first load runs its checks and then fails to submit, so the link stays unused.
+    page.route("**/api/verify/submit", lambda route: route.abort())
     assert a.open_link(page, link) == "form"
-    first = sent[-1]["visitor_id"]
+    a.fill_form(page, a.DESKTOP, persona)
+    page.click("#submit")
+    page.wait_for_selector("#match-hint.match-bad", timeout=30_000)
+    page.unroute("**/api/verify/submit")
+    first = sent[-2]["visitor_id"]  # the last precheck, before the submit
     assert not first.startswith("fb_"), f"the first load had no fingerprint script: {first}"
     a.block_fingerprint_script(page)
     del sent[:]

@@ -103,7 +103,7 @@ async def test_unreadable_blocklist_under_fail_open_admits_and_says_so(
 
 
 @pytest.mark.asyncio
-async def test_blocklist_hit_still_denies_when_another_source_fails(
+async def test_blocklist_hit_still_holds_when_another_source_fails(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -117,7 +117,8 @@ async def test_blocklist_hit_still_denies_when_another_source_fails(
 
     result, _ = await _check(db_session, LISTED, "fail_closed")
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
+    assert "social_hard:impersonation" in result.risk_factors
     assert "social_provider_error" in result.risk_factors
 
 
@@ -136,7 +137,8 @@ async def test_blocklist_with_byte_order_mark_is_read(
 
     result, _ = await _check(db_session, LISTED, "fail_open")
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
+    assert "social_hard:impersonation" in result.risk_factors
 
 
 @pytest.mark.asyncio
@@ -159,7 +161,8 @@ async def test_one_bad_entry_does_not_disable_the_rest(
     with caplog.at_level(logging.ERROR, logger="singulr.services.social_blocklist"):
         result, _ = await _check(db_session, LISTED, "fail_open")
 
-    assert result.decision == Decision.BLOCK
+    assert result.decision == Decision.PENDING
+    assert "social_hard:impersonation" in result.risk_factors
     assert any(r.levelno == logging.ERROR for r in caplog.records)
 
 

@@ -487,6 +487,95 @@ async def test_informational_private_alerts_are_limited(db: AsyncSession) -> Non
     assert "57 more" in summary and "pick Alerts group" in summary
 
 
+async def _refuse(app: MagicMock, user_id: int = 7, reason: str = "Known banned device") -> None:
+    await handlers.apply_verification_decision(
+        app, decision="block", telegram_user_id=user_id, channel_id=CHANNEL_B, reason=reason
+    )
+
+
+def _records(app: MagicMock, chat: int) -> list[str]:
+    """The refusal cards sent to one chat."""
+    return [t for c, t in _sent(app) if c == chat and ("BLOCKED" in t or "BAN EVASION" in t)]
+
+
+@pytest.mark.parametrize("reason", ["Known banned device", "Ban evasion: known device"])
+async def test_an_automatic_refusal_reaches_the_installer_without_an_alerts_chat(
+    db: AsyncSession, reason: str
+) -> None:
+    await _add(
+        db,
+        _channel(CHANNEL_B, ADMIN_B),
+        ChatRole(chat_id=-100901, role="log", attached_channel_id=CHANNEL_B),
+    )
+    app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
+    await _refuse(app, reason=reason)
+    await drain_alerts()
+
+    [card] = _records(app, ADMIN_B)
+    assert "there is no alerts chat" in card
+    [line] = [t for c, t in _sent(app) if c == -100901]
+    assert "Refused" in line
+
+
+async def test_an_automatic_refusal_reaches_the_installer_when_the_alerts_chat_fails(
+    db: AsyncSession,
+) -> None:
+    await _add(
+        db,
+        _channel(CHANNEL_B, ADMIN_B),
+        ChatRole(chat_id=-100900, role="ops", attached_channel_id=CHANNEL_B),
+    )
+    app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
+
+    async def send(**kwargs):
+        if kwargs["chat_id"] == -100900:
+            raise Forbidden("bot was kicked")
+
+    app.bot.send_message.side_effect = send
+    await _refuse(app)
+    await drain_alerts()
+
+    [card] = _records(app, ADMIN_B)
+    assert "could not post in your alerts chat" in card
+
+
+async def test_a_refusal_stays_in_a_working_alerts_chat(db: AsyncSession) -> None:
+    await _add(
+        db,
+        _channel(CHANNEL_B, ADMIN_B),
+        ChatRole(chat_id=-100900, role="ops", attached_channel_id=CHANNEL_B),
+    )
+    app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
+    await _refuse(app)
+    await drain_alerts()
+
+    assert len(_records(app, -100900)) == 1
+    assert not [t for c, t in _sent(app) if c == ADMIN_B]
+
+
+async def test_each_refusal_reaches_the_installer_without_an_alternate_log(db: AsyncSession) -> None:
+    await _add(db, _channel(CHANNEL_B, ADMIN_B))
+    app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
+    for user_id in range(1000, 1020):
+        await _refuse(app, user_id)
+    await drain_alerts()
+    records = _records(app, ADMIN_B)
+    assert len(records) == 20
+    for user_id in range(1000, 1020):
+        assert any(str(user_id) in card and "Known banned device" in card for card in records)
+
+
+async def test_an_admission_is_not_sent_in_private(db: AsyncSession) -> None:
+    await _add(db, _channel(CHANNEL_B, ADMIN_B))
+    app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
+    await handlers.apply_verification_decision(
+        app, decision="approve", telegram_user_id=7, channel_id=CHANNEL_B
+    )
+    await drain_alerts()
+
+    assert not [t for c, t in _sent(app) if c == ADMIN_B]
+
+
 @pytest.mark.parametrize("unreachable", [(), (301,)])
 async def test_former_installer_is_replaced_by_a_current_admin(
     db: AsyncSession, unreachable: tuple

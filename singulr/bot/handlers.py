@@ -97,6 +97,7 @@ from singulr.services.telegram_actions import (
     notify_linked_accounts,
     notify_user_denied,
     notify_user_result,
+    publish_ban,
     resolve_admin_ops_chat_id,
     resolve_log_chat_id,
     send_to_admins,
@@ -301,6 +302,11 @@ async def log_identity(user_id: int, channel_id: int) -> tuple[str | None, str |
     return (row.name, row.username) if row else (None, None)
 
 
+def _by(headline: str, admin) -> str:
+    """The headline with ``{admin}`` named."""
+    return headline.replace("{admin}", named(_full_name(admin), admin.username))
+
+
 async def log_decision(
     app: Application,
     channel_id: int,
@@ -319,7 +325,7 @@ async def log_decision(
     if not await resolve_log_chat_id(channel_id):
         return
     if admin is not None:
-        headline = headline.replace("{admin}", named(_full_name(admin), admin.username))
+        headline = _by(headline, admin)
     if user is not None:
         who = (_full_name(user), user.username)
     name, username = who or await log_identity(user_id, channel_id)
@@ -905,7 +911,7 @@ def _person(user) -> str:
 
 
 def _full_name(user) -> str:
-    return " ".join(part for part in (user.first_name, user.last_name) if part) or "(no name)"
+    return " ".join(str(part) for part in (user.first_name, user.last_name) if part) or "(no name)"
 
 
 async def _record_joiner(channel_id: int, user, kind: str) -> None:
@@ -1041,10 +1047,10 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
         except TelegramError as exc:
             logger.warning("Could not decline banned user %s: %s", user.id, exc)
-        await log_decision(
+        await publish_ban(
             context.application, channel_id, user.id, "🛑 Refused",
             "Their join request was declined because a ban applies to this account.",
-            user=user,
+            name=_full_name(user), username=user.username,
         )
         return
 
@@ -1654,20 +1660,26 @@ async def _handle_decision(query, context, data):
             return
         who = await log_identity(user_id, channel_id)
         async with SessionLocal() as session:
+            retried = await _retry_evidence(session, user_id, channel_id)
             await persist_ban(
                 session,
                 telegram_user_id=user_id,
                 channel_id=channel_id,
-                **(await _retry_evidence(session, user_id, channel_id) or {
+                **(retried or {
                     "reason": "admin_deny",
                     "category": BanCategory.OTHER,
                     "severity": BanSeverity.HIGH,
                     **await _stored_evidence(session, user_id, channel_id),
                 }),
             )
-        await log_decision(
-            context.application, channel_id, user_id, "🚫 Banned by {admin}",
-            "Category: other.", admin=query.from_user, who=who,
+        # A ban offered again for a refusal that could not be stored keeps its reason.
+        why = _why(retried["reason"]) if retried else "They denied the verification request."
+        category = retried.get("category", BanCategory.OTHER) if retried else BanCategory.OTHER
+        await publish_ban(
+            context.application, channel_id, user_id,
+            _by("🚫 Banned by {admin}", query.from_user),
+            f"{why} Category: {category.value.replace('_', ' ')}.",
+            name=who[0], username=who[1], actor_id=query.from_user.id,
         )
         # DM first: Telegram lets a bot message a join requester only until the
         # request is processed. Sending is best-effort and never stops the ban.
@@ -1779,10 +1791,11 @@ async def _handle_decision(query, context, data):
                 severity=severity,
                 **await _stored_evidence(session, user_id, channel_id),
             )
-        await log_decision(
-            context.application, channel_id, user_id, "🚫 Banned by {admin}",
+        await publish_ban(
+            context.application, channel_id, user_id,
+            _by("🚫 Banned by {admin}", query.from_user),
             f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
-            admin=query.from_user, who=who,
+            name=who[0], username=who[1], actor_id=query.from_user.id,
         )
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         await notify_user_result(context.application, user_id, approved=False)
@@ -1973,6 +1986,18 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     newly_banned = _banned_forever(change.new_chat_member) and not _banned_forever(
         change.old_chat_member
     )
+    # A member leaving voluntarily is their own actor. Only treat a distinct
+    # actor as a removal after confirming their admin role in this chat.
+    if (
+        change.new_chat_member.status == ChatMemberStatus.LEFT
+        and _is_in(change.old_chat_member)
+        and change.from_user.id not in (change.new_chat_member.user.id, context.bot.id)
+    ):
+        try:
+            actor = await context.bot.get_chat_member(change.chat.id, change.from_user.id)
+            newly_banned = actor.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+        except TelegramError:
+            logger.warning("Could not confirm removal actor for chat %s", change.chat.id)
     unbanned = (
         change.old_chat_member.status == ChatMemberStatus.BANNED
         and change.new_chat_member.status != ChatMemberStatus.BANNED
@@ -2010,9 +2035,12 @@ async def _member_changed(context, change, newly_banned, unbanned, gone, joined)
                 share=False,
                 **await _stored_evidence(session, user_id, channel_id),
             )
-            await log_decision(
-                context.application, channel_id, user_id, "🚫 Banned by {admin} in Telegram",
-                "No category chosen.", admin=change.from_user, user=change.new_chat_member.user,
+            banned = change.new_chat_member.user
+            await publish_ban(
+                context.application, channel_id, user_id,
+                _by("🚫 Banned by {admin} in Telegram", change.from_user),
+                "An admin banned or removed them in Telegram. No category chosen.",
+                name=_full_name(banned), username=banned.username,
             )
             await notify_linked_accounts(context.application, session, channel_id, user_id)
             return

@@ -37,7 +37,7 @@ def _fallback_id(chromium, width: int, height: int, *, phone: bool) -> tuple[str
     device = _Device(chromium, screen=size, viewport=size, has_touch=phone, is_mobile=phone)
     tab = Page(device)
     try:
-        tab.wait_for_form()
+        tab.wait_for_checks()
         return tab.prechecks[0]["visitor_id"], tab.page.evaluate(ID_FROM_SCREEN)
     finally:
         tab.context.close()
@@ -72,7 +72,7 @@ def _profile(chromium, width: int, height: int, *, phone: bool) -> tuple[dict, d
     device = _Device(chromium, screen=size, viewport=size, has_touch=phone, is_mobile=phone)
     tab = Page(device)
     try:
-        tab.wait_for_form()
+        tab.wait_for_checks()
         return tab.prechecks[0]["device_profile"], tab.page.evaluate(PROFILE_AS_NAMED)
     finally:
         tab.context.close()

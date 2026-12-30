@@ -31,7 +31,7 @@ def test_precheck_failure_never_claims_the_account_is_restricted() -> None:
 
 
 def test_precheck_network_failure_is_caught() -> None:
-    body = _function("main")
+    body = _function("verify")
     assert "try {" in body
     assert "SERVER_ERROR_MESSAGE" in body
 
@@ -47,4 +47,4 @@ def test_outcome_states_say_what_happens_next() -> None:
     assert "the chat is now open to you" in _HTML
     assert "An admin will review your request." in _HTML
     assert "Telegram will notify you when you are let in." in _HTML
-    assert "verify.js?v=20261228a" in _HTML
+    assert "verify.js?v=20261230a" in _HTML
