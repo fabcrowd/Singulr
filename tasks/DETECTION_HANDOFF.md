@@ -66,6 +66,10 @@ The four misses are E5, a new device and network. The original simulation has no
 - [ ] Check Telegram's membership and messaging limits before designing enforcement. Cover members missing from Singulr's records and those the bot cannot DM. Report any coverage gaps to the admin and never claim everyone has verified when membership is unknown.
 - [ ] Use the no-typing flow. Track pending and completed checks per channel across restarts. Show progress and let the admin cancel. Define the grace period and consequences for noncompletion before enabling enforcement.
 - [ ] Test admin permissions, repeated requests, unreachable members, late joins and restarts. Verify that earlier passes do not satisfy a new request and other communities remain unaffected.
+- [ ] Owner decision, 2026-12-30: make the consequence a setup option the admin chooses for members who have not reverified by the deadline:
+  - **Flag only:** give the admins the list and change nothing.
+  - **Mute:** restrict posting until they verify (groups only; a broadcast channel has nothing to mute).
+  - **Kick without a ban:** remove them so they must ask to join and verify again. In Telegram this is a ban followed at once by an unban, so the bot must not record its own kick as a Telegram-made ban.
 
 ## Data lifecycle and rollout
 

@@ -30,6 +30,69 @@ async def test_restart_and_duplicate(app_db):
 
 
 @pytest.mark.asyncio
+async def test_unreachable_database_is_retried_until_stored(app_db, monkeypatch):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from singulr import db
+    from singulr.models import JoinInbox
+
+    bot = Bot("123:fake")
+    request = ChatJoinRequest(
+        Chat(-5, "supergroup"), User(7, "Tester", False), datetime.now(UTC), 99
+    )
+    real_session, delays, failures = db.SessionLocal, [], [ConnectionRefusedError()] * 7
+
+    def session():
+        if failures:
+            raise failures.pop()
+        return real_session()
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(db, "SessionLocal", session)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    queue = JoinQueue(bot)
+    await queue.put(Update(42, chat_join_request=request))
+    assert queue.qsize() == 1
+    assert delays == [1, 2, 4, 8, 16, 30, 30]
+    async with real_session() as check:
+        assert list(await check.scalars(select(JoinInbox.update_id))) == [42]
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_retrying_queues_nothing(app_db, monkeypatch):
+    import asyncio
+
+    from singulr import db
+
+    bot = Bot("123:fake")
+    request = ChatJoinRequest(
+        Chat(-5, "supergroup"), User(7, "Tester", False), datetime.now(UTC), 99
+    )
+    retrying = asyncio.Event()
+
+    def session():
+        raise ConnectionRefusedError
+
+    async def sleep(delay):
+        retrying.set()
+        await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(db, "SessionLocal", session)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    queue = JoinQueue(bot)
+    task = asyncio.create_task(queue.put(Update(42, chat_join_request=request)))
+    await asyncio.wait_for(retrying.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
 async def test_account_lock_is_shared_only_for_same_target():
     from singulr.services.moderation import account_lock
 
