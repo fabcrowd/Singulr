@@ -56,7 +56,7 @@ def test_join_request_to_member(chat_type, name, app, fake, web):
     visit = a.verify_in(web.context(link, profile, persona), link, profile, persona)
 
     body = visit.sent
-    assert body["capture_method"] == ("input_timing" if profile.mobile else "key_events")
+    assert not {"typed_text", "capture_method", "keystrokes"} & body.keys()
     assert body["device_type"] == ("mobile" if profile.mobile else "desktop")
     assert not body["visitor_id"].startswith("fb_"), "FingerprintJS did not run"
     assert body["env_flags"]["webdriver"] is False

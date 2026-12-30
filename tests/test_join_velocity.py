@@ -77,7 +77,7 @@ async def test_on_join_request_records_join_velocity(
         chat=chat,
         from_user=user,
         date=MagicMock(),
-        user_chat_id=99001,
+        user_chat_id=88002,
     )
     update = MagicMock()
     update.chat_join_request = request
@@ -94,3 +94,4 @@ async def test_on_join_request_records_join_velocity(
             await on_join_request(update, context)
 
     mock_record.assert_called_once_with(-100555)
+    assert mock_dm.await_args.args[1] == 88002

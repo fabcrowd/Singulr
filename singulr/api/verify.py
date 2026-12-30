@@ -16,6 +16,8 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from singulr.services.moderation import account_lock
+from singulr.services.waiting import checkpoint_decision
 from singulr.api.security import require_admin_key
 
 from singulr.bot.chat_setup import get_registered_channel_ids
@@ -189,8 +191,8 @@ class SubmitBody(BaseModel):
     capture_method: str = Field(
         default="key_events", pattern="^(key_events|input_timing)$"
     )
-    typed_text: str = Field(max_length=2048)
-    keystrokes: list[dict[str, Any]] = Field(max_length=500)
+    typed_text: str = Field(default="", max_length=2048)
+    keystrokes: list[dict[str, Any]] = Field(default_factory=list, max_length=500)
     wpm: float | None = Field(default=None, ge=0, le=MAX_WPM)
     error_count: int = 0
     privacy_accepted: bool = False
@@ -530,6 +532,7 @@ async def _keep_request(token_row: Any, decision: str) -> str:
         decision,
         token_row.join_display_name,
         token_row.join_username,
+        evidence=getattr(token_row, "retry_evidence", None),
     )
 
 
@@ -623,28 +626,35 @@ async def _deny(
     """Persist the ban for a BLOCK result and tell the bot."""
     category, severity, ban_reason = block_ban_taxonomy(result)
     request = _request_facts(token_row)
+    evidence = dict(
+        reason=ban_reason,
+        category=category,
+        severity=severity,
+        # Without a fingerprint the ban is stored for the account alone.
+        fingerprint_hash=fingerprint_hash if store_fingerprint else None,
+        ip_hash=ip_hash,
+        device_token_hash=device_token_hash,
+        device_profile_hash=device_profile_hash,
+        username_snapshot=token_row.join_username,
+        display_name_snapshot=token_row.join_display_name,
+        names_are_current=True,
+        further="exact_user_id_match" in result.risk_factors,
+    )
+    # Commit the spent link and retry data together, ahead of ban writes or Telegram calls.
+    await checkpoint_decision(session, token_row, blocked=True, evidence=evidence)
+    await session.commit()
     try:
         await persist_ban(
             session,
-            telegram_user_id=token_row.telegram_user_id,
-            channel_id=token_row.channel_id,
-            reason=ban_reason,
-            category=category,
-            severity=severity,
-            # Without a fingerprint the ban is stored for the account alone.
-            fingerprint_hash=fingerprint_hash if store_fingerprint else None,
-            ip_hash=ip_hash,
-            device_token_hash=device_token_hash,
-            device_profile_hash=device_profile_hash,
-            username_snapshot=token_row.join_username,
-            display_name_snapshot=token_row.join_display_name,
-            names_are_current=True,
-            further="exact_user_id_match" in result.risk_factors,
+            telegram_user_id=request.telegram_user_id,
+            channel_id=request.channel_id,
+            **evidence,
         )
         await session.commit()
     except Exception:  # noqa: BLE001 — the link is spent: the request must stay visible
         logger.exception("Could not record the ban of user %s", request.telegram_user_id)
         await session.close()
+        request.retry_evidence = evidence
         await _keep_request(request, "block")
         return
     payload = _decision_payload(
@@ -840,7 +850,6 @@ async def precheck(
                     shared=policy.share_bans_to_network,
                 )
             )
-            await session.commit()
             _log_verification_decision(
                 telegram_user_id=token_row.telegram_user_id,
                 channel_id=token_row.channel_id,
@@ -867,7 +876,8 @@ async def precheck(
 
     return {
         "allowed": True,
-        "sentence": VERIFICATION_SENTENCE,
+        "sentence": VERIFICATION_SENTENCE,  # Older verification clients only.
+        "minimum_wait_ms": get_settings().min_verify_elapsed_ms,
         "fingerprint_public_key": get_settings().fingerprint_public_key or None,
         "challenge_secret": challenge_secret,
     }
@@ -888,11 +898,12 @@ async def submit(
     if not body.privacy_accepted:
         raise HTTPException(status_code=400, detail="privacy_required")
 
-    if body.typed_text.strip() != VERIFICATION_SENTENCE:
+    legacy = bool({"typed_text", "keystrokes"} & body.model_fields_set)
+    if legacy and body.typed_text.strip() != VERIFICATION_SENTENCE:
         raise HTTPException(status_code=400, detail="sentence_mismatch")
 
     # Any timed event counts: phone keyboards can deliver only a few.
-    if not any(event.get("down") is not None for event in body.keystrokes):
+    if legacy and not any(event.get("down") is not None for event in body.keystrokes):
         raise HTTPException(status_code=400, detail="typing_required")
 
     if not token_row:
@@ -944,15 +955,18 @@ async def submit(
     ip_hash = hash_ip(client_ip)
     device_token_hash = _device_token_hash(body.device_token)
     device_profile_hash = _device_profile_hash(body.device_profile)
-    keystroke_profile = build_keystroke_profile(
-        body.keystrokes,
-        body.device_type,
-        wpm=body.wpm,
-        error_count=body.error_count,
-        capture_method=body.capture_method,
-    )
-    keystroke_profile["down_gap_cv"] = down_gap_cv(body.keystrokes)
-    typing_pattern = pattern_from_events(body.keystrokes)
+    keystroke_profile = {}
+    typing_pattern = None
+    if legacy:
+        keystroke_profile = build_keystroke_profile(
+            body.keystrokes,
+            body.device_type,
+            wpm=body.wpm,
+            error_count=body.error_count,
+            capture_method=body.capture_method,
+        )
+        keystroke_profile["down_gap_cv"] = down_gap_cv(body.keystrokes)
+        typing_pattern = pattern_from_events(body.keystrokes)
     env_flags = body.env_flags.model_dump()
     # Automation scoring discounts phone-normal signals (zero plugins,
     # single language), so it needs to know the device class.
@@ -1003,14 +1017,16 @@ async def submit(
             shared=policy.share_bans_to_network,
         )
     )
-    # Kept for every decision, so a sample first sent by a denied account is still known.
-    await keep_pattern(
-        session,
-        typing_pattern,
-        telegram_user_id=token_row.telegram_user_id,
-        channel_id=token_row.channel_id,
-    )
-    await session.commit()
+    if typing_pattern is not None:
+        await keep_pattern(
+            session,
+            typing_pattern,
+            telegram_user_id=token_row.telegram_user_id,
+            channel_id=token_row.channel_id,
+        )
+    if result.decision != Decision.BLOCK:
+        await checkpoint_decision(session, token_row, blocked=False)
+        await session.commit()
 
     decision_name = _decision_name(result)
     _log_verification_decision(
@@ -1121,6 +1137,11 @@ async def admin_ban(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Record a ban from admin inline button."""
+    async with account_lock(body.telegram_user_id):
+        return await _ban_locked(body, session)
+
+
+async def _ban_locked(body: InternalBanBody, session: AsyncSession) -> dict[str, Any]:
     fingerprint_hash = await persist_ban(
         session,
         telegram_user_id=body.telegram_user_id,

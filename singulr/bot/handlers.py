@@ -15,6 +15,7 @@ from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, Tele
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 
+from singulr.services.moderation import account_lock
 from singulr.bot.chat_setup import (
     ROLE_CHANNEL,
     ROLE_PENDING,
@@ -119,6 +120,7 @@ from singulr.services.waiting import (
     waiting_people,
 )
 from singulr.services.channel_policy import get_effective_channel_policy
+from singulr.bot.inbox import JoinQueue
 from singulr.services.join_velocity import record_join_request
 from singulr.services.outbound import retry_seconds, sender
 from singulr.services.reverification import (
@@ -729,7 +731,7 @@ async def reverify_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text("Usage: /reverify <telegram_user_id>")
         return
 
-    async with SessionLocal() as session:
+    async with account_lock(target_user_id), SessionLocal() as session:
         profile = await require_reverification(session, target_user_id)
     if not profile:
         await update.message.reply_text(f"No profile found for user {target_user_id}.")
@@ -1001,6 +1003,9 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     settings = get_settings()
     channel_id = request.chat.id
     user = request.from_user
+    recipient = getattr(request, "user_chat_id", None)
+    if not isinstance(recipient, int):
+        recipient = user.id
 
     # The bot can be an admin of chats nobody asked it to protect: it lets nobody into those.
     if channel_id != settings.channel_id:
@@ -1027,7 +1032,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await remove_waiting(channel_id, user.id)
         # Before the decline: Telegram refuses a message once the request is processed.
         try:
-            await context.application.bot.send_message(chat_id=user.id, text=BANNED_DM)
+            await context.application.bot.send_message(chat_id=recipient, text=BANNED_DM)
         except TelegramError as exc:
             logger.info("Could not tell banned user %s: %s", user.id, exc)
         try:
@@ -1073,7 +1078,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         try:
             word = await chat_word_of(context.application.bot, channel_id)
             await context.application.bot.send_message(
-                chat_id=user.id,
+                chat_id=recipient,
                 text=_rate_limit_text(limit.retry_at, word),
             )
             await _record_joiner(channel_id, user, LINK_SENT)
@@ -1095,7 +1100,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     url = f"{settings.public_base_url.rstrip('/')}/verify?token={token}"
     try:
-        await _send_link_dm(context.application, user.id, url, title)
+        await _send_link_dm(context.application, recipient, url, title)
         # An earlier "no link" wait is over. The request is kept so that it is closed
         # if the link is never used.
         await _record_joiner(channel_id, user, LINK_SENT)
@@ -1570,6 +1575,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     await answer_callback(query)
     data = query.data
+    try:
+        target = int(data.rsplit("_", 1)[-1])
+    except ValueError:
+        return await _handle_decision(query, context, data)
+    async with account_lock(target):
+        await _handle_decision(query, context, data)
+
+
+async def _handle_decision(query, context, data):
     if data.startswith(("approve_", "permit_")):
         channel_id, user_id = _parse_channel_user_callback(data.partition("_")[2])
         if not await _require_ops_admin(query, channel_id):
@@ -1644,10 +1658,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 session,
                 telegram_user_id=user_id,
                 channel_id=channel_id,
-                reason="admin_deny",
-                category=BanCategory.OTHER,
-                severity=BanSeverity.HIGH,
-                **await _stored_evidence(session, user_id, channel_id),
+                **(await _retry_evidence(session, user_id, channel_id) or {
+                    "reason": "admin_deny",
+                    "category": BanCategory.OTHER,
+                    "severity": BanSeverity.HIGH,
+                    **await _stored_evidence(session, user_id, channel_id),
+                }),
             )
         await log_decision(
             context.application, channel_id, user_id, "🚫 Banned by {admin}",
@@ -1845,6 +1861,18 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
 
 
+async def _retry_evidence(session, user_id: int, channel_id: int) -> dict:
+    evidence = await session.scalar(select(WaitingPerson.retry_evidence).where(
+        WaitingPerson.telegram_user_id == user_id,
+        WaitingPerson.channel_id == channel_id,
+        WaitingPerson.kind == NOT_REMOVED,
+    ))
+    if not isinstance(evidence, dict) or not evidence:
+        return {}
+    return {**evidence, "category": BanCategory(evidence["category"]),
+            "severity": BanSeverity(evidence["severity"])}
+
+
 async def _stored_evidence(session, user_id: int, channel_id: int) -> dict[str, str | None]:
     """What this chat's own records hold about an account, as arguments for a ban."""
     profile = await session.scalar(
@@ -1954,6 +1982,12 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # The bot records its own bans where it makes them.
     if not (newly_banned or unbanned or gone or joined) or change.from_user.id == context.bot.id:
         return
+    user_id = change.new_chat_member.user.id
+    async with account_lock(user_id):
+        await _member_changed(context, change, newly_banned, unbanned, gone, joined)
+
+
+async def _member_changed(context, change, newly_banned, unbanned, gone, joined):
     channel_id = change.chat.id
     user_id = change.new_chat_member.user.id
     async with SessionLocal() as session:
@@ -2090,6 +2124,11 @@ class _BotApplication(Application):
         await sender.close()
 
 
+async def _deliver_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await on_join_request(update, context)
+    await context.application.update_queue.finish(update.update_id)
+
+
 def build_bot_application() -> Application:
     """Create configured python-telegram-bot Application."""
     # Imported here: the appeals module uses this one's admin checks.
@@ -2110,6 +2149,7 @@ def build_bot_application() -> Application:
     )
     app = (
         Application.builder()
+        .update_queue(JoinQueue(bot))
         .bot(bot)
         .application_class(_BotApplication)
         .concurrent_updates(PerChatUpdateProcessor())
@@ -2132,7 +2172,7 @@ def build_bot_application() -> Application:
     app.add_handler(CommandHandler("setup", setup_command))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
-    app.add_handler(ChatJoinRequestHandler(on_join_request))
+    app.add_handler(ChatJoinRequestHandler(_deliver_join))
     app.add_handler(CallbackQueryHandler(on_chat_setup_callback, pattern=r"^chatsetup_"))
     app.add_handler(CallbackQueryHandler(on_chat_attach_callback, pattern=r"^chatattach_"))
     app.add_handler(CallbackQueryHandler(on_setup_remove_callback, pattern=r"^setup_rm_"))
@@ -2248,6 +2288,7 @@ async def keep_for_admins(
     decision: str,
     name: str | None,
     username: str | None,
+    *, evidence: dict | None = None,
 ) -> str:
     """After a decision that failed part way: what took effect, with any open request listed.
 
@@ -2257,7 +2298,7 @@ async def keep_for_admins(
     status = await _member_status(app, channel_id, user_id) if app else None
     if decision == "block":
         if status != ChatMemberStatus.BANNED:
-            await record_waiting(channel_id, user_id, NOT_REMOVED, name or "", username)
+            await record_waiting(channel_id, user_id, NOT_REMOVED, name or "", username, evidence=evidence)
         return "block"
     if decision != "pending" and status in (
         ChatMemberStatus.MEMBER,
@@ -2291,8 +2332,6 @@ async def apply_verification_decision(
         except TelegramError as exc:
             logger.warning("Could not notify user %s: %s", telegram_user_id, exc)
         return "unavailable"
-    # They got a link after all and finished the check: a held profile speaks for them now.
-    await remove_waiting(channel_id, telegram_user_id)
     if matched_ban_id is not None:
         # Another community's ban number means nothing here.
         async with SessionLocal() as session:
@@ -2321,10 +2360,12 @@ async def apply_verification_decision(
                     "Then tap Approve (retry) under the alert. Or approve "
                     "their join request by hand."
                 )
+                await record_waiting(channel_id, telegram_user_id, UNDECIDED, "", None)
                 await _alert_admit_failed(
                     app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
                 )
                 return "pending"
+        await remove_waiting(channel_id, telegram_user_id)
         # A check held earlier (another device type) must not stay listed, or a Deny on it
         # would ban a member. Not marked approved: nobody approved what it recorded.
         try:
@@ -2363,6 +2404,7 @@ async def apply_verification_decision(
                 log_line=line,
             )
     elif decision == "pending":
+        await remove_waiting(channel_id, telegram_user_id)
         await log_to_ops_channel(
             app,
             "PENDING_REVIEW",
@@ -2395,6 +2437,8 @@ async def apply_verification_decision(
                 admin_ops_chat_id=admin_ops_chat_id,
                 droppable=False,
             )
+        else:
+            await remove_waiting(channel_id, telegram_user_id)
         event_type = "BAN_EVASION" if "evasion" in reason.lower() else "BLOCKED"
         await log_to_ops_channel(
             app,

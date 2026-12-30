@@ -124,10 +124,6 @@ class Page:
     def wait_for_form(self) -> None:
         self.page.wait_for_selector("#form:not(.hidden)", timeout=10_000)
 
-    def type(self, text: str) -> None:
-        self.page.click("#typed")
-        self.page.keyboard.type(text)
-
     def press_continue(self) -> str:
         self.page.check("#privacy")
         self.page.click("#submit")
@@ -178,7 +174,6 @@ def test_page_still_uses_a_fingerprint_script_that_arrives_late(open_page) -> No
 def test_a_refused_submit_is_explained_in_words(status, code, open_page) -> None:
     tab = open_page(refusal=(int(status), code))
     tab.wait_for_form()
-    tab.type(VERIFICATION_SENTENCE)
 
     hint = tab.press_continue()
 
@@ -189,7 +184,6 @@ def test_a_refused_submit_is_explained_in_words(status, code, open_page) -> None
 def test_an_out_of_date_page_says_to_reload(open_page) -> None:
     tab = open_page(refusal=(400, "challenge_invalid"))
     tab.wait_for_form()
-    tab.type(VERIFICATION_SENTENCE)
 
     assert "Reload this page" in tab.press_continue()
 
@@ -202,35 +196,12 @@ def test_a_second_browser_is_told_to_go_back_to_the_first(open_page) -> None:
     assert "first opened in another browser" in tab.page.text_content("#error-text")
 
 
-def test_emptying_the_box_starts_the_typing_sample_again(open_page) -> None:
+def test_consent_and_verify_without_typing(open_page) -> None:
     tab = open_page()
     tab.wait_for_form()
-    for _ in range(4):
-        tab.type(VERIFICATION_SENTENCE[:110])
-        tab.page.keyboard.press("Control+A")
-        tab.page.keyboard.press("Backspace")
-    tab.type(VERIFICATION_SENTENCE)
-
+    assert tab.page.locator("textarea").count() == 0
+    assert tab.page.is_disabled("#submit")
     tab.press_continue()
-
-    sent = tab.submits[-1]["keystrokes"]
-    assert [event["key"] for event in sent] == list(VERIFICATION_SENTENCE)
-    tab.page.wait_for_selector("#success:not(.hidden)", timeout=2_000)
-
-
-def test_a_long_correction_history_still_fits_what_the_server_takes(open_page) -> None:
-    tab = open_page()
-    tab.wait_for_form()
-    tab.type(VERIFICATION_SENTENCE[0])  # stays, so the box never empties
-    for _ in range(3):
-        tab.page.keyboard.type(VERIFICATION_SENTENCE[1:111])
-        for _ in range(110):
-            tab.page.keyboard.press("Backspace")
-    tab.page.keyboard.type(VERIFICATION_SENTENCE[1:])
-
-    tab.press_continue()
-
-    sent = tab.submits[-1]["keystrokes"]
-    assert len(sent) == 500
-    assert sent[0]["down"] == 0
-    tab.page.wait_for_selector("#success:not(.hidden)", timeout=2_000)
+    sent = tab.submits[-1]
+    assert sent["privacy_accepted"] and sent["challenge_proof"]
+    assert not {"keystrokes", "typed_text", "capture_method", "wpm"} & sent.keys()

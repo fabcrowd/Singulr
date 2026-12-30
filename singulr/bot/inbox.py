@@ -1,0 +1,74 @@
+"""Persist join updates before the single Telegram poller advances its offset."""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from telegram import Update
+
+from singulr import db
+from singulr.models import JoinInbox
+from singulr.services.waiting import recover_decisions
+
+
+class JoinQueue(asyncio.Queue):
+    def __init__(self, bot):
+        super().__init__()
+        self.bot = bot
+        prefix = bot.token.partition(":")[0]
+        self.bot_id = int(prefix) if prefix.isdigit() else 0
+
+    async def put(self, item):
+        if isinstance(item, Update) and item.chat_join_request:
+            request = item.chat_join_request
+            # Never persist invite URLs, bios or unrelated Telegram fields.
+            payload = json.dumps({
+                "update_id": item.update_id,
+                "chat_join_request": {
+                    "chat": {"id": request.chat.id, "type": request.chat.type},
+                    "date": int(request.date.timestamp()),
+                    "from": {
+                        key: value for key, value in request.from_user.to_dict().items()
+                        if key in {"id", "is_bot", "first_name", "last_name", "username", "language_code"}
+                    },
+                    "user_chat_id": request.user_chat_id,
+                },
+            })
+            for delay in (1, 2, 4, None):
+                try:
+                    async with db.SessionLocal() as session:
+                        if await session.get(JoinInbox, (self.bot_id, item.update_id)):
+                            return
+                        session.add(JoinInbox(
+                            bot_id=self.bot_id, update_id=item.update_id, payload=payload
+                        ))
+                        await session.commit()
+                    break
+                except SQLAlchemyError:
+                    if delay is None:
+                        raise
+                    await asyncio.sleep(delay)
+        await super().put(item)
+
+    async def restore(self):
+        async with db.SessionLocal() as session:
+            await recover_decisions(session)
+            await session.execute(delete(JoinInbox).where(
+                JoinInbox.finished < datetime.now(UTC) - timedelta(days=7)
+            ))
+            rows = await session.scalars(select(JoinInbox.payload).where(
+                JoinInbox.bot_id == self.bot_id, JoinInbox.finished.is_(None)
+            ).order_by(JoinInbox.update_id))
+            pending = list(rows)
+            await session.commit()
+        for payload in pending:
+            await super().put(Update.de_json(json.loads(payload), self.bot))
+
+    async def finish(self, update_id):
+        async with db.SessionLocal() as session:
+            await session.execute(update(JoinInbox).where(
+                JoinInbox.bot_id == self.bot_id, JoinInbox.update_id == update_id
+            ).values(payload=None, finished=datetime.now(UTC)))
+            await session.commit()

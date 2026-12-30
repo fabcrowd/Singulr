@@ -296,12 +296,9 @@ def test_x9_pasted_sentence(app, fake, web):
     link = a.ask_to_join(community, user)
     page = web.context(link, a.DESKTOP).new_page()
     assert a.open_link(page, link) == "form"
-    prevented = page.evaluate(
-        "() => !document.querySelector('#typed').dispatchEvent("
-        "new ClipboardEvent('paste', {cancelable: true, bubbles: true}))"
-    )
-    assert prevented, "the page let a paste through"
-    assert "type the sentence manually" in page.inner_text("#match-hint")
+    assert page.locator("#typed").count() == 0
+    assert page.is_disabled("#submit")
+    # Malformed payloads from legacy clients remain invalid.
     answer = a.api_verify(a.ask_to_join(community, a.new_user(fake)), keystrokes=[])
     assert (answer.status, answer.detail) == (400, "typing_required"), answer
 

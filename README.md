@@ -1,11 +1,11 @@
 # Singulr
 
-A Telegram bot that checks people before they join a chat, so that someone you banned cannot quietly come back
-on a new account. It works for any number of independent communities on one deployment.
+Singulr checks Telegram join requests for signs that a banned person is returning on a new account.
+One deployment can protect multiple independent communities.
 
 When a person asks to join through the bot's invite link, the bot sends them a one-time link to a short web page.
-The page reads the browser's device fingerprint, a few device values (screen, time zone, platform) and how the
-person types one fixed sentence. The server compares
+The page checks the browser fingerprint and device characteristics such as screen size, time zone
+and platform. The applicant accepts the privacy policy and terms, then taps **Verify**. The server compares
 that with the community's bans and decides. Most people are let in within a few seconds and the admins hear
 nothing.
 
@@ -30,12 +30,10 @@ What the check can and cannot do:
 - A banned account, a banned browser, or a banned device on the banned person's network is refused.
 - A device that looks like a banned one is held or noted, never refused on that alone: identical phones are
   different people.
-- Typing rhythm is supporting evidence only. It never holds or refuses anyone by itself.
-- A typing sample sent again by another account is held. For that, at most two timing patterns per account
-  and community are kept for 7 days, from the first and the newest attempt that reached a decision, whatever
-  the outcome: two lists of gaps between key presses with the typing speed taken out, no keys and no text.
-  A daily clean-up removes them after the 7 days, so they are kept for about 8 days at most.
-- A banned person on a new device and a new network is not recognised. Nothing the page can see links them.
+- The current page captures no typing. Older clients can still submit samples. Their replay patterns
+  expire after 7 days and daily cleanup removes them after about 8 days at most.
+- Someone who deletes and recreates their Telegram account can appear as a new user. Singulr currently
+  does not collect phone numbers. If the person also changes devices and networks, the check can miss them.
 
 ## Install it in your chat
 
@@ -91,10 +89,12 @@ uvicorn singulr.main:app --host 0.0.0.0 --port 8000
 
 Every setting is described in [.env.example](.env.example). Never commit `.env`.
 
-With Docker: [docs/DEPLOY.md](docs/DEPLOY.md) (own host) or [docs/DEPLOY_SHARED_HOST.md](docs/DEPLOY_SHARED_HOST.md)
-(behind another stack's reverse proxy). The image runs as a non-root user.
+For the shared VPS, use the [independent Cloudflare Tunnel](docs/DEPLOY_TUNNEL.md).
+It leaves the poker proxy running. Other Docker options include a [dedicated host](docs/DEPLOY.md)
+or [sharing another stack's reverse proxy](docs/DEPLOY_SHARED_HOST.md). The image runs as a non-root user.
 
-Check it is working: `curl http://localhost:8000/health`. `bot_running: true` means the bot is polling. The
+Check `/health` on the public HTTPS hostname, or run `curl http://localhost:8000/health` for local development.
+`bot_running: true` means the bot is polling. The
 endpoint answers 503 when the database is down or when a token is set but the bot is not polling. Start-up
 problems (a rejected token, another program using the token, a bad public address) are logged once each, in
 plain words, and never include the token.
@@ -157,11 +157,35 @@ Two optional sources can name known bad accounts:
 - **External service**: set `SOCIAL_API_URL` and `SOCIAL_API_KEY`; each chat opts in through `/security`. The
   service receives the user id, username and display name only, never fingerprint or IP data.
 
-## The verification sentence
+## Verification without typing
 
-People type exactly:
+The current form sends no text or keystroke data. One-time links, challenge validation,
+server timing, device matching, network checks and rate limits still apply.
+Typing replay and rhythm checks apply only to legacy submissions. A valid challenge alone
+cannot establish that a human completed the check.
 
-> Welcome to Singulr! I confirm that I am joining as myself, with 1 account only. I agree to the rules and will keep this account secure.
+In the core simulation, all 92 scenario groups had the same outcome counts with and without
+typing. Under Balanced, Singulr blocked 20 of 40 simulated evasion attempts, held 16 for review
+and admitted 4 on a new device and network. The simulation excludes typing-specific attacks
+and disables the timing minimum, so it cannot establish equivalent protection against automation.
+
+Run the original balance script to prepare the dataset and measure legacy clients.
+Compare the same core scenarios with the current form using
+`python scripts/balance.py --no-typing --out cache/balance/no-typing.md`.
+
+## Planned detection upgrades
+
+The [verification roadmap](docs/VERIFICATION_ROADMAP.md) covers Telegram identity binding,
+automation checks, verified phone matching, native device recognition, network intelligence
+and account relationships. These features are planned. The default journey should stay short,
+with extra checks reserved for suspicious attempts.
+
+Phone matching requires consent and a verified number from the earlier account. It cannot
+recover missing numbers from historical bans. A number match should go to review because
+numbers can change owners. A shared network or VPN alone should never trigger a ban.
+
+Start implementation with the [detection handoff](tasks/DETECTION_HANDOFF.md).
+It defines the comparison cases, release targets and rollback steps.
 
 ## Agent tooling
 

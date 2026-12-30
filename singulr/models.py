@@ -129,6 +129,7 @@ class WaitingPerson(Base):
     channel_id: Mapped[int] = mapped_column(BigInteger, index=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger)
     kind: Mapped[str] = mapped_column(String(16))
+    retry_evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # As shown when the person was recorded.
     name: Mapped[str] = mapped_column(String(256), default="")
     username: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -345,3 +346,13 @@ class ChannelSecuritySettings(Base):
     wizard_version: Mapped[int] = mapped_column(Integer, default=1)
     automation_flag_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     ai_pending_score_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class JoinInbox(Base):
+    """A pending Telegram delivery or a short-lived deduplication marker."""
+
+    __tablename__ = "join_inbox"
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    payload: Mapped[str | None] = mapped_column(Text)
+    finished: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

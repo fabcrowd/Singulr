@@ -13,6 +13,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from singulr import db
+from singulr.services.moderation import account_lock
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.chat_setup import get_registered_channel_ids
 from singulr.bot.handlers import (
@@ -381,7 +382,15 @@ async def on_appeal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if query.message:
             await query.message.reply_text(NOT_ADMIN_TEXT)
         return
-    app = context.application
+    async with db.SessionLocal() as session:
+        target = await session.scalar(
+            select(AppealRecord.telegram_user_id).where(AppealRecord.id == appeal_id)
+        )
+    async with account_lock(target or 0):
+        await _decide_appeal(query, context.application, channel_id, appeal_id, action)
+
+
+async def _decide_appeal(query, app, channel_id, appeal_id, action):
     async with db.SessionLocal() as session:
         appeal = await session.get(AppealRecord, appeal_id)
         ban = await session.get(Ban, appeal.ban_id) if appeal and appeal.ban_id else None

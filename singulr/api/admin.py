@@ -11,6 +11,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram.error import TelegramError
 
+from singulr.services.moderation import account_lock
 from singulr.api.security import require_admin_key
 from singulr.bot.chat_setup import get_registered_channel_ids
 from singulr.bot.appeals import still_banned_note
@@ -85,6 +86,15 @@ async def unban_user(
     """Locally overturn a ban and emit chain overturn when configured."""
     if body.ban_id is None and body.telegram_user_id is None:
         raise HTTPException(status_code=400, detail="ban_id_or_telegram_user_id_required")
+    target = body.telegram_user_id
+    if body.ban_id is not None:
+        target = await session.scalar(select(Ban.telegram_user_id).where(Ban.id == body.ban_id))
+        await session.commit()
+    async with account_lock(target or 0):
+        return await _unban_locked(body, session)
+
+
+async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any]:
     # Read first: afterwards these rows cannot be told from older lifted ones.
     lifted_chats = await _chats_of_active_bans(session, body)
     active_ids = await _active_ban_ids(session, body)

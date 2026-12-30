@@ -119,7 +119,7 @@ def _smoke(health: dict, code: int = 200) -> subprocess.CompletedProcess[str]:
             [
                 POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass",
                 "-File", str(REPO / "scripts" / "smoke-deploy.ps1"),
-                "-BaseUrl", f"http://127.0.0.1:{server.server_address[1]}",
+                "-TimeoutSeconds", "0", "-BaseUrl", f"http://127.0.0.1:{server.server_address[1]}",
             ],
             env=env, capture_output=True, text=True, timeout=60,
         )
@@ -217,3 +217,8 @@ async def test_open_button_stays_where_it_works(
         api_client, db_session, monkeypatch, used=True, status=status, username=username
     )
     assert detail["channel_url"] == url
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not installed")
+def test_smoke_rejects_startup_grace():
+    assert _smoke(_health(bot_running=False)).returncode != 0

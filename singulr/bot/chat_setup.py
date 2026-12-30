@@ -1419,6 +1419,21 @@ def _setup_remove_confirm_keyboard(channel_id: int) -> InlineKeyboardMarkup:
 async def _with_rights_notes(bot, rows: list[ChatRole], text: str) -> str:
     """Append which switches are still off in each protected chat."""
     for row in rows:
+        if row.role in (ROLE_LOG, ROLE_OPS):
+            title = row.title or str(row.chat_id)
+            try:
+                member = await bot.get_chat_member(row.chat_id, bot.id)
+            except TelegramError:
+                text += f"\n\nI could not check posting rights in {title}. Try /setup again."
+                continue
+            if (
+                member.status in ("left", "kicked")
+                or (row.chat_type == "channel" and member.status != "creator"
+                    and getattr(member, "can_post_messages", None) is not True)
+                or (member.status == "restricted" and not member.can_send_messages)
+            ):
+                text += f"\n\nI cannot post in {title}. Restore posting rights and send /setup."
+            continue
         if row.role != ROLE_CHANNEL:
             continue
         missing, status = await bot_rights(bot, row.chat_id, row.chat_type)

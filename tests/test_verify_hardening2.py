@@ -196,6 +196,25 @@ async def test_a_submit_right_after_the_first_precheck_is_held(
     assert response.json() == {"decision": "pending"}
 
 
+async def test_no_typing_still_checks_server_time_consent_and_link_reuse(
+    api_client, db_session, settings_env
+) -> None:
+    settings_env(MIN_VERIFY_ELAPSED_MS=None)
+    token = await _token(db_session)
+    pre = await _precheck(api_client, token)
+    body = _body(token, await _proof(pre, token, REAL_ID))
+    for field in ("keystrokes", "typed_text", "capture_method", "wpm", "error_count"):
+        body.pop(field, None)
+    url = "/api/verify/submit"
+    refused = await api_client.post(url, json={**body, "privacy_accepted": False})
+    assert refused.json()["detail"] == "privacy_required"
+    invalid = await api_client.post(url, json={**body, "challenge_proof": "invalid"})
+    assert invalid.json()["detail"] == "challenge_invalid"
+    response = await api_client.post(url, json=body)
+    assert response.json() == {"decision": "pending"}
+    assert (await api_client.post(url, json=body)).status_code == 410
+
+
 async def test_the_first_precheck_time_is_kept_and_counted(
     api_client, db_session, settings_env
 ) -> None:

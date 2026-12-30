@@ -66,6 +66,7 @@ class ChatMemberBody(BaseModel):
 class UserRef(BaseModel):
     user_id: int
     # The test's clock control: how long ago the person asked. No clock is patched.
+    user_chat_id: int | None = None
     age_seconds: int = 0
 
 
@@ -141,6 +142,8 @@ def control_router(state: State) -> APIRouter:
         if chat["members"].get(body.user_id, {}).get("status") == "kicked":
             raise HTTPException(400, RULES["join.user_banned"].description)
         now = time.time() - body.age_seconds
+        if body.user_chat_id and body.user_chat_id != body.user_id:
+            state.private_chats[body.user_chat_id] = body.user_id
         chat["pending"][body.user_id] = now
         # "The bot must have the can_invite_users administrator right in the chat to
         # receive these updates."
@@ -149,7 +152,7 @@ def control_router(state: State) -> APIRouter:
             {
                 "chat": state.chat_ref(chat_id),
                 "from": state.user(body.user_id),
-                "user_chat_id": body.user_id,
+                "user_chat_id": body.user_chat_id or body.user_id,
                 "date": int(now),
             },
         )

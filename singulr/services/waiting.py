@@ -36,6 +36,8 @@ NOT_REMOVED = "not_removed"
 _OUTLIVES_A_BAN = (APPEAL, NOT_REMOVED)
 # A join request that has its link, or was refused one for now, and no finished check.
 LINK_SENT = "link_sent"
+DECIDING = "deciding"
+REFUSING = "refusing"
 # The waits that a delivered link turns into LINK_SENT.
 _WAITS_FOR_A_LINK = (LINK_NOT_SENT, LATE_REQUEST)
 # Join requests with no finished check: /verify gives a link for these at any age.
@@ -91,7 +93,7 @@ async def waiting_people(session: AsyncSession, chats: list[int]) -> list[Waitin
             .execution_options(populate_existing=True)
         )
         for row in rows.all():
-            if row.kind == LINK_SENT:
+            if row.kind in (LINK_SENT, DECIDING, REFUSING):
                 continue
             name = f"{row.name} (@{row.username})" if row.username else row.name
             appeal_id = None
@@ -132,7 +134,8 @@ async def _open_appeal_id(session: AsyncSession, user_id: int, channel_id: int) 
 
 
 async def record_waiting(
-    channel_id: int, user_id: int, kind: str, name: str, username: str | None
+    channel_id: int, user_id: int, kind: str, name: str, username: str | None,
+    *, evidence: dict | None = None,
 ) -> None:
     """Store a person with no profile who waits; a new request starts the wait again.
 
@@ -149,6 +152,7 @@ async def record_waiting(
             if row is None:
                 row = WaitingPerson(channel_id=channel_id, telegram_user_id=user_id)
                 session.add(row)
+            row.retry_evidence = evidence
             row.kind = kind
             row.name = name[:256]
             row.username = username
@@ -159,7 +163,26 @@ async def record_waiting(
         logger.exception("Could not record that %s is waiting in %s", user_id, channel_id)
 
 
-async def forget_waiting(session: AsyncSession, channel_id: int, user_id: int) -> None:
+async def checkpoint_decision(session, token, *, blocked: bool, evidence=None) -> None:
+    """Commit alongside the spent token, before releasing the database for Telegram."""
+    await session.execute(update(WaitingPerson).where(
+        WaitingPerson.channel_id == token.channel_id,
+        WaitingPerson.telegram_user_id == token.telegram_user_id,
+        WaitingPerson.kind.in_((LINK_SENT, *_WAITS_FOR_A_LINK)),
+    ).values(kind=REFUSING if blocked else DECIDING, retry_evidence=evidence))
+
+
+async def recover_decisions(session: AsyncSession) -> None:
+    """On single-poller startup, expose interrupted decisions without replaying them."""
+    for original, recovered in ((REFUSING, NOT_REMOVED), (DECIDING, UNDECIDED)):
+        await session.execute(update(WaitingPerson).where(
+            WaitingPerson.kind == original
+        ).values(kind=recovered, announced_at=None))
+
+
+async def forget_waiting(
+    session: AsyncSession, channel_id: int, user_id: int, *, preserve_refusal: bool = False
+) -> None:
     """Drop the waiting row; the caller commits.
 
     Not an appeal: only an admin's decision ends that wait.
@@ -168,7 +191,7 @@ async def forget_waiting(session: AsyncSession, channel_id: int, user_id: int) -
         delete(WaitingPerson).where(
             WaitingPerson.telegram_user_id == user_id,
             WaitingPerson.channel_id == channel_id,
-            WaitingPerson.kind != APPEAL,
+            WaitingPerson.kind.not_in((APPEAL, REFUSING) if preserve_refusal else (APPEAL,)),
         )
     )
 

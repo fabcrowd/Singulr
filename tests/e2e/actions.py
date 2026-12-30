@@ -412,9 +412,7 @@ def open_link(page, link: str) -> str:
 
 def fill_form(page, profile, persona, *, by_word: bool = False) -> None:
     page.check("#privacy")
-    sentence = page.inner_text("#sentence").strip().strip('"')
-    delays = harness.typing_delays(sentence, persona)
-    harness.type_sentence(page, profile, delays, sentence, by_word=by_word)
+    assert page.locator("#typed").count() == 0
     page.wait_for_selector("#submit:not([disabled])")
 
 
@@ -429,7 +427,7 @@ def verify_in(
     context, link: str, profile: harness.Profile, persona: harness.Persona | None = None,
     *, by_word: bool = False, block_script: bool = False,
 ) -> Visit:
-    """Open the link in a new tab, type the sentence, press Continue.
+    """Open the link in a new tab, accept the terms and press Verify.
 
     `block_script` aborts the fingerprint library in this tab only.
     """

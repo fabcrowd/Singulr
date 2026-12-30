@@ -334,6 +334,7 @@ class Sim:
         self.verify_api = verify_api
         self.db_path = db_path
         self.pro_confidence = pro_confidence
+        self.no_typing = False
         self.sentence = VERIFICATION_SENTENCE
         self.models, self.handlers = models, handlers
         self.engine, self.base, self.sessions = engine, Base, SessionLocal
@@ -373,15 +374,22 @@ class Sim:
         verify_api.check_known_bad = check
         verify_api.apply_verification_decision = apply
 
+    async def _release_database(self) -> None:
+        # Alert delivery can still be using the previous scenario's database.
+        from singulr.services.outbound import sender
+
+        await sender.drain()
+        await self.engine.dispose()
+
     async def close(self) -> None:
         module, real_check, real_apply = self._originals
         module.check_known_bad = real_check
         module.apply_verification_decision = real_apply
         await self.client.aclose()
-        await self.engine.dispose()
+        await self._release_database()
 
     async def fresh(self, preset: str) -> None:
-        await self.engine.dispose()
+        await self._release_database()
         self.db_path.unlink(missing_ok=True)
         async with self.engine.begin() as conn:
             await conn.run_sync(self.base.metadata.create_all)
@@ -391,6 +399,15 @@ class Sim:
         self.bot.members.clear()
         self.errors.clear()
         self.last_ip_session = 0
+        # Only the primary chat is configured by environment. The second one must
+        # be installed even in the scenario where nobody has run /security.
+        from singulr.bot.chat_setup import ROLE_CHANNEL
+
+        async with self.sessions() as session:
+            session.add(self.models.ChatRole(
+                chat_id=CHANNEL_2, role=ROLE_CHANNEL, chat_type="channel", title="Second"
+            ))
+            await session.commit()
         if preset == "none":
             return
         from singulr.services.channel_policy import upsert_channel_security_settings
@@ -534,6 +551,9 @@ class Sim:
             "env_flags": None if who.empty else who.device.env_flags(),
             "challenge_proof": compute_challenge_proof(secret, token=token, visitor_id=visitor),
         }
+        if self.no_typing:
+            for field in ("typed_text", "keystrokes", "capture_method", "error_count", "wpm"):
+                body.pop(field)
         body = goal2.add_device_profile(body, self.verify_api.SubmitBody, who.device)
         status, data = await self.post(who, "/api/verify/submit", body)
         if status != 200:
@@ -603,7 +623,7 @@ class Sim:
             events = self.capture(who)[0]
             yield (events[-1]["down"] / 1000 if events else 5.0) + 3.0
             seen = len(self.results)
-            if who.flow == "typo":
+            if not self.no_typing and who.flow == "typo":
                 typo = self.sentence.replace("account", "acount")
                 await self.submit(who, token, secret, outcome, typed=typo)
                 yield 6.0
@@ -715,7 +735,7 @@ class Sim:
             "SELECT 1 FROM bans WHERE telegram_user_id = :u AND status = 'active'", u=who.user_id
         )
         profile = await self.sql(
-            "SELECT 1 FROM profiles WHERE telegram_user_id = :u", u=who.user_id
+            "SELECT 1 FROM profiles WHERE telegram_user_id = :u AND keystroke_profile != '{}'", u=who.user_id
         )
         return {
             "ban row for user id": bool(by_id),
@@ -726,12 +746,12 @@ class Sim:
         }
 
     async def snapshot(self, target: Path) -> tuple[set, int]:
-        await self.engine.dispose()
+        await self._release_database()
         shutil.copyfile(self.db_path, target)
         return set(self.bot.members), self.last_ip_session
 
     async def restore(self, source: Path, state: tuple[set, int]) -> None:
-        await self.engine.dispose()
+        await self._release_database()
         shutil.copyfile(source, self.db_path)
         self.bot.members = set(state[0])
         self.last_ip_session = state[1]
@@ -1185,12 +1205,16 @@ async def simulate(args: argparse.Namespace, scratch: Path) -> list[str]:
     plan = build_smoke_plan(people) if args.smoke else build_plan(people)
     policies = ("none",) if args.smoke else POLICIES
     sim = Sim(scratch / "balance.db", pro_confidence=False)
+    sim.no_typing = args.no_typing
     try:
         report = header(people, plan) if not args.smoke else ["# Smoke run", ""]
+        if args.no_typing:
+            report[0] += " (no typing)"
+            report[2:3] = ["No typing data submitted. Original persona schedules retained."]
         results, added = {}, {}
         for preset in policies:
             results[preset] = await run_scenario(sim, plan, preset, scratch)
-            if not args.smoke:
+            if not args.smoke and not args.no_typing:
                 added[preset] = await goal2.run(
                     sys.modules[__name__], sim, preset, results[preset].state, scratch, people
                 )
@@ -1200,7 +1224,7 @@ async def simulate(args: argparse.Namespace, scratch: Path) -> list[str]:
             if preset in added:
                 report += goal2.report_lines(sys.modules[__name__], preset, added[preset])
         report += seed_report(plan, results["none"])
-        if not args.smoke:
+        if not args.smoke and not args.no_typing:
             variants = (
                 ("every browser reported confidence 0.99",
                  "not what the open-source page sends; shows what the 0.70 cut-off decides",
@@ -1239,6 +1263,7 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--smoke", action="store_true", help="two-typist plumbing check")
+    parser.add_argument("--no-typing", action="store_true", help="current browser payload, core scenarios")
     args = parser.parse_args()
     if not args.dataset.is_file():
         print(f"dataset not found: {args.dataset} (run scripts/balance.ps1)", file=sys.stderr)

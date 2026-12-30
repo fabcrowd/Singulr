@@ -1,5 +1,12 @@
 # Expected outcomes
 
+> Current browser flow: consent and Verify, with no text field or typing data.
+> The server clock in R9c still applies. References below to typing, paste,
+> sample replay and keyboard capture apply only to legacy API submissions.
+> Omitting both typing fields is valid. Malformed legacy samples are still rejected.
+> See [the rollout plan](../../docs/VERIFICATION_ROADMAP.md).
+
+
 Written on 2026-12-24 before the first run of the end-to-end suite and the balance simulator, so that the tests
 check what should happen and not what the code happened to do. A change to this file needs the legitimate and
 evader counts before and after (`docs/BALANCE.md`).

@@ -68,6 +68,10 @@ async def _start_bot() -> None:
     try:
         bot_app = build_bot_application()
         await bot_app.initialize()
+        from singulr.bot.inbox import JoinQueue
+
+        if isinstance(getattr(bot_app, "update_queue", None), JoinQueue):
+            await bot_app.update_queue.restore()
         await bot_app.start()
         if bot_app.updater:
             # Updates queued while the app was down are handled, not dropped.
@@ -273,7 +277,7 @@ async def privacy_page() -> FileResponse | HTMLResponse:
 <ul>
   <li><strong>Device fingerprint</strong> — a hash derived from browser characteristics. The raw value is never stored; only the hash is kept.</li>
   <li><strong>Device values</strong> — screen size, pixel ratio, color depth, time zone, platform and touch points. Only one combined hash is stored. Used, together with the IP address hash, to recognise a banned person who returns in another browser.</li>
-  <li><strong>Keystroke timing</strong> — key-down/key-up intervals while you type the verification sentence. Used to detect returning banned users by typing pattern. To recognize the same sample sent by another account, at most two timing patterns for your account in each community are also kept for 7 days, from your first and your newest attempt that reached a decision, whatever the outcome: two lists of gaps between your key presses with your typing speed taken out, no keys and no text. A daily clean-up removes them after the 7 days, so they are kept for about 8 days at most.</li>
+  <li><strong>Legacy verification</strong> &mdash; The current page collects no keystrokes. Older pages may send key timings used for a numerical profile. To detect repeated samples we keep at most two timing patterns per account and community for 7 days, without keys or text. Daily cleanup removes these patterns after about 8 days at most.</li>
   <li><strong>IP address hash</strong> — a one-way hash of your IP address. The raw IP is never stored.</li>
   <li><strong>Telegram user ID and display name</strong> — provided by Telegram when you request to join.</li>
   <li><strong>Browser identifier</strong> — a random identifier that the verify page keeps in your browser's storage and sends with each check. Only its hash is stored on the server. It is used to recognise a banned device that returns and a second account in the same browser. It stays on your device until you clear the site's data; on the server the hash is kept with your profile and any ban record, which are not deleted automatically.</li>
