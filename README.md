@@ -5,8 +5,8 @@ One deployment can protect multiple independent communities.
 
 When a person asks to join through the bot's invite link, the bot sends them a one-time link to a short web page.
 The applicant accepts the privacy policy and terms, then taps **Verify**. Only then does the page check the
-browser fingerprint and device characteristics such as screen size, time zone and platform; before that it
-collects and sends nothing about the person and loads no third-party script. The server compares
+browser fingerprint and device characteristics such as screen size, time zone and platform. Opening the page sends a normal HTTPS request. The page waits for consent before
+loading third-party code, storing the device token or submitting verification data. The server compares
 that with the community's bans and decides. Most people are let in within a few seconds and the admins hear
 nothing.
 
@@ -18,8 +18,8 @@ Every join ends in one of four ways:
 |---|---|---|
 | Admit | is let in | nothing |
 | Admit with a note | is let in | one note with Ban and Details buttons; nothing to do |
-| Hold | waits, and is told the request is under review | one card with Approve, Deny & Ban and Details |
-| Deny | is declined and banned, and told how to appeal | one record |
+| Hold | waits, and is told the request is under review | a review card or, during bursts, a summary with each ID and reason. Use `/held` to decide |
+| Deny | gets `denied` in Telegram and can use `/appeal` | one record |
 
 The rules behind these outcomes are written down in [tests/e2e/EXPECTATIONS.md](tests/e2e/EXPECTATIONS.md).
 How they treat legitimate people and returning banned people is measured in [docs/BALANCE.md](docs/BALANCE.md):
@@ -29,7 +29,7 @@ and 6 wait for one tap because they use the same phone model as a banned person.
 What the check can and cannot do:
 
 - A banned account, a banned browser, or a banned device on the banned person's network is refused.
-- Only someone who was banned before is refused or banned by the check. Automation signs and a name on the
+- Automatic denial requires a match to a prior ban. A shared browser can match a different person. Automation signs and a name on the
   blocklist hold the person for an admin instead, at every level. Leaving a chat and returning is not a ban.
 - A device that looks like a banned one is held or noted, never refused on that alone: identical phones are
   different people.
@@ -53,8 +53,12 @@ You need the bot running somewhere (next section). Then, in Telegram:
 
 That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private, and so does
 the record of every ban with its reason: an automatic refusal, and a ban made with a button, in Telegram or through
-the operator API (a few an hour; the rest are counted; you are not messaged about your own button). Optional,
-at any time:
+the operator API. If you set up a log chat, it records your button actions and overflow from private alerts.
+Without one, the installer also gets those ban reasons. Telegram delivery still depends on permissions.
+A voluntary departure creates no ban. A confirmed admin removal counts as a local ban. A time-limited
+Telegram restriction expires on its original schedule.
+
+Optional settings
 
 - Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.
 - Add the bot to a group or channel and tap **Log chat**. The bot posts there a record of every decision: one line each time someone is let in, held, refused, approved, declined, banned or unbanned, an appeal is opened or answered, a join request is closed after 14 days or a name changes. `/held` lists who is waiting.

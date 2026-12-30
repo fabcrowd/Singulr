@@ -736,6 +736,7 @@ class _HeldDigest:
     last_held: float = 0.0
     # The people the digest counts.
     users: list[int] = field(default_factory=list)
+    reasons: str = ""
     shown: int = 0
     # Chat, message and the private note in front of the text.
     message: tuple[int, int, str] | None = None
@@ -752,6 +753,7 @@ class _HeldDigest:
 
     def start_over(self) -> None:
         self.users = []
+        self.reasons = ""
         self.shown = 0
         self.message = None
 
@@ -1099,7 +1101,7 @@ async def _queue_held_digest(
         counted = digest.users[:count]
         try:
             await app.bot.edit_message_text(
-                chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count)
+                chat_id=chat_id, message_id=message_id, text=note + _held_digest_text(count) + digest.reasons
             )
         except RetryAfter:
             raise
@@ -1119,7 +1121,7 @@ async def _queue_held_digest(
         attempted = count
         counted = digest.users[:count]
         message = await app.bot.send_message(
-            chat_id=chat_id, text=note + _held_digest_text(count)
+            chat_id=chat_id, text=note + _held_digest_text(count) + digest.reasons
         )
         message_id = getattr(message, "message_id", None)
         if message_id is not None:
@@ -1164,6 +1166,7 @@ async def _digest_instead_of_card(
     admin_ops_chat_id: int | None,
     user_id: int | None,
     log_line: str | None,
+    reason: str | None,
 ) -> tuple[bool, asyncio.Future | None]:
     """Whether this held joiner is only counted, and if so the send that shows the count."""
     now = time.monotonic()
@@ -1175,6 +1178,12 @@ async def _digest_instead_of_card(
     if len(digest.cards) < HELD_CARDS_BEFORE_DIGEST:
         digest.cards.append(now)
         return False, None
+    detail = " ".join((reason or "Manual review required").split())[:300]
+    line = f"\n{user_id}: {detail}"
+    # Keep room for the private header and count. Never overwrite a queued batch.
+    if len((digest.reasons + line).encode("utf-16-le")) > 6000:
+        digest = _held[channel_id] = _HeldDigest(cards=digest.cards, last_held=now)
+    digest.reasons += line
     digest.users.append(user_id)
     if log_line:
         digest.lines.append(log_line)
@@ -1246,7 +1255,7 @@ async def log_to_ops_channel(
     """
     if event_type == "PENDING_REVIEW":
         only_counted, shown = await _digest_instead_of_card(
-            app, channel_id, admin_ops_chat_id, user_id, log_line
+            app, channel_id, admin_ops_chat_id, user_id, log_line, reason
         )
         if only_counted:
             return shown
@@ -1271,6 +1280,12 @@ async def log_to_ops_channel(
         display_name=display_name,
         username=username,
     )
+    # A cap or self-notification suppression must not erase the only ban record.
+    if event_type in _BAN_RECORDS and not await resolve_log_chat_id(channel_id):
+        actor_id = None
+        informational = False
+    else:
+        informational = event_type in _INFORMATIONAL
     return await send_to_admins(
         app,
         channel_id,
@@ -1278,10 +1293,10 @@ async def log_to_ops_channel(
         admin_ops_chat_id=admin_ops_chat_id,
         reply_markup=keyboard,
         dm_installer=event_type in _NEEDS_A_PERSON | _BAN_RECORDS,
-        informational=event_type in _INFORMATIONAL,
+        informational=informational,
         count_once=count_once,
         actor_id=actor_id,
-        droppable=event_type not in _PERSON_WAITING,
+        droppable=event_type not in (_PERSON_WAITING | _BAN_RECORDS),
         on_done=on_done,
     )
 

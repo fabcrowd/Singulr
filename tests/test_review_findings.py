@@ -553,18 +553,16 @@ async def test_a_refusal_stays_in_a_working_alerts_chat(db: AsyncSession) -> Non
     assert not [t for c, t in _sent(app) if c == ADMIN_B]
 
 
-async def test_a_raid_of_refusals_does_not_flood_the_installer(db: AsyncSession) -> None:
+async def test_each_refusal_reaches_the_installer_without_an_alternate_log(db: AsyncSession) -> None:
     await _add(db, _channel(CHANNEL_B, ADMIN_B))
     app = _app({(CHANNEL_B, ADMIN_B): "administrator"})
     for user_id in range(1000, 1020):
         await _refuse(app, user_id)
     await drain_alerts()
-    assert len(_records(app, ADMIN_B)) == 3
-
-    await app.job_queue.run_once.call_args.args[0](MagicMock())
-    await drain_alerts()
-    chat, summary = _sent(app)[-1]
-    assert chat == ADMIN_B and "17 more" in summary
+    records = _records(app, ADMIN_B)
+    assert len(records) == 20
+    for user_id in range(1000, 1020):
+        assert any(str(user_id) in card and "Known banned device" in card for card in records)
 
 
 async def test_an_admission_is_not_sent_in_private(db: AsyncSession) -> None:

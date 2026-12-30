@@ -8,7 +8,7 @@ The VPS still shares CPU, memory and uptime. Check available capacity before sta
 
 ## Existing Pages pilot
 
-The public Pages project forwards requests over a private service binding to the verification Worker. Keep the Pages hostname in PUBLIC_BASE_URL on the server. Leave the Worker?s public and preview URLs disabled.
+The public Pages project forwards requests over a private service binding to the verification Worker. Keep the Pages hostname in PUBLIC_BASE_URL on the server. Leave the Worker's public and preview URLs disabled.
 The Worker reaches the `singulr-pilot` HTTP VPC service over the tunnel at
 `app:8000`. This setup uses Docker DNS and needs no custom hostname or DNS changes.
 Skip the custom hostname instructions below. Keep the connector token on the host.
@@ -97,6 +97,25 @@ database, configured bot and active polling. Confirm two different networks
 produce distinct IP signals, then complete the [live walkthrough](PHASE_A_CHECKLIST.md#7-live-walkthrough)
 and [48-hour private pilot](DEPLOY_SHARED_HOST.md#private-pilot-and-monitoring).
 Revoke direct invites that skip join approval before sharing the protected link.
+
+## Scheduled backups
+
+On the Linux host, run these commands from the reviewed checkout as root.
+
+```sh
+install -D -m 700 deploy/backup.sh /usr/local/lib/singulr/backup.sh
+install -m 644 deploy/singulr-backup.service deploy/singulr-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl start singulr-backup.service
+systemctl enable --now singulr-backup.timer
+systemctl list-timers singulr-backup.timer
+```
+
+At 07:25 UTC the timer replaces the corresponding weekday slot in
+`/var/backups/singulr` after checking the archive contents. A failed dump or archive
+check preserves the previous file. Inspect failures with
+`journalctl -u singulr-backup.service`. Keep an encrypted copy off-host for VPS loss.
+Test the script with `sh tests/backup-check.sh` in a disposable Linux container.
 
 ## Updates and rollback
 

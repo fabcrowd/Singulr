@@ -77,7 +77,11 @@ def resolve_automation_outcome(
     *,
     policy: EffectivePolicy,
 ) -> AutomationOutcome | None:
-    """Hard signs hold, or deny under strict or an explicit block mode."""
+    """Name the outcome of hard signs: "block" under strict or block mode, else "pending".
+
+    The join is held for an admin either way (``check_known_bad``): no sign here is an
+    earlier ban.
+    """
     if not any(name in HARD_AUTOMATION_SIGNALS for name, _ in signals):
         return None
     if policy.security_preset == "strict" or policy.automation_flag_mode == "block":

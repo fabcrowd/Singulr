@@ -28,7 +28,7 @@ A chat whose admin never runs `/security` behaves as **balanced**. At every leve
 
 10. **open** — holds automated browsers and typing scripts for the admin. A device like a banned one that no member has, a second account in one browser, and a ban from another community are let in with a note.  
 11. **balanced** — holds a device like a banned one that no member has, a second account in one browser, a ban from another community, automated browsers, and many warning signs together. A common device like a banned one, and a network used by someone banned in the last 7 days, are let in with a note.  
-12. **strict** — holds every device like a banned one and every network used by someone banned in the last 7 days. Automated browsers are refused. At open and balanced the admin chooses in the wizard whether they are held or refused.
+12. **strict** — holds every device like a banned one and every network used by someone banned in the last 7 days. At every level, automation signals and profile list matches go to an admin for review. Only a match to an earlier ban can trigger automatic denial.
 
 ## Build and start
 

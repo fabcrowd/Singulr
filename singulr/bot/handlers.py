@@ -1047,10 +1047,10 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
         except TelegramError as exc:
             logger.warning("Could not decline banned user %s: %s", user.id, exc)
-        await log_decision(
+        await publish_ban(
             context.application, channel_id, user.id, "🛑 Refused",
             "Their join request was declined because a ban applies to this account.",
-            user=user,
+            name=_full_name(user), username=user.username,
         )
         return
 
@@ -1986,6 +1986,18 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     newly_banned = _banned_forever(change.new_chat_member) and not _banned_forever(
         change.old_chat_member
     )
+    # A member leaving voluntarily is their own actor. Only treat a distinct
+    # actor as a removal after confirming their admin role in this chat.
+    if (
+        change.new_chat_member.status == ChatMemberStatus.LEFT
+        and _is_in(change.old_chat_member)
+        and change.from_user.id not in (change.new_chat_member.user.id, context.bot.id)
+    ):
+        try:
+            actor = await context.bot.get_chat_member(change.chat.id, change.from_user.id)
+            newly_banned = actor.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+        except TelegramError:
+            logger.warning("Could not confirm removal actor for chat %s", change.chat.id)
     unbanned = (
         change.old_chat_member.status == ChatMemberStatus.BANNED
         and change.new_chat_member.status != ChatMemberStatus.BANNED

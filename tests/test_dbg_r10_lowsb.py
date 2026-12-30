@@ -70,7 +70,7 @@ async def test_the_automation_button_on_a_strict_chat_asks_nothing(
     [call] = update.callback_query.message.reply_text.await_args_list
     assert "reply_markup" not in call.kwargs, _replies(update)
     [text] = _replies(update)
-    assert "Strict always refuses" in text and "Level" in text, text
+    assert "held for you" in text and "at every level" in text and "refuse" not in text, text
 
 
 # --- low:4: the names of the request being decided -------------------------------

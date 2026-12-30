@@ -1158,13 +1158,22 @@ async def _publish_api_ban(body: InternalBanBody) -> None:
     app = get_application()
     # The operator's ban belongs to no one chat: the primary chat's admins are told.
     channel_id = body.channel_id or get_settings().channel_id
-    if not app or not channel_id:
-        return
     reason = " ".join(_PRIVATE_IN_REASON.sub("[removed]", body.reason).split())[:200]
     if body.reason == "admin_ban" or not reason:
         detail = "No reason given."
     else:
         detail = f"Reason: {reason.replace('_', ' ').rstrip('.')}."
+    if not app or not channel_id:
+        # A global decision must never go to an unrelated tenant.
+        notice = f"Operator ban for user ID {body.telegram_user_id}. {detail}"
+        logger.info("%s", notice)
+        operator = get_settings().admin_telegram_id
+        if app and operator:
+            try:
+                await app.bot.send_message(chat_id=operator, text=notice)
+            except Exception:  # noqa: BLE001 - the ban is already committed
+                logger.warning("Could not notify the operator about the ban")
+        return
     name, username = await log_identity(body.telegram_user_id, channel_id)
     await publish_ban(
         app,

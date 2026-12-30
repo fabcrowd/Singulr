@@ -230,7 +230,7 @@ async def test_leaving_and_asking_again_is_not_a_ban(
     context.application = app
     context.bot = app.bot
 
-    await handlers.on_chat_member(_member_update(ChatMemberMember, ChatMemberLeft), context)
+    await handlers.on_chat_member(_member_update(ChatMemberMember, ChatMemberLeft, actor=BANNED), context)
     request = test_review_findings._join_request(BANNED)
     with pytest.raises(RuntimeError):
         await handlers.on_join_request(request, context)
@@ -240,3 +240,66 @@ async def test_leaving_and_asking_again_is_not_a_ban(
     create.assert_awaited_once()
     app.bot.decline_chat_join_request.assert_not_awaited()
     app.bot.ban_chat_member.assert_not_awaited()
+
+
+async def test_installer_gets_own_reason_without_any_other_record(db: AsyncSession) -> None:
+    app = await _no_alerts_chat(db, log=False)
+    await _tap(f"deny_{CHANNEL_B}_{BANNED}", ADMIN_B, app)
+    [record] = _records(app, ADMIN_B)
+    assert "denied the verification request" in record
+
+
+async def test_admin_removal_with_left_status_records_a_local_ban(db: AsyncSession) -> None:
+    await _add(db, _channel(CHANNEL_A, ADMIN_A), _profile(BANNED))
+    app = _bot(CHANNEL_A, ADMIN_A)
+    context = MagicMock(application=app, bot=app.bot)
+    update = _member_update(ChatMemberMember, ChatMemberLeft, actor=ADMIN_A)
+    await handlers.on_chat_member(update, context)
+    await drain_alerts()
+    [ban] = await _bans(db)
+    assert ban.telegram_user_id == BANNED and not ban.shared
+    assert "removed" in _records(app, OPS_CHAT)[0]
+
+
+async def test_digest_retains_each_reason_across_rotation(db: AsyncSession, monkeypatch) -> None:
+    app = await _no_alerts_chat(db, log=False)
+    monkeypatch.setattr(telegram_actions, "HELD_CARDS_BEFORE_DIGEST", 0)
+    for i in range(40):
+        await telegram_actions.log_to_ops_channel(
+            app, "PENDING_REVIEW", channel_id=CHANNEL_B, user_id=900+i,
+            reason=f"case {i} " + "x" * 125,
+        )
+    await drain_alerts()
+    messages = [t for c, t in _sent(app) if c == ADMIN_B]
+    assert all(len(t) <= 4096 for t in messages)
+    for i in range(40):
+        assert any(f"{900+i}: case {i} " in t for t in messages)
+
+
+async def test_global_ban_without_primary_notifies_only_operator(db, monkeypatch):
+    from singulr.api.verify import InternalBanBody, _publish_api_ban
+
+    app = _bot(CHANNEL_A, ADMIN_A)
+    monkeypatch.setattr(runtime, "_application", app)
+    monkeypatch.setenv("CHANNEL_ID", "0")
+    monkeypatch.setenv("ADMIN_TELEGRAM_ID", str(ADMIN_A))
+    get_settings.cache_clear()
+    try:
+        await _publish_api_ban(InternalBanBody(telegram_user_id=BANNED, reason="raid"))
+        await drain_alerts()
+        [(recipient, message)] = _sent(app)
+        assert recipient == ADMIN_A and "raid" in message and str(BANNED) in message
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_existing_ban_renotifies_installer_on_request(db):
+    app = await _no_alerts_chat(db, log=False)
+    await _tap(f"deny_{CHANNEL_B}_{BANNED}", ADMIN_B, app)
+    app.bot.send_message.reset_mock()
+    request = test_review_findings._join_request(BANNED)
+    request.chat_join_request.chat.id = CHANNEL_B
+    context = MagicMock(application=app, bot=app.bot)
+    await handlers.on_join_request(request, context)
+    await drain_alerts()
+    assert any(c == ADMIN_B and "ban applies" in t for c, t in _sent(app))
