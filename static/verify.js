@@ -1,6 +1,6 @@
 /**
 
- * Singulr verification page — fingerprint + keystroke capture.
+ * Singulr verification page — device and network checks.
 
  */
 
@@ -100,14 +100,14 @@ const OTHER_BROWSER_MESSAGE =
 // The server's refusal codes, in words with a way out. A code is never shown.
 const SUBMIT_REFUSAL_MESSAGES = {
   challenge_invalid:
-    "This link was opened again, so this page is out of date. Reload this page and type the sentence again.",
+    "This link was opened again, so this page is out of date. Reload this page.",
   visitor_id_mismatch: OTHER_BROWSER_MESSAGE,
   privacy_required:
-    "Tick the box to accept the privacy policy and terms of service, then tap Continue.",
-  sentence_mismatch: "The sentence did not match. Reload this page and type it again.",
-  typing_required: "No typing was recorded. Clear the box and type the sentence by hand.",
+    "Tick the box to accept the privacy policy and terms of service, then tap Verify.",
+  sentence_mismatch: "Reload the page to use the latest verification form.",
+  typing_required: "Reload the page to use the latest verification form.",
   payload_too_large:
-    "The page had too much to send. Reload this page and type the sentence again.",
+    "The page had too much to send. Reload this page.",
 };
 const SUBMIT_FAILED_MESSAGE = "Verification failed. Reload this page and try again.";
 
@@ -495,6 +495,8 @@ async function loadFingerprint() {
 
 
   const data = await pre.json();
+  // Device checks run during the same interval the server measures.
+  const readyAt = performance.now() + (data.minimum_wait_ms || 0);
 
   if (!data.allowed) {
 
@@ -604,7 +606,7 @@ async function loadFingerprint() {
 
     deviceToken,
 
-    sentence: finalCheck.sentence,
+    readyAt,
 
     challengeSecret: finalCheck.challenge_secret,
 
@@ -614,251 +616,16 @@ async function loadFingerprint() {
 
 
 
-const keystrokes = [];
-const inputTimings = [];
-const MIN_KEY_EVENTS_FOR_RHYTHM = 8;
-const MAX_SENT_EVENTS = 500; // the server refuses a longer list
-const MIN_TYPING_MS = 3000; // the server's floor for a sample (R9c)
-
-let startTime = null;
-// When the box was tapped, and how much of its text came more than one character at a time.
-let focusTime = null;
-let bulkChars = 0;
-
-let errorCount = 0;
-
-
-
-function attachKeystrokeCapture(input) {
-
-  let lastUp = null;
-  let lastInput = null;
-  let lastLength = 0;
-
-
-
-  input.addEventListener("keydown", (e) => {
-
-    if (e.isComposing) return;
-
-    if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
-
-    const now = performance.now();
-
-    if (!startTime) startTime = now;
-
-    const flight = lastUp === null ? 0 : now - lastUp;
-
-    keystrokes.push({
-
-      key: e.key,
-
-      down: now - startTime,
-
-      up: null,
-
-      flight,
-
-    });
-
-  });
-
-
-
-  input.addEventListener("keyup", (e) => {
-
-    if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
-
-    const now = performance.now();
-
-    lastUp = now;
-
-    for (let i = keystrokes.length - 1; i >= 0; i -= 1) {
-
-      if (keystrokes[i].key === e.key && keystrokes[i].up === null) {
-
-        keystrokes[i].up = now - startTime;
-
-        break;
-
-      }
-
-    }
-
-  });
-
-  // What was typed before the box was emptied is not part of the sample that is sent.
-  const restart = () => {
-    keystrokes.length = 0;
-    inputTimings.length = 0;
-    startTime = null;
-    lastUp = null;
-    lastInput = null;
-    lastLength = 0;
-    bulkChars = 0;
-    focusTime = document.activeElement === input ? performance.now() : null;
-  };
-
-  input.addEventListener("focus", () => {
-    if (focusTime === null) focusTime = performance.now();
-  });
-
-  input.addEventListener("input", () => {
-    if (!input.value) {
-      restart();
-      return;
-    }
-    const grown = input.value.length - lastLength;
-    if (grown > 1) bulkChars += grown;
-    lastLength = input.value.length;
-    const now = performance.now();
-    if (!startTime) startTime = now;
-    inputTimings.push({
-      key: "input",
-      down: now - startTime,
-      up: now - startTime,
-      flight: lastInput === null ? 0 : now - lastInput,
-    });
-    lastInput = now;
-  });
-
-
-
-  input.addEventListener("paste", (e) => {
-
-    e.preventDefault();
-
-    errorCount += 1;
-
-    $("match-hint").textContent = "Please type the sentence manually.";
-
-    $("match-hint").className = "hint match-bad";
-
-    input.value = "";
-    restart(); // emptying the box from here fires no input event
-
-  });
-
-}
-
-/** The newest events the server takes, with their clock starting at the first one kept. */
-function newestEvents(events) {
-  if (events.length <= MAX_SENT_EVENTS) return events;
-  const kept = events.slice(-MAX_SENT_EVENTS);
-  const start = kept[0].down;
-  return kept.map((e) => ({ ...e, down: e.down - start, up: e.up - start }));
-}
-
-function spanMs(events) {
-  return events.length ? events[events.length - 1].up - events[0].down : 0;
-}
-
-/** True when the server would read these input timings as constant (its R9c floors). */
-function isConstant(events) {
-  const gaps = events.slice(1).map((e) => e.flight);
-  if (gaps.length < 3) return false;
-  const mean = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
-  const variance = gaps.reduce((sum, gap) => sum + (gap - mean) ** 2, 0) / gaps.length;
-  return Math.sqrt(variance) / mean < (gaps.length >= 10 ? 0.12 : 0.08);
-}
-
-/** The input events with their clock started when the box was tapped. */
-function sinceFocus(events) {
-  // The wait in front would be one outlier that makes constant timing look varied.
-  if (focusTime === null || !events.length || isConstant(events)) return events;
-  const wait = events[0].down + startTime - focusTime;
-  if (wait <= 0 || wait + spanMs(events) < MIN_TYPING_MS) return events;
-  const shifted = events.map((e) => ({ ...e, down: e.down + wait, up: e.up + wait }));
-  shifted[0].flight = wait;
-  return [{ key: "input", down: events[0].down, up: events[0].down, flight: 0 }, ...shifted];
-}
-
-function selectedKeystrokeCapture(text) {
-  const usableKeyEvents = keystrokes.filter(
-    (event) => event.up !== null && Number.isFinite(event.flight),
-  );
-  const mostlyBulk = bulkChars > text.length / 2;
-  // A quick correction must not stand for the whole of a sentence that was not typed by keys.
-  const keysCoverTheTyping =
-    spanMs(usableKeyEvents) >= MIN_TYPING_MS ||
-    (!mostlyBulk && spanMs(inputTimings) < MIN_TYPING_MS);
-  if (usableKeyEvents.length >= MIN_KEY_EVENTS_FOR_RHYTHM && keysCoverTheTyping) {
-    return { events: newestEvents(usableKeyEvents), method: "key_events" };
-  }
-  const events =
-    mostlyBulk && spanMs(inputTimings) < MIN_TYPING_MS ? sinceFocus(inputTimings) : inputTimings;
-  return { events: newestEvents(events), method: "input_timing" };
-}
-
-
-
-function validateTyping(input, expected) {
-
-  // What is sent is trimmed, so white space around the sentence is not a mistake.
-  const typed = input.value.trim();
-
-  if (typed === expected) {
-
-    $("match-hint").textContent = "Sentence matches.";
-
-    $("match-hint").className = "hint match-ok";
-
-    return true;
-
-  }
-
-  if (expected.startsWith(typed)) {
-
-    $("match-hint").textContent = "Keep typing…";
-
-    $("match-hint").className = "hint";
-
-    return false;
-
-  }
-
-  $("match-hint").textContent = "Character mismatch — check spelling.";
-
-  $("match-hint").className = "hint match-bad";
-
-  errorCount += 1;
-
-  return false;
-
-}
-
-
-
-function calcWpm(text, durationMs) {
-
-  if (!durationMs) return null;
-
-  const words = text.trim().split(/\s+/).length;
-
-  return Math.round((words / durationMs) * 60000);
-
-}
-
-
-
 async function submit(session) {
-  const input = $("typed");
-  const privacy = $("privacy");
-  const sentence = session.sentence;
-
-  if (!validateTyping(input, sentence) || !privacy.checked) return;
-
+  if (!$("privacy").checked || $("submit").disabled) return;
+  $("privacy").disabled = true;
   $("submit").disabled = true;
   $("match-hint").textContent = "Submitting…";
   $("match-hint").className = "hint";
 
   try {
-    const capture = selectedKeystrokeCapture(input.value);
-    const durationMs =
-      capture.events.length > 0
-        ? capture.events[capture.events.length - 1].down + 500
-        : 0;
-
+    const remaining = session.readyAt - performance.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
     if (!session.challengeSecret) {
       throw new Error("challenge_secret_missing");
     }
@@ -880,11 +647,6 @@ async function submit(session) {
         device_token: session.deviceToken,
         device_profile: collectDeviceProfile(),
         device_type: deviceType(),
-        capture_method: capture.method,
-        typed_text: input.value.trim(),
-        keystrokes: capture.events,
-        wpm: calcWpm(input.value, durationMs),
-        error_count: errorCount,
         privacy_accepted: true,
         env_flags: collectEnvFlags(),
         challenge_proof: challengeProof,
@@ -907,7 +669,7 @@ async function submit(session) {
       if (res.status >= 500) msg = SUBMIT_SERVER_ERROR_MESSAGE;
       $("match-hint").textContent = msg;
       $("match-hint").className = "hint match-bad";
-      $("submit").disabled = false;
+      $("privacy").disabled = false; $("submit").disabled = false;
       return;
     }
 
@@ -932,7 +694,7 @@ async function submit(session) {
     $("match-hint").textContent =
       `Could not submit verification. ${SUBMIT_SERVER_ERROR_MESSAGE}`;
     $("match-hint").className = "hint match-bad";
-    $("submit").disabled = false;
+    $("privacy").disabled = false; $("submit").disabled = false;
   }
 }
 
@@ -965,31 +727,11 @@ async function main() {
 
 
 
-  $("sentence").textContent = `"${session.sentence}"`;
-
-  const input = $("typed");
-
-  attachKeystrokeCapture(input);
-
-
-
-  const update = () => {
-
-    const ok = validateTyping(input, session.sentence);
-
-    $("submit").disabled = !(ok && $("privacy").checked);
-
-  };
-
-
-
-  input.addEventListener("input", update);
-
-  $("privacy").addEventListener("change", update);
-
+  const consent = $("privacy");
+  consent.addEventListener("change", () => {
+    $("submit").disabled = !consent.checked;
+  });
   $("submit").addEventListener("click", () => submit(session));
-
-
 
   show("form");
 

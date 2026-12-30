@@ -56,7 +56,7 @@ def test_join_request_to_member(chat_type, name, app, fake, web):
     visit = a.verify_in(web.context(link, profile, persona), link, profile, persona)
 
     body = visit.sent
-    assert body["capture_method"] == ("input_timing" if profile.mobile else "key_events")
+    assert not {"typed_text", "capture_method", "keystrokes"} & body.keys()
     assert body["device_type"] == ("mobile" if profile.mobile else "desktop")
     assert not body["visitor_id"].startswith("fb_"), "FingerprintJS did not run"
     assert body["env_flags"]["webdriver"] is False
@@ -121,7 +121,7 @@ def test_hold_then_deny_and_ban(name, start_app, fake, web):
         if c["method"] == "declineChatJoinRequest" and c["ok"] and c["params"]["user_id"] == second
     ]
     assert declined, "the join request was not declined"
-    assert "could not be completed" in a.dms(fake, second)[-1], a.dms(fake, second)
+    assert a.dms(fake, second)[-1] == "denied", a.dms(fake, second)
     bans = a.httpx.get(
         f"{app.url}/api/admin/bans", headers={"x-admin-key": harness.ADMIN_KEY}, trust_env=False
     ).json()

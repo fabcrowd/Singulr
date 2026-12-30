@@ -332,7 +332,7 @@ async def record_ban(
     # Read before anything is written: the records of one first ban all keep their profile.
     already_banned = further or await _banned_by_this_source(session, telegram_user_id, channel_id)
     # A banned person no longer waits. Committed with the ban below.
-    await forget_waiting(session, channel_id, telegram_user_id)
+    await forget_waiting(session, channel_id, telegram_user_id, preserve_refusal=True)
     # Banned again: what an earlier appeal cleared is over. The operator's ban and a trusted
     # chat's also apply in other chats.
     everywhere = not channel_id or channel_id in get_settings().trusted_channel_id_list

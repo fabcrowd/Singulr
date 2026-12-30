@@ -57,6 +57,9 @@ def _formatted(params: dict) -> tuple[str, str, list[dict]]:
 
 def _check_can_post(state: State, chat_id: int) -> None:
     if chat_id > 0:
+        if chat_id in state.private_chats.values():
+            raise Refusal("send.no_private_chat")
+        chat_id = state.private_chats.get(chat_id, chat_id)
         if chat_id not in state.users:
             raise Refusal("chat.not_found")
         if chat_id in state.blocked:

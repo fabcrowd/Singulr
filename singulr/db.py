@@ -101,6 +101,7 @@ async def _apply_schema_patches(conn) -> None:
             "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = "
             "to_regclass('ix_profiles_telegram_user_id') AND indisunique) THEN "
             "DROP INDEX ix_profiles_telegram_user_id; END IF; END $$",
+            "ALTER TABLE waiting_people ADD COLUMN IF NOT EXISTS retry_evidence JSON",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS channel_id BIGINT",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS held_at TIMESTAMPTZ",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS announced_at TIMESTAMPTZ",
@@ -183,6 +184,9 @@ async def _apply_schema_patches(conn) -> None:
         result = await conn.execute(text(f"PRAGMA table_info({table})"))
         return {row[1] for row in result.fetchall()}
 
+    waiting_cols = await _sqlite_columns("waiting_people")
+    if waiting_cols and "retry_evidence" not in waiting_cols:
+        await conn.execute(text("ALTER TABLE waiting_people ADD COLUMN retry_evidence JSON"))
     profile_cols = await _sqlite_columns("profiles")
     if profile_cols and "channel_id" not in profile_cols:
         await conn.execute(text("ALTER TABLE profiles ADD COLUMN channel_id BIGINT"))

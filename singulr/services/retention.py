@@ -21,6 +21,7 @@ from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.models import (
     IPSession,
+    JoinInbox,
     MessageLog,
     Profile,
     TypingPattern,
@@ -154,6 +155,11 @@ async def purge_old_data(session_factory: async_sessionmaker = SessionLocal) -> 
             after = [age >= last_age, tuple_(age, key) > tuple_(last_age, last_key)]
             await asyncio.sleep(RETENTION_BATCH_PAUSE_SECONDS)
         removed[model.__tablename__] = total
+    async with session_factory() as session:
+        await session.execute(delete(JoinInbox).where(
+            JoinInbox.finished < datetime.now(UTC) - timedelta(days=7)
+        ))
+        await session.commit()
     if get_settings().chain_enabled:
         await _blank_fallback_links(session_factory)
     return removed

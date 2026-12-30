@@ -1,5 +1,12 @@
 # Expected outcomes
 
+> Current browser flow: consent and Verify, with no text field or typing data.
+> The server clock in R9c still applies. References below to typing, paste,
+> sample replay and keyboard capture apply only to legacy API submissions.
+> Omitting both typing fields is valid. Malformed legacy samples are still rejected.
+> See [the rollout plan](../../docs/VERIFICATION_ROADMAP.md).
+
+
 Written on 2026-12-24 before the first run of the end-to-end suite and the balance simulator, so that the tests
 check what should happen and not what the code happened to do. A change to this file needs the legitimate and
 evader counts before and after (`docs/BALANCE.md`).
@@ -8,10 +15,10 @@ evader counts before and after (`docs/BALANCE.md`).
 
 | Name | Telegram state | What the admins get | What the user is told |
 |------|----------------|---------------------|-----------------------|
-| ADMIT | member. The bot restricts nobody and lifts no restriction: a mute set by an admin stays | nothing that asks for action | they passed and are being let in |
-| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | they passed and are being let in |
+| ADMIT | member. The bot restricts nobody and lifts no restriction: a mute set by an admin stays | nothing that asks for action | `verified` |
+| ADMIT+NOTE | member | one note in the alerts chat with Ban and Details buttons | `verified` |
 | HOLD | not a member, join request still open | one card with Approve, Deny & Ban and Details | under review |
-| DENY | join request declined, banned from the chat | one record with Details | not admitted, and how to appeal |
+| DENY | join request declined, banned from the chat | one record with Details | `denied` in Telegram. The verification page retains appeal instructions |
 
 "Admitted" in every table means the Telegram state, never only what the page showed.
 The bot messages a person before it approves their join request, because Telegram refuses a message to a requester

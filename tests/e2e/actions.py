@@ -268,13 +268,12 @@ def settle(fake: FakeTelegramClient, quiet: float = 0.7, limit: float = 20) -> N
 
 def being_let_in(message: str) -> bool:
     """The joiner is told they are being let in, without a claim that they already are."""
-    said = message.lower()
-    return "letting you into" in said and "you're in" not in said and "you are in " not in said
+    return message == "verified"
 
 
 def told_approved(message: str) -> bool:
     """The DM a joiner gets when an admin approves them."""
-    return "An admin approved your request" in message and being_let_in(message)
+    return being_let_in(message)
 
 
 def told_not_let_in(message: str) -> bool:
@@ -329,7 +328,7 @@ def outcome_problems(
     elif expected == "DENY":
         need(member["status"] == "kicked", f"not banned (status {member['status']})")
         need(not pending, "join request still open")
-        need("could not be completed" in last, f"user was last told {last!r}")
+        need(last == "denied", f"user was last told {last!r}")
         need(len(cards) == 1, f"expected one record, got {len(cards)}")
         need(any("details" in kinds(m) for m in cards), "record lacks Details")
     else:
@@ -412,9 +411,7 @@ def open_link(page, link: str) -> str:
 
 def fill_form(page, profile, persona, *, by_word: bool = False) -> None:
     page.check("#privacy")
-    sentence = page.inner_text("#sentence").strip().strip('"')
-    delays = harness.typing_delays(sentence, persona)
-    harness.type_sentence(page, profile, delays, sentence, by_word=by_word)
+    assert page.locator("#typed").count() == 0
     page.wait_for_selector("#submit:not([disabled])")
 
 
@@ -429,7 +426,7 @@ def verify_in(
     context, link: str, profile: harness.Profile, persona: harness.Persona | None = None,
     *, by_word: bool = False, block_script: bool = False,
 ) -> Visit:
-    """Open the link in a new tab, type the sentence, press Continue.
+    """Open the link in a new tab, accept the terms and press Verify.
 
     `block_script` aborts the fingerprint library in this tab only.
     """

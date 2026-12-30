@@ -847,3 +847,29 @@ async def test_submit_approve_registers_fingerprint_on_chain(
     fingerprint_arg = mock_register.await_args.args[0]
     assert fingerprint_arg.startswith("0x")
     mock_notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@patch("singulr.api.verify._notify_bot", new_callable=AsyncMock)
+async def test_submit_without_typing(
+    mock_notify: AsyncMock,
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Submit approves a user with no ban signals."""
+    token = await create_token(db_session, telegram_user_id=333, channel_id=99)
+    proof = await challenge_proof_for(api_client, token)
+
+    response = await api_client.post(
+        "/api/verify/submit",
+        json={k: v for k, v in _submit_body(token, challenge_proof=proof).items()
+              if k not in {"typed_text", "keystrokes", "capture_method", "error_count", "wpm"}},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == "approve"
+    mock_notify.assert_awaited_once()
+    notify_payload = mock_notify.await_args.args[0]
+    assert notify_payload["telegram_user_id"] == 333
+    assert notify_payload["channel_id"] == 99

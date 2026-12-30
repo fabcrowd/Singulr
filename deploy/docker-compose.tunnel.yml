@@ -1,0 +1,92 @@
+# Independent HTTPS via Cloudflare Tunnel. See docs/DEPLOY_TUNNEL.md.
+name: singulr
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # One process, never more: the bot uses long polling, and two pollers on one token conflict.
+  app:
+    image: ${SINGULR_IMAGE:-singulr:local}
+    build:
+      context: ..
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://singulr:${POSTGRES_PASSWORD:?set it in .env}@db:5432/singulr
+      # Only the application interprets forwarded headers.
+      FORWARDED_ALLOW_IPS: ""
+      TRUSTED_PROXY_IPS: ${TUNNEL_IP:-172.30.58.2}
+    # For the optional blocklist (SOCIAL_BLOCKLIST_PATH=data/<file>); unused without one.
+    volumes:
+      - ../data:/app/data:ro
+    expose:
+      - "8000"
+    # The host's first tenant keeps its memory: the kernel stops this container before it can starve the others.
+    mem_limit: 400m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      ingress:
+      data:
+    logging: *logging
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: singulr
+      POSTGRES_DB: singulr
+      # Read only when the volume is empty. Changing it later needs `alter role` as well.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - singulr_pg:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the temporary server of the first start listens on the socket only, and must not count as ready.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=singulr", "--dbname=singulr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    mem_limit: 256m
+    networks:
+      - data
+    logging: *logging
+
+  tunnel:
+    image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:?set a tested cloudflared release tag}
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    env_file:
+      - ${TUNNEL_ENV_FILE:-/etc/singulr/tunnel.env}
+    mem_limit: 128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      ingress:
+        ipv4_address: ${TUNNEL_IP:-172.30.58.2}
+    logging: *logging
+
+networks:
+  ingress:
+    ipam:
+      config:
+        - subnet: ${TUNNEL_SUBNET:-172.30.58.0/28}
+          # Keep dynamic allocations away from the trusted connector, even on recreation.
+          ip_range: ${TUNNEL_POOL:-172.30.58.8/29}
+  data:
+    internal: true
+
+volumes:
+  singulr_pg:

@@ -175,7 +175,7 @@ def test_l9_word_per_event_keyboard(name, app, fake, web):
         web.context(link, profile, persona), link, profile, persona, by_word=True
     )
     events = len(visit.sent.get("keystrokes", []))
-    assert 0 < events < 40, f"the page recorded {events} events"
+    assert events == 0, f"the page recorded {events} events"
     a.assert_outcome(community, user, "ADMIT", f"L9, {events} input events ({visit.shown})")
 
 

@@ -39,6 +39,7 @@ class State:
         self.reset()
 
     def reset(self) -> None:
+        self.private_chats: dict[int, int] = {}
         self.users: dict[int, dict] = {
             self.bot_id: {
                 "id": self.bot_id,
@@ -172,7 +173,7 @@ class State:
     def chat_ref(self, chat_id: int) -> dict:
         """The short Chat object; a positive id is a user's private chat."""
         if chat_id > 0:
-            user = self.users.get(chat_id)
+            user = self.users.get(self.private_chats.get(chat_id, chat_id))
             if user is None:
                 raise Refusal("chat.not_found")
             ref = {"id": chat_id, "type": "private", "first_name": user["first_name"]}

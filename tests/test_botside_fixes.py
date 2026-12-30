@@ -257,7 +257,8 @@ async def test_admitted_dm_is_well_formed() -> None:
 
     message = _sent(app, USER)[0]
     _assert_deliverable(message)
-    assert '<a href="https://t.me/crypto_news">Open group</a>' in message["text"]
+    assert message["text"] == "verified"
+    assert message["reply_markup"].inline_keyboard[0][0].url == "https://t.me/crypto_news"
 
 
 @pytest.mark.asyncio
@@ -321,7 +322,7 @@ async def test_flag_admits_and_sends_one_note(bot_db: AsyncSession) -> None:
     await drain_alerts()
     assert result == "flag"
     app.bot.approve_chat_join_request.assert_awaited_once()
-    assert _sent(app, USER)[0]["text"].startswith(f"{PASSED_DM} I am letting you into Test now.")
+    assert _sent(app, USER)[0]["text"] == "verified"
     (note,) = _sent(app, OPS)
     assert "Elevated risk" in note["text"]
     assert "verified from this IP" in note["text"] or "Ip velocity" in note["text"]

@@ -105,8 +105,10 @@ class FakeTelegramClient:
         body = {"by_user_id": by_user_id, "rights": list(rights), "updates": list(updates)}
         return self._call("POST", f"/chats/{chat_id}/upgrade", json=body)["id"]
 
-    def request_to_join(self, chat_id: int, user_id: int, *, age_seconds: int = 0) -> bool:
-        body = {"user_id": user_id, "age_seconds": age_seconds}
+    def request_to_join(
+        self, chat_id: int, user_id: int, *, age_seconds: int = 0, user_chat_id: int | None = None
+    ) -> bool:
+        body = {"user_id": user_id, "age_seconds": age_seconds, "user_chat_id": user_chat_id}
         return self._call("POST", f"/chats/{chat_id}/join_requests", json=body)["delivered"]
 
     def join_by_link(self, invite_link: str, user_id: int, *, age_seconds: int = 0) -> bool:

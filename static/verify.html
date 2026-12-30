@@ -36,27 +36,15 @@
 
     <div id="form" class="state hidden">
       <h1>Complete verification</h1>
-      <p class="subtitle">Type the sentence below to continue.</p>
-
-      <blockquote id="sentence" class="sentence"></blockquote>
-
-      <textarea
-        id="typed"
-        rows="4"
-        autocomplete="off"
-        autocorrect="off"
-        autocapitalize="off"
-        spellcheck="false"
-        placeholder="Type here…"
-      ></textarea>
-      <p id="match-hint" class="hint"></p>
+      <p class="subtitle">We check your browser, device and network for previous bans in this chat.</p>
+      <p id="match-hint" class="hint" role="status"></p>
 
       <label class="checkbox">
         <input type="checkbox" id="privacy" />
         <span>I agree to the <a href="/privacy" target="_blank" rel="noopener" id="privacy-link">privacy policy</a> and <a href="/terms" target="_blank" rel="noopener" id="terms-link">terms of service</a>.</span>
       </label>
 
-      <button id="submit" type="button" disabled>Continue</button>
+      <button id="submit" type="button" disabled>Verify</button>
     </div>
 
     <div id="success" class="state hidden">
@@ -70,6 +58,6 @@
     </div>
   </main>
 
-  <script src="/static/verify.js?v=20261225e" type="module"></script>
+  <script src="/static/verify.js?v=20261228a" type="module"></script>
 </body>
 </html>

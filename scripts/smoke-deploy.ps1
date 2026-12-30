@@ -4,7 +4,8 @@
 #   .\scripts\smoke-deploy.ps1 -BaseUrl https://your.duckdns.org
 
 param(
-    [string]$BaseUrl = "http://localhost:8000"
+    [string]$BaseUrl = "http://localhost:8000",
+    [ValidateRange(0, 600)][int]$TimeoutSeconds = 90
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,21 @@ function Assert-Ok([string]$Name, [scriptblock]$Check) {
 }
 
 Assert-Ok "GET /health" {
-    $resp = Invoke-WebRequest -Uri "$BaseUrl/health" -UseBasicParsing
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            $resp = Invoke-WebRequest -Uri "$BaseUrl/health" -UseBasicParsing -TimeoutSec 5
+            $state = $resp.Content | ConvertFrom-Json
+            if ($state.status -ne "ok" -or !$state.db_ok -or !$state.bot_configured) { break }
+            if ($state.bot_running -is [bool] -and $state.bot_running) { break }
+            $reason = "bot_running is false or missing"
+        } catch {
+            if ($_.Exception.Response) { throw }
+            $reason = "health endpoint unreachable"
+        }
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw $reason }
+        Start-Sleep -Seconds 5
+    }
     if ($resp.StatusCode -ne 200) { throw "health status $($resp.StatusCode)" }
     $json = $resp.Content | ConvertFrom-Json
     if (-not $json.db_ok) { throw "db_ok is false" }

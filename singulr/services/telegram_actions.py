@@ -17,7 +17,7 @@ from telegram.ext import Application
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.config import get_settings
-from singulr.copy.chat import chat_word, chat_word_of
+from singulr.copy.chat import chat_word_of
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.services.outbound import Destination, retry_seconds, sender
 from singulr.services.waiting import mark_announced
@@ -137,6 +137,14 @@ async def send_verification_dm(
     )
 
 
+async def _open_button(app: Application, channel_id: int | None) -> InlineKeyboardMarkup | None:
+    link = await channel_open_link(app, channel_id) if channel_id else None
+    if not link:
+        return None
+    word = await chat_word_of(app.bot, channel_id)
+    return InlineKeyboardMarkup([[InlineKeyboardButton(f"Open {word}", url=link)]])
+
+
 async def notify_user_result(
     app: Application,
     user_id: int,
@@ -147,11 +155,7 @@ async def notify_user_result(
 ) -> None:
     """Tell the user the verification outcome."""
     if approved:
-        link = await channel_open_link(app, channel_id) if channel_id else None
-        word = await chat_word_of(app.bot, channel_id) if channel_id else "chat"
-        text = APPROVE_DM.format(chat=word)
-        if link:
-            text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open {word}</a>'
+        text = APPROVE_DM
     elif held:
         text = PENDING_DM
     else:
@@ -163,7 +167,7 @@ async def notify_user_result(
         await app.bot.send_message(
             chat_id=user_id,
             text=text,
-            parse_mode="HTML" if approved and channel_id else None,
+            reply_markup=await _open_button(app, channel_id) if approved else None,
         )
     except TelegramError as exc:
         logger.warning("Could not notify user %s: %s", user_id, exc)
@@ -182,18 +186,10 @@ async def notify_letting_in(
     Telegram lets a bot message a join requester only until the request is processed.
     """
     try:
-        chat = await app.bot.get_chat(channel_id)
-        title, word = chat.title, chat_word(getattr(chat, 'type', None))
-    except Exception:  # noqa: BLE001 — the message is sent without the title
-        title, word = None, "chat"
-    opening = ADMIN_APPROVED_DM if by_admin else PASSED_DM
-    text = f"{opening} I am letting you {f'into {title}' if title else 'in'} now."
-    link = await channel_open_link(app, channel_id) if with_link else None
-    if link:
-        text = f'{escape(text, quote=False)}\n\n<a href="{escape(link)}">Open {word}</a>'
-    try:
         await app.bot.send_message(
-            chat_id=user_id, text=text, parse_mode="HTML" if link else None
+            chat_id=user_id,
+            text=ADMIN_APPROVED_DM if by_admin else PASSED_DM,
+            reply_markup=await _open_button(app, channel_id) if with_link else None,
         )
     except TelegramError as exc:
         logger.warning("Could not notify user %s: %s", user_id, exc)

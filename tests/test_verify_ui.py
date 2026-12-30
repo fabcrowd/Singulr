@@ -56,13 +56,10 @@ def test_verify_js_persists_device_token() -> None:
     assert "device_token" in js
 
 
-def test_verify_js_has_mobile_input_timing_fallback() -> None:
-    """Virtual keyboards can submit input-event rhythm when key events are sparse."""
+def test_verify_page_does_not_capture_typing() -> None:
     js = (REPO / "static" / "verify.js").read_text(encoding="utf-8")
-    assert 'addEventListener("input"' in js
-    assert "input_timing" in js
-    assert "capture_method" in js
-    assert "MIN_KEY_EVENTS_FOR_RHYTHM" in js
+    for field in ("typed_text", "capture_method", "keystrokes", "keydown", "keyup"):
+        assert field not in js
 
 
 def test_verify_js_sends_fingerprint_confidence() -> None:

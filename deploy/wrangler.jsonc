@@ -1,0 +1,16 @@
+{
+  "name": "singulr-verify-d26baada",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "vpc_services": [
+    {
+      "binding": "APP",
+      "service_id": "01a2c747-7b16-78f0-abdd-90210837d523"
+    }
+  ]
+}

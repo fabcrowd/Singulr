@@ -10,14 +10,14 @@ UNDER_REVIEW_BODY = (
 PENDING_DM = (
     "Verification under review — once completed, you will receive a notification in Telegram DMs."
 )
-APPROVE_DM = "You're in! Tap below to open the {chat}."
+APPROVE_DM = "verified"
 # Sent before a join request is approved, so they promise nothing.
-PASSED_DM = "You passed the check."
-ADMIN_APPROVED_DM = "An admin approved your request."
+PASSED_DM = APPROVE_DM
+ADMIN_APPROVED_DM = APPROVE_DM
 ADMIT_FAILED_DM = "I could not let you in yet. The admins have been told and will sort it out."
 REQUEST_GONE_DM = "Your request to join is no longer open. Ask to join the chat again."
 APPEAL_HINT = "If you think this is a mistake, send /appeal to me in a private chat."
-RESTRICTED_DM = f"This verification could not be completed. {APPEAL_HINT}"
+RESTRICTED_DM = "denied"
 BANNED_DM = f"You are banned from this chat, so I cannot send you a link. {APPEAL_HINT}"
 # For /start with nothing waiting: the ban may be in another chat than the one they mean.
 BANNED_IN_DM = (
