@@ -121,7 +121,7 @@ def test_x5_flood_past_the_rate_limit(app, fake, web):
     assert a.precheck(second, device).status_code == 200, "another link is affected"
     context = web.context(link, a.DESKTOP, address=flooder)
     page = context.new_page()
-    shown = a.open_link(page, link)
+    shown = a.open_and_verify(page, link)
     text = page.inner_text(f"#{shown}")
     assert "Too many attempts" in text and "restricted" not in text.lower(), text
 

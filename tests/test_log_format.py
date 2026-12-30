@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from singulr.services.telegram_actions import (
     _build_log_body,
-    format_ban_evasion_body,
     format_elevated_risk_body,
     format_watcher_match_body,
     truncate_fingerprint_hash,
@@ -84,16 +83,21 @@ def test_ban_history_line_includes_origin_channel() -> None:
     assert "@former_handle / Former Name" in line
 
 
-def test_format_ban_evasion_includes_truncated_fingerprint() -> None:
-    """Ban-evasion logs include user id, reason, and truncated fingerprint."""
-    body = format_ban_evasion_body(
+def test_the_ban_card_gives_the_reason_and_no_hash() -> None:
+    """Ban-evasion logs include user id and reason, and no hash."""
+    body = _build_log_body(
+        "BLOCKED",
+        body=None,
         user_id=999,
         reason="Known banned device fingerprint",
+        risk_factors=None,
         fingerprint_hash=_SAMPLE_FINGERPRINT,
+        match_score=None,
+        ban_fingerprint=None,
     )
     assert "User ID: 999" in body
     assert "Reason: Known banned device fingerprint" in body
-    assert f"Fingerprint: {_SAMPLE_FINGERPRINT[:18]}..." in body
+    assert _SAMPLE_FINGERPRINT[:10] not in body
 
 
 def test_format_watcher_match_includes_score_and_ban_fingerprint() -> None:
@@ -135,7 +139,7 @@ def test_build_log_body_routes_structured_event_types() -> None:
         match_score=None,
         ban_fingerprint=None,
     )
-    assert "Fingerprint:" in evasion
+    assert "Fingerprint:" not in evasion
 
     watcher = _build_log_body(
         "WATCHER_MATCH",

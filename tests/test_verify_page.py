@@ -28,9 +28,13 @@ async def test_verify_page_never_sends_referrer() -> None:
     transport = ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/verify")
+        script = await client.get("/static/verify.js")
 
     assert '<meta name="referrer" content="no-referrer"' in response.text
-    assert 'referrerpolicy="no-referrer"' in response.text
+    # The page itself loads nothing from a third party; the script it adds after consent
+    # carries the same policy.
+    assert 'src="https://' not in response.text
+    assert 'script.referrerPolicy = "no-referrer"' in script.text
 
 
 @pytest.mark.asyncio

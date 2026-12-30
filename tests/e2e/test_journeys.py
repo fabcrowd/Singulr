@@ -169,6 +169,35 @@ def test_admit_failed_then_retry(chat_type, name, app, fake, web, row_name):
     )
 
 
+def test_nothing_is_collected_before_consent(app, fake, web):
+    community = a.install(fake)
+    persona = harness.Persona()
+    user = a.user_for(fake, persona)
+    link = a.ask_to_join(community, user)
+    page = web.context(link, a.DESKTOP, persona).new_page()
+    requests = []
+    page.on("request", lambda r: requests.append(r.url))
+    assert a.open_link(page, link) == "form"
+    page.wait_for_load_state("networkidle")
+
+    early = [u for u in requests if "/api/verify/" in u or u.startswith(harness.FINGERPRINT_URL_PREFIX)]
+    assert not early, early
+    assert page.evaluate("localStorage.getItem('singulr_device_token')") is None
+    page.check("#privacy")
+    page.wait_for_load_state("networkidle")
+    assert not [u for u in requests if "/api/verify/" in u], requests
+    assert page.evaluate("localStorage.getItem('singulr_device_token')") is None
+
+    page.click("#submit")
+    page.wait_for_selector(a.END_STATES, timeout=30_000)
+    assert page.evaluate(a.SHOWN) == "success"
+    checks = [u.rsplit("/", 1)[-1] for u in requests if "/api/verify/" in u]
+    assert checks == ["precheck", "precheck", "submit"]
+    assert [u for u in requests if u.startswith(harness.FINGERPRINT_URL_PREFIX)]
+    assert page.evaluate("localStorage.getItem('singulr_device_token')")
+    a.assert_outcome(community, user, "ADMIT", "consent first")
+
+
 @pytest.mark.parametrize("name", ALL)
 def test_expired_link(name, start_app, fake, web, row_name):
     start_app(TOKEN_EXPIRY_MINUTES="1")
@@ -181,7 +210,7 @@ def test_expired_link(name, start_app, fake, web, row_name):
 
     context = web.context(old, profile, persona)
     page = context.new_page()
-    assert a.open_link(page, old) == "expired"
+    assert a.open_and_verify(page, old) == "expired"
     text = page.inner_text("#expired")
     assert community.title in text and "send /verify" in text, text
     assert not page.is_visible("#channel-link"), "an Open button for a chat they are not in"
@@ -213,7 +242,7 @@ def test_reused_link(name, app, fake, web, row_name):
     said = again.text.lower()
     assert "already used" in said and "send /verify" in said, again.text
     reopened = context.new_page()
-    assert a.open_link(reopened, link) == "expired"
+    assert a.open_and_verify(reopened, link) == "expired"
     assert reopened.is_visible("#channel-link"), "a member lost the button that opens the chat"
     reopened.close()
     assert len(a.dms(fake, user)) == sent, a.dms(fake, user)

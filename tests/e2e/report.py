@@ -24,6 +24,7 @@ EXPECTED: dict[tuple[str, str], int] = {
     ("journeys", "test_hold_then_approve"): 10,
     ("journeys", "test_hold_then_deny_and_ban"): 5,
     ("journeys", "test_admit_failed_then_retry"): 10,
+    ("journeys", "test_nothing_is_collected_before_consent"): 1,
     ("journeys", "test_expired_link"): 5,
     ("journeys", "test_reused_link"): 5,
     ("journeys", "test_app_restart_while_a_request_waits"): 2,

@@ -456,18 +456,30 @@ function rotr(x, n) {
 
 
 const FINGERPRINT_WAIT_MS = 4000;
+const FINGERPRINT_SRC = "https://openfpcdn.io/fingerprintjs/v4/iife.min.js";
 
-/** The library is a third-party request that may never be answered: wait only so long. */
-function fingerprintScriptSettled() {
-  // The window's load event follows every script that loaded or failed.
-  if (window.FingerprintJS || document.readyState === "complete") return Promise.resolve();
+/** The library is a third party's: it is requested only once the person has consented. */
+function loadFingerprintScript() {
   return new Promise((resolve) => {
-    window.addEventListener("load", resolve, { once: true });
-    setTimeout(resolve, FINGERPRINT_WAIT_MS);
+    const script = document.createElement("script");
+    script.src = FINGERPRINT_SRC;
+    script.referrerPolicy = "no-referrer";
+    script.onload = resolve;
+    script.onerror = resolve;
+    document.head.append(script);
   });
 }
 
+/** The request may never be answered: wait only so long. */
+function settledInTime(loaded) {
+  return Promise.race([
+    loaded,
+    new Promise((resolve) => setTimeout(resolve, FINGERPRINT_WAIT_MS)),
+  ]);
+}
+
 async function loadFingerprint() {
+  const scriptLoaded = loadFingerprintScript();
   const deviceToken = getOrCreateDeviceToken();
 
   const pre = await fetch("/api/verify/precheck", {
@@ -513,7 +525,7 @@ async function loadFingerprint() {
   let requestId = null;
   let fingerprintConfidence = null;
 
-  await fingerprintScriptSettled();
+  await settledInTime(scriptLoaded);
 
 
 
@@ -617,12 +629,6 @@ async function loadFingerprint() {
 
 
 async function submit(session) {
-  if (!$("privacy").checked || $("submit").disabled) return;
-  $("privacy").disabled = true;
-  $("submit").disabled = true;
-  $("match-hint").textContent = "Submitting…";
-  $("match-hint").className = "hint";
-
   try {
     const remaining = session.readyAt - performance.now();
     if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
@@ -700,7 +706,34 @@ async function submit(session) {
 
 
 
-async function main() {
+// Kept after the checks, so that a failed submit is retried without repeating them.
+let session = null;
+
+async function verify() {
+  if (!$("privacy").checked || $("submit").disabled) return;
+  $("privacy").disabled = true;
+  $("submit").disabled = true;
+  $("match-hint").textContent = "Checking…";
+  $("match-hint").className = "hint";
+
+  if (!session) {
+    try {
+      session = await loadFingerprint();
+    } catch (err) {
+      console.error("verify precheck failed", err);
+      showError(SERVER_ERROR_MESSAGE);
+      return;
+    }
+    // Blocked, expired or refused: that outcome is on screen.
+    if (!session) return;
+  }
+
+  await submit(session);
+}
+
+
+
+function main() {
 
   if (!token) {
 
@@ -714,24 +747,13 @@ async function main() {
 
 
 
-  let session = null;
-  try {
-    session = await loadFingerprint();
-  } catch (err) {
-    console.error("verify precheck failed", err);
-    showError(SERVER_ERROR_MESSAGE);
-    return;
-  }
-
-  if (!session) return;
-
-
-
   const consent = $("privacy");
+  // A browser may restore the tick when the page is shown again.
+  $("submit").disabled = !consent.checked;
   consent.addEventListener("change", () => {
     $("submit").disabled = !consent.checked;
   });
-  $("submit").addEventListener("click", () => submit(session));
+  $("submit").addEventListener("click", verify);
 
   show("form");
 

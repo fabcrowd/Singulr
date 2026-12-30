@@ -4,8 +4,9 @@ Singulr checks Telegram join requests for signs that a banned person is returnin
 One deployment can protect multiple independent communities.
 
 When a person asks to join through the bot's invite link, the bot sends them a one-time link to a short web page.
-The page checks the browser fingerprint and device characteristics such as screen size, time zone
-and platform. The applicant accepts the privacy policy and terms, then taps **Verify**. The server compares
+The applicant accepts the privacy policy and terms, then taps **Verify**. Only then does the page check the
+browser fingerprint and device characteristics such as screen size, time zone and platform; before that it
+collects and sends nothing about the person and loads no third-party script. The server compares
 that with the community's bans and decides. Most people are let in within a few seconds and the admins hear
 nothing.
 
@@ -48,7 +49,8 @@ You need the bot running somewhere (next section). Then, in Telegram:
    still off, it says which one and sends the link by itself once you turn it on.
 4. Share that link. Everyone who uses it is checked before they get in.
 
-That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private. Optional,
+That is the whole install: one chat, one tap. Anything that needs a decision comes to you in private, and so does
+the record of an automatic refusal (a few an hour; the rest are counted). Optional,
 at any time:
 
 - Add the bot to a staff group and tap **Alerts group**, so decisions go there instead.

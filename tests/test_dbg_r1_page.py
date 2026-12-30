@@ -124,14 +124,23 @@ class Page:
     def wait_for_form(self) -> None:
         self.page.wait_for_selector("#form:not(.hidden)", timeout=10_000)
 
-    def press_continue(self) -> str:
+    def press_verify(self) -> None:
+        """Consent and press Verify: only now does the page check anything."""
+        self.wait_for_form()
         self.page.check("#privacy")
         self.page.click("#submit")
-        # An accepted submit leaves the hint as it was and shows the outcome instead.
+
+    def wait_for_checks(self) -> None:
+        """Press Verify and wait for the submit, or for whatever stops short of it."""
+        self.press_verify()
         self.page.wait_for_function(
-            "document.querySelector('#match-hint').textContent !== 'Submitting…'"
-            " || document.querySelector('#form').classList.contains('hidden')"
+            "document.querySelector('#form').classList.contains('hidden')"
+            " || !document.querySelector('#submit').disabled", timeout=10_000
         )
+
+    def press_continue(self) -> str:
+        # An accepted submit leaves the hint as it was and shows the outcome instead.
+        self.wait_for_checks()
         return self.page.text_content("#match-hint")
 
 
@@ -151,13 +160,14 @@ def open_page(browser):
 def test_page_goes_on_when_the_fingerprint_script_never_answers(open_page) -> None:
     tab = open_page(library="hung")
 
-    tab.wait_for_form()
+    tab.wait_for_checks()
 
     assert [p["visitor_id"][:3] for p in tab.prechecks] == ["fb_", "fb_"]
 
 
 def test_page_still_uses_a_fingerprint_script_that_arrives_late(open_page) -> None:
     tab = open_page(library="late")
+    tab.press_verify()
     while tab.held is None or not tab.prechecks:
         tab.page.wait_for_timeout(50)
     # The page has had the first precheck's answer for a while before the script arrives,
@@ -165,7 +175,7 @@ def test_page_still_uses_a_fingerprint_script_that_arrives_late(open_page) -> No
     tab.page.wait_for_timeout(1000)
     tab.held.fulfill(content_type="application/javascript", body=LIBRARY)
 
-    tab.wait_for_form()
+    tab.page.wait_for_selector("#success:not(.hidden)", timeout=10_000)
 
     assert tab.prechecks[-1]["visitor_id"] == "library-id"
 
@@ -191,9 +201,32 @@ def test_an_out_of_date_page_says_to_reload(open_page) -> None:
 def test_a_second_browser_is_told_to_go_back_to_the_first(open_page) -> None:
     tab = open_page(precheck_refusal=(400, "visitor_id_mismatch"))
 
+    tab.press_verify()
     tab.page.wait_for_selector("#error:not(.hidden)")
 
     assert "first opened in another browser" in tab.page.text_content("#error-text")
+
+
+def test_nothing_is_sent_or_stored_before_verify(open_page) -> None:
+    tab = open_page()
+    tab.wait_for_form()
+    tab.page.check("#privacy")
+    tab.page.wait_for_timeout(500)
+
+    assert not tab.prechecks and not tab.submits
+    assert tab.page.evaluate("localStorage.length") == 0
+    assert tab.page.evaluate("window.FingerprintJS === undefined")
+    assert tab.page.locator("script[src^='https://']").count() == 0
+
+
+def test_a_double_click_checks_once(open_page) -> None:
+    tab = open_page()
+    tab.wait_for_form()
+    tab.page.check("#privacy")
+    tab.page.dblclick("#submit")
+    tab.page.wait_for_selector("#success:not(.hidden)", timeout=10_000)
+
+    assert (len(tab.prechecks), len(tab.submits)) == (2, 1)
 
 
 def test_consent_and_verify_without_typing(open_page) -> None:

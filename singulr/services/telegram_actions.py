@@ -482,7 +482,6 @@ def format_ban_evasion_body(
     *,
     user_id: int,
     reason: str,
-    fingerprint_hash: str | None = None,
     risk_factors: list[str] | None = None,
     display_name: str | None = None,
     username: str | None = None,
@@ -493,8 +492,6 @@ def format_ban_evasion_body(
         f"User ID: {user_id}",
         f"Reason: {reason}",
     ]
-    if fingerprint_hash:
-        lines.append(f"Fingerprint: {truncate_fingerprint_hash(fingerprint_hash)}")
     factors = risk_factors or []
     signal_lines = [
         label
@@ -563,7 +560,6 @@ def _build_log_body(
         return format_ban_evasion_body(
             user_id=user_id,
             reason=reason or body or "",
-            fingerprint_hash=fingerprint_hash,
             risk_factors=risk_factors,
             display_name=display_name,
             username=username,
@@ -705,8 +701,10 @@ _NEEDS_A_PERSON = frozenset(
         "UNBAN_FAILED",
     }
 )
+# The record of an automatic refusal: the installer is told of it without an alerts chat.
+_REFUSALS = frozenset({"BLOCKED", "BAN_EVASION"})
 # Nobody is waiting on these, so only a few an hour are sent to an admin in private.
-_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"})
+_INFORMATIONAL = frozenset({"ELEVATED_RISK", "JOIN_BURST", "WATCHER_MATCH"}) | _REFUSALS
 # A person is waiting to get in: a full queue drops these after the others.
 _PERSON_WAITING = frozenset(
     {"PENDING_REVIEW", "ADMIT_FAILED", "VERIFY_DM_FAILED", "STALE_JOIN_REQUESTS", "APPEAL"}
@@ -1267,7 +1265,7 @@ async def log_to_ops_channel(
         message,
         admin_ops_chat_id=admin_ops_chat_id,
         reply_markup=keyboard,
-        dm_installer=event_type in _NEEDS_A_PERSON,
+        dm_installer=event_type in _NEEDS_A_PERSON | _REFUSALS,
         informational=event_type in _INFORMATIONAL,
         count_once=count_once,
         droppable=event_type not in _PERSON_WAITING,
