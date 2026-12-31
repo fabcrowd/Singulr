@@ -10,7 +10,7 @@ from functools import partial
 from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatMemberStatus, ChatType
+from telegram.constants import ChatID, ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
@@ -2091,12 +2091,14 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     newly_banned = _banned_forever(change.new_chat_member) and not _banned_forever(
         change.old_chat_member
     )
-    # A member leaving voluntarily is their own actor. Only treat a distinct
-    # actor as a removal after confirming their admin role in this chat.
+    # A member leaving voluntarily is their own actor. A removal is a ban only when a human
+    # admin made it, confirmed by their role here: another bot's kick is no one banning them.
+    # An anonymous admin is reported as Telegram's stand-in bot account and is a human.
     if (
         change.new_chat_member.status == ChatMemberStatus.LEFT
         and _is_in(change.old_chat_member)
         and change.from_user.id not in (change.new_chat_member.user.id, context.bot.id)
+        and (not change.from_user.is_bot or change.from_user.id == ChatID.ANONYMOUS_ADMIN)
     ):
         try:
             actor = await context.bot.get_chat_member(change.chat.id, change.from_user.id)
