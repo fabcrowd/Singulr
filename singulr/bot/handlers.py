@@ -1099,12 +1099,25 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await context.application.bot.send_message(chat_id=recipient, text=BANNED_DM)
         except TelegramError as exc:
             logger.info("Could not tell banned user %s: %s", user.id, exc)
+        headline = "🛑 Refused"
+        outcome = "Their join request was declined because a ban applies to this account."
         try:
             await context.application.bot.decline_chat_join_request(
                 chat_id=channel_id, user_id=user.id
             )
         except TelegramError as exc:
             logger.warning("Could not decline banned user %s: %s", user.id, exc)
+            # The request is still open: list it, so an admin can decline it.
+            if not _request_is_gone(exc):
+                await keep_for_admins(
+                    context.application, channel_id, user.id, "block",
+                    _full_name(user), user.username,
+                )
+                headline = "⚠️ Not declined"
+                outcome = (
+                    "A ban applies to this account, but Telegram did not accept the decline of "
+                    "their join request. It is listed under /held: decline it there."
+                )
         else:
             await record_action(
                 Action.DENIED, channel_id=channel_id, subject_id=user.id,
@@ -1112,8 +1125,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 reason="Account is banned in this chat",
             )
         await publish_ban(
-            context.application, channel_id, user.id, "🛑 Refused",
-            "Their join request was declined because a ban applies to this account.",
+            context.application, channel_id, user.id, headline, outcome,
             name=_full_name(user), username=user.username,
         )
         return
