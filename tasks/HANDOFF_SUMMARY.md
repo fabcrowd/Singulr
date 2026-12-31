@@ -1,3 +1,5 @@
+**Merged, not live — 2026-12-31.** `master` holds the action log and the operator's `/dashboard` (pull request 22, merge commit `c160135`). The live bot runs image `singulr:aa7dd60`, built before it. The next deploy creates the table `action_log` at start-up; after it, check that the table exists and that `/dashboard` answers the operator in a private chat. `ADMIN_TELEGRAM_ID` must be set on the host, or the command serves nobody. The log starts empty on that day. Plan, review rounds and gate results: `tasks/todo.md`, "Chain: operator dashboard and action log".
+
 **Next build — 2026-12-28.** Start with the [detection upgrade handoff](DETECTION_HANDOFF.md). The older deployment notes below are historical.
 
 ## HANDOFF_SUMMARY (2026-12-25, after the end-to-end suite, the detection tuning and its follow-up)
