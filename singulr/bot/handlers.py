@@ -79,7 +79,11 @@ from singulr.models import (
     WaitingPerson,
 )
 from singulr.services.action_log import Action, person_name, record_action
-from singulr.services.bans import TELEGRAM_BAN_REASON, lift_derived_refusals
+from singulr.services.bans import (
+    TELEGRAM_BAN_REASON,
+    lift_derived_refusals,
+    lift_known_ban_refusals,
+)
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
 from singulr.services.stylometry import extract_features, merge_feature_vectors
@@ -2209,9 +2213,16 @@ async def _member_changed(context, change, newly_banned, unbanned, gone, joined)
             for ban_id in ban_ids:
                 await local_unban(session, chain, ban_id=ban_id, by_chat_admin=True)
             lifted: list[tuple[int, int]] = []
-            failed = await lift_derived_refusals(
+            failed: dict[int, list[int]] = {}
+            if ban_ids:
+                failed = await lift_known_ban_refusals(
+                    session, chain, context.bot, user_id, [channel_id], lifted
+                )
+            derived = await lift_derived_refusals(
                 session, chain, context.bot, list(ban_ids), lifted
             )
+            for chat_id, user_ids in derived.items():
+                failed.setdefault(chat_id, []).extend(user_ids)
             if ban_ids:
                 # Imported here: appeals imports this module.
                 from singulr.bot.appeals import still_banned_note

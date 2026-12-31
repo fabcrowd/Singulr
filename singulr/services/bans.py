@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import and_, delete, or_, select
@@ -498,6 +499,59 @@ async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
         .limit(1)
     )
     return cause is not None
+
+
+async def lift_known_ban_refusals(
+    session: AsyncSession,
+    chain: ChainClient,
+    bot,
+    user_id: int,
+    lifted_in: Iterable[int | None],
+    lifted_out: list[tuple[int, int]] | None = None,
+) -> dict[int, list[int]]:
+    """Lift what other chats recorded only because they refused the account for a ban.
+
+    ``lifted_in`` names the chats whose ban of the account was just lifted; ``None`` or 0 is
+    the operator's. Returns and ``lifted_out`` are as for ``lift_derived_refusals``.
+    """
+    # Only the operator's ban and a trusted chat's refuse the account in other chats.
+    everywhere = {0, *get_settings().trusted_channel_id_list}
+    failed: dict[int, list[int]] = {}
+    if not {chat or 0 for chat in lifted_in} & everywhere:
+        return failed
+    bans = list(
+        await session.scalars(
+            select(Ban)
+            .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+            .order_by(Ban.id)
+        )
+    )
+    await session.commit()
+    # Chats, and 0 for the operator, with a ban of their own.
+    own = {ban.channel_id or 0 for ban in bans if ban.reason != EXISTING_BAN_REASON}
+    if own & everywhere:
+        return failed
+    for channel_id in {ban.channel_id for ban in bans if ban.channel_id} - own:
+        if bot is None:
+            failed.setdefault(channel_id, []).append(user_id)
+            continue
+        try:
+            await bot.unban_chat_member(chat_id=channel_id, user_id=user_id, only_if_banned=True)
+        except TelegramError as exc:
+            # The record stays: it is what sends the next /appeal to these admins.
+            logger.warning("Could not unban %s in %s: %s", user_id, channel_id, exc)
+            failed.setdefault(channel_id, []).append(user_id)
+            continue
+        for ban in bans:
+            if ban.channel_id == channel_id:
+                await local_unban(session, chain, ban_id=ban.id)
+        for appeal in await pending_appeals(session, user_id, channel_id):
+            appeal.status = APPEAL_STATUS_APPROVED
+        await forget_appeal(session, channel_id, user_id)
+        await session.commit()
+        if lifted_out is not None:
+            lifted_out.append((channel_id, user_id))
+    return failed
 
 
 async def lift_derived_refusals(
