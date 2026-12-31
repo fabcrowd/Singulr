@@ -95,31 +95,22 @@ async def test_a_row_is_committed_with_the_chat_title(app_db: None) -> None:
     assert row.at is not None
 
 
-async def test_a_given_session_stores_the_row_with_the_callers_commit(
-    db_session: AsyncSession,
-) -> None:
-    await record_action(Action.HELD, channel_id=CHANNEL_A, session=db_session)
-    await db_session.rollback()
-    assert await _log(db_session) == []
-
-    await record_action(Action.HELD, channel_id=CHANNEL_A, session=db_session)
-    await db_session.commit()
-    [row] = await _log(db_session)
-    assert row.chat_title is None
+async def test_the_session_parameter_is_gone() -> None:
+    with pytest.raises(TypeError):
+        await record_action(Action.HELD, channel_id=1, session=object())
 
 
-async def test_chat_zero_is_no_chat_and_long_texts_are_trimmed(db_session: AsyncSession) -> None:
+async def test_chat_zero_is_no_chat_and_long_texts_are_trimmed(app_db: None) -> None:
     await record_action(
         Action.BANNED,
         channel_id=0,
         subject_name="s" * 300,
         actor_name="a" * 300,
         reason="r" * 1500,
-        session=db_session,
     )
-    await db_session.commit()
 
-    [row] = await _log(db_session)
+    async with app_database.SessionLocal() as session:
+        [row] = await _log(session)
     assert row.channel_id is None
     assert (len(row.subject_name), len(row.actor_name), len(row.reason)) == (256, 256, 1000)
 

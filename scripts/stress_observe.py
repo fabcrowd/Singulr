@@ -71,10 +71,14 @@ async def _read(url: str) -> checks.Database:
             "from bans where status = 'active'"
         )
         waiting = await conn.fetch("select telegram_user_id, channel_id from waiting_people")
+        actions = await conn.fetch(
+            "select channel_id, subject_id, action, actor_kind from action_log order by id"
+        )
     finally:
         await conn.close()
     return checks.Database(
-        [tuple(r) for r in profiles], [tuple(r) for r in bans], [tuple(r) for r in waiting]
+        [tuple(r) for r in profiles], [tuple(r) for r in bans], [tuple(r) for r in waiting],
+        [tuple(r) for r in actions],
     )
 
 

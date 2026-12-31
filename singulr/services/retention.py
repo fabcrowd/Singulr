@@ -38,6 +38,7 @@ from singulr.services.telegram_actions import is_in_chat
 from singulr.services.waiting import (
     APPEAL,
     LINK_SENT,
+    NOT_REMOVED,
     forget_announced,
     forget_waiting,
     utc,
@@ -279,6 +280,8 @@ async def _record_let_in(
     A member's hold is only closed: no admin vouched for the device that was held.
 
     A banned account is not admitted; only its old wait here ends.
+    One who could not be removed keeps the wait: they are still in the chat, and the admins
+    must go on being told to remove them.
     """
     from singulr.bot.handlers import (
         _approve_held_profiles,
@@ -288,6 +291,15 @@ async def _record_let_in(
 
     if await _has_active_ban(user_id, channel_id):
         logger.info("%s is in %s but banned: not recorded as admitted", user_id, channel_id)
+        async with session_factory() as session:
+            kind = await session.scalar(
+                select(WaitingPerson.kind).where(
+                    WaitingPerson.telegram_user_id == user_id,
+                    WaitingPerson.channel_id == channel_id,
+                )
+            )
+        if kind == NOT_REMOVED:
+            return
         await _mark_no_longer_waiting(channel_id, user_id)
         return
     async with session_factory() as session:

@@ -10,7 +10,7 @@ from functools import partial
 from math import ceil
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatMemberStatus, ChatType
+from telegram.constants import ChatID, ChatMemberStatus, ChatType
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandler, ChatMemberHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
@@ -125,6 +125,7 @@ from singulr.services.waiting import (
     UNCHECKED,
     end_wait_for_link,
     mark_announced,
+    mark_refusing,
     record_waiting,
     remove_waiting,
     waiting_people,
@@ -1671,6 +1672,19 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _handle_decision(query, context, data)
 
 
+async def _list_not_removed(
+    channel_id: int, user_id: int, who: tuple[str | None, str | None], recorded: bool
+) -> None:
+    """List a banned person who is still in the chat; the first ban also gets the row."""
+    await record_waiting(channel_id, user_id, NOT_REMOVED, who[0] or "", who[1])
+    if not recorded:
+        await record_action(
+            Action.HELD, channel_id=channel_id, subject_id=user_id,
+            subject_name=person_name(*who),
+            reason="Banned, but could not be removed from the chat",
+        )
+
+
 async def _handle_decision(query, context, data):
     if data.startswith(("approve_", "permit_")):
         channel_id, user_id = _parse_channel_user_callback(data.partition("_")[2])
@@ -1745,6 +1759,8 @@ async def _handle_decision(query, context, data):
         recorded = await _has_own_ban(user_id, channel_id)
         async with SessionLocal() as session:
             retried = await _retry_evidence(session, user_id, channel_id)
+            # Stored with the ban: a stop before the removal leaves the person listed.
+            await mark_refusing(session, channel_id, user_id, *who)
             await persist_ban(
                 session,
                 telegram_user_id=user_id,
@@ -1759,35 +1775,33 @@ async def _handle_decision(query, context, data):
         # A ban offered again for a refusal that could not be stored keeps its reason.
         why = _why(retried["reason"]) if retried else "They denied the verification request."
         category = retried.get("category", BanCategory.OTHER) if retried else BanCategory.OTHER
-        if not recorded:
-            await record_action(
-                Action.BANNED, channel_id=channel_id, subject_id=user_id,
-                subject_name=person_name(*who), **_admin_actor(query.from_user),
-                reason=f"{why} Category: {category.value.replace('_', ' ')}.",
-            )
-        await publish_ban(
-            context.application, channel_id, user_id,
-            _by("🚫 Banned by {admin}", query.from_user),
-            f"{why} Category: {category.value.replace('_', ' ')}.",
-            name=who[0], username=who[1], actor_id=query.from_user.id,
-        )
-        # DM first: Telegram lets a bot message a join requester only until the
-        # request is processed. Sending is best-effort and never stops the ban.
-        await notify_user_denied(
-            context.application,
-            user_id,
-            "Admin review denied your verification.",
-        )
-        removed = await _remove_banned(query, context.application, channel_id, user_id)
-        if not removed:
-            await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
+        removed = False
+        try:
             if not recorded:
                 await record_action(
-                    Action.HELD, channel_id=channel_id, subject_id=user_id,
-                    subject_name=person_name(*who),
-                    reason="Banned, but could not be removed from the chat",
+                    Action.BANNED, channel_id=channel_id, subject_id=user_id,
+                    subject_name=person_name(*who), **_admin_actor(query.from_user),
+                    reason=f"{why} Category: {category.value.replace('_', ' ')}.",
                 )
-        else:
+            await publish_ban(
+                context.application, channel_id, user_id,
+                _by("🚫 Banned by {admin}", query.from_user),
+                f"{why} Category: {category.value.replace('_', ' ')}.",
+                name=who[0], username=who[1], actor_id=query.from_user.id,
+            )
+            # DM first: Telegram lets a bot message a join requester only until the
+            # request is processed. Sending is best-effort and never stops the ban.
+            await notify_user_denied(
+                context.application,
+                user_id,
+                "Admin review denied your verification.",
+            )
+            removed = await _remove_banned(query, context.application, channel_id, user_id)
+        finally:
+            # Refused, or a step failed while the bot runs on: the marker must not stay.
+            if not removed:
+                await _list_not_removed(channel_id, user_id, who, recorded)
+        if removed:
             word = await chat_word_of(context.application.bot, channel_id)
             await _confirm_to_admin(query, f"User {user_id} denied and banned from the {word}.")
         async with SessionLocal() as session:
@@ -1878,8 +1892,14 @@ async def _handle_decision(query, context, data):
         ):
             return
         who = await log_identity(user_id, channel_id)
+        # A tap on a ban already recorded tries the removal again: it has its rows.
+        recorded = await _has_own_ban(user_id, channel_id)
         # Recorded first: the refusal of later requests must not depend on the removal.
         async with SessionLocal() as session:
+            # Stored with the ban: a stop before the removal leaves the person listed.
+            # A ban made in Telegram has taken them out already: nothing to remove.
+            if not categorising:
+                await mark_refusing(session, channel_id, user_id, *who)
             await persist_ban(
                 session,
                 telegram_user_id=user_id,
@@ -1889,20 +1909,26 @@ async def _handle_decision(query, context, data):
                 severity=severity,
                 **await _stored_evidence(session, user_id, channel_id),
             )
-        # A category for a ban that already exists has its "banned" row.
-        if not categorising:
-            await record_action(
-                Action.BANNED, channel_id=channel_id, subject_id=user_id,
-                subject_name=person_name(*who), **_admin_actor(query.from_user),
-                reason=f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
+        removed = False
+        try:
+            # A ban that already exists has its "banned" row.
+            if not recorded:
+                await record_action(
+                    Action.BANNED, channel_id=channel_id, subject_id=user_id,
+                    subject_name=person_name(*who), **_admin_actor(query.from_user),
+                    reason=f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
+                )
+            await publish_ban(
+                context.application, channel_id, user_id,
+                _by("🚫 Banned by {admin}", query.from_user),
+                f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
+                name=who[0], username=who[1], actor_id=query.from_user.id,
             )
-        await publish_ban(
-            context.application, channel_id, user_id,
-            _by("🚫 Banned by {admin}", query.from_user),
-            f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
-            name=who[0], username=who[1], actor_id=query.from_user.id,
-        )
-        removed = await _remove_banned(query, context.application, channel_id, user_id)
+            removed = await _remove_banned(query, context.application, channel_id, user_id)
+        finally:
+            # Refused, or a step failed while the bot runs on: the marker must not stay.
+            if not removed and not categorising:
+                await _list_not_removed(channel_id, user_id, who, recorded)
         await notify_user_result(context.application, user_id, approved=False)
         if removed:
             cat_label = category.value.replace("_", " ").title()
@@ -2091,12 +2117,14 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     newly_banned = _banned_forever(change.new_chat_member) and not _banned_forever(
         change.old_chat_member
     )
-    # A member leaving voluntarily is their own actor. Only treat a distinct
-    # actor as a removal after confirming their admin role in this chat.
+    # A member leaving voluntarily is their own actor. A removal is a ban only when a human
+    # admin made it, confirmed by their role here: another bot's kick is no one banning them.
+    # An anonymous admin is reported as Telegram's stand-in bot account and is a human.
     if (
         change.new_chat_member.status == ChatMemberStatus.LEFT
         and _is_in(change.old_chat_member)
         and change.from_user.id not in (change.new_chat_member.user.id, context.bot.id)
+        and (not change.from_user.is_bot or change.from_user.id == ChatID.ANONYMOUS_ADMIN)
     ):
         try:
             actor = await context.bot.get_chat_member(change.chat.id, change.from_user.id)
