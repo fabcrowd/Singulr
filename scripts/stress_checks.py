@@ -30,6 +30,19 @@ class Database:
     profiles: list[tuple[int, int, str]] = field(default_factory=list)  # user, chat, status
     bans: list[tuple[int, int, str]] = field(default_factory=list)  # user, chat, fingerprint
     waiting: list[tuple[int, int]] = field(default_factory=list)  # user, chat
+    # The action log: chat, subject, action, actor kind.
+    actions: list[tuple[int | None, int | None, str, str]] = field(default_factory=list)
+
+
+# Action-log actions about a chat as a whole; every other action is about a person.
+CHAT_ACTIONS = frozenset({
+    "bot_added", "bot_removed", "rights_changed", "protection_on", "alerts_chat_set",
+    "log_chat_set", "chat_moved", "settings_changed", "setup_removed",
+})
+# Person actions nobody in the load run takes.
+NEVER_IN_RUN = ("declined", "unbanned", "appeal_filed", "appeal_refused", "expired")
+ADMIN_BANNED = frozenset({"button_banned", "telegram_banned", "held_deny_first", "held_deny"})
+BOT_DENIED = frozenset({"same_token", "same_print_address"})
 
 
 def outcome(request: Request) -> str:
@@ -100,6 +113,91 @@ def database_problems(requests: list[Request], database: Database) -> list[str]:
     return found
 
 
+def _misfiled_rows(requests: list[Request], database: Database) -> list[str]:
+    """Rows under the wrong chat, about the wrong subject or by the wrong actor."""
+    kinds = {(r.user, r.chat): r.kind for r in requests}
+    operator_banned = {r.user for r in requests if r.kind == "operator_banned"}
+    protected = {r.chat for r in requests}
+    found = []
+    for chat, subject, action, actor in database.actions:
+        row = f"{action} row of user {subject} chat {chat} by {actor}"
+        if action in CHAT_ACTIONS:
+            if subject is not None:
+                found.append(f"{row}: a row about a chat names a person")
+            continue
+        kind = kinds.get((subject, chat))
+        # The operator's ban of this run names no chat.
+        if chat is None and action == "banned" and subject in operator_banned:
+            kind = "operator_banned"
+        elif chat not in protected:
+            found.append(f"{row}: filed under a chat that is not protected")
+            continue
+        if kind is None:
+            found.append(f"{row}: the subject is not a joiner of that chat")
+            continue
+        expected = {"admitted": "bot", "flagged": "bot", "denied": "bot", "approved": "admin",
+                    "banned": "operator" if kind == "operator_banned" else "admin"}.get(action)
+        if expected and actor != expected:
+            found.append(f"{row}: expected the actor {expected}")
+    return found
+
+
+def _banned_rows_due(request: Request) -> int:
+    if request.kind == "operator_banned":
+        return 1
+    return int(request.kind in ADMIN_BANNED and request.status == "kicked")
+
+
+def _wrong_denials(request: Request, rows: int) -> bool:
+    """A banned account asking again may be declined by the bot, or by Telegram itself."""
+    declined = min(request.declines, 1)
+    if request.kind == "operator_banned":
+        return rows != declined
+    if request.kind in BOT_DENIED:
+        return rows != int(request.status == "kicked")
+    return rows > (declined if request.kind in ADMIN_BANNED else 0)
+
+
+def _person_rows(request: Request, rows: Counter, waits: bool) -> list[str]:
+    """What one joiner's rows say that did not happen, or leave out."""
+    found = []
+    let_in = rows["admitted"] + rows["flagged"] + rows["approved"]
+    if let_in != request.approvals:
+        found.append(f"{let_in} admitted/flagged/approved rows, {request.approvals} approvals")
+    if rows["banned"] != _banned_rows_due(request):
+        found.append(f"{rows['banned']} banned rows, expected {_banned_rows_due(request)}")
+    if _wrong_denials(request, rows["denied"]):
+        found.append(f"{rows['denied']} denied rows, {request.declines} declines")
+    decided = request.approvals or request.bans
+    if not rows["held"] and (waits or (request.kind.startswith("held") and decided)):
+        found.append("was held, no held row")
+    # A restart can hold a request for a second cause, so those kinds have no upper bound.
+    if rows["held"] > 1 and not request.kind.startswith("restart_"):
+        found.append(f"{rows['held']} held rows")
+    found += [f"{rows[a]} {a} rows, nobody did that" for a in NEVER_IN_RUN if rows[a]]
+    return found
+
+
+def log_mismatches(requests: list[Request], database: Database) -> list[str]:
+    """One line per way the action log differs from what happened."""
+    if all(action in CHAT_ACTIONS for _, _, action, _ in database.actions):
+        return ["the action log holds no row about a person"]
+    held = {(u, c) for u, c, status in database.profiles if status == "held"}
+    held |= set(database.waiting)
+    logged: dict[tuple[int | None, int | None], Counter] = {}
+    for chat, subject, action, _ in database.actions:
+        logged.setdefault((subject, chat), Counter())[action] += 1
+    found = _misfiled_rows(requests, database)
+    for r in requests:
+        rows = logged.get((r.user, r.chat), Counter())
+        if r.kind == "operator_banned":
+            rows = rows + logged.get((r.user, None), Counter())
+        waits = r.pending and (r.user, r.chat) in held
+        found += [f"{r.kind} user {r.user} chat {r.chat}: {line}"
+                  for line in _person_rows(r, rows, waits)]
+    return found
+
+
 def wrong_outcome(requests: list[Request]) -> list[str]:
     return [
         f"{r.kind} user {r.user} chat {r.chat}: "
@@ -126,6 +224,7 @@ def invariants(
         "I5 database rows are consistent": database_problems(requests, database),
         "I6 every kind ends as EXPECTATIONS.md says": wrong_outcome(requests),
         "I7 the bot made no call the fake does not know": unknown_calls,
+        "I8 the action log matches what happened": log_mismatches(requests, database),
     }
 
 
