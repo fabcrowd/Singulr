@@ -98,4 +98,10 @@ Failures and patterns the agent must not repeat. Updated automatically on `orche
 - **Fix:** `grant_access` approves the pending request unless `get_chat_member` shows the user is already in, then lifts the restriction outside broadcast channels. A Telegram error becomes an `ADMIT_FAILED` alert with a retry button, and the verify page shows "under review" instead of success. The result DM is best-effort, because Telegram stops a bot messaging a join requester once the request is processed. `ban_member` declines the request before the ban.
 - **Guard:** `tests/test_join_request_admission.py`. When a helper wraps a Telegram call, test the helper against a fake bot as well as mocking it in handler tests. Check a Telegram behaviour on https://core.telegram.org/bots/api before relying on it. Not yet seen against live Telegram: do the walkthrough of `docs/PHASE_A_CHECKLIST.md` section 7 in a channel and in a group.
 
+### 2026-12-31 — deep-debug — a waiting-list kind reused for a state it was not made for
+- **Symptom:** A cold review rejected a fix (`e337653`). It listed a banned account whose decline Telegram did not confirm as `not_removed`. Fourteen days later the clean-up told that banned person "Ask to join again to get a new link", and the card's Ban button announced a second ban.
+- **Root cause:** The planner chose an existing waiting-list kind because its card had the right button, without tracing what else reads that kind (the 14-day clean-up, the Ban button, the reminder). `not_removed` means a banned person who is still in the chat. The same kind of design error was the blocker of the chain before (`36fb6f4`, a hidden marker).
+- **Fix:** `b6a589e` takes the listing out; the admins get a true announcement and nothing is stored.
+- **Guard:** `tests/test_dbg_r13_banned_decline.py` asserts that no waiting row is written. Before a fix writes a waiting row of an existing kind, the brief lists every reader of that kind (`grep` the constant in `singulr/`) and what each does for the new state, and the reviewer probes each one.
+
 ---
