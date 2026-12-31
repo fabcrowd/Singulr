@@ -20,6 +20,7 @@ from telegram.error import BadRequest
 from singulr import db as app_database
 from singulr.api import admin
 from singulr.bot import handlers, runtime
+from singulr.bot.inbox import JoinQueue
 from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import DEVICE_MATCH_REASONS, BanCategory
 from singulr.models import ActionLog, AppealRecord, Ban, ChatRole, WaitingPerson
@@ -28,6 +29,13 @@ from singulr.services.action_log import Action, person_name, record_action
 from singulr.services.bans import record_ban
 from singulr.services.chat_migration import forget_moves, move_chat
 from singulr.services.tokens import TokenRateLimitError
+from singulr.services.waiting import (
+    DECIDING,
+    LINK_SENT,
+    NOT_REMOVED,
+    REFUSING,
+    record_waiting,
+)
 from tests import test_review_findings
 from tests.test_ban_scoping import (
     ADMIN,
@@ -501,6 +509,85 @@ async def test_a_card_ban_that_cannot_remove_the_person_is_also_a_hold(
     assert _facts(banned) == ("banned", CHANNEL_A, JOINER, "admin", ADMIN_A)
     assert _facts(held) == ("held", CHANNEL_A, JOINER, "bot", None)
     assert held.reason == "Banned, but could not be removed from the chat"
+
+
+async def test_a_second_tap_on_a_ban_that_is_stored_writes_no_rows(db: AsyncSession) -> None:
+    await _add(db, _profile(JOINER, status="held"))
+    await _wait_row(db)
+    app = _admin_app()
+    app.bot.ban_chat_member.side_effect = BadRequest("Not enough rights")
+
+    await _press(f"deny_{CHANNEL_A}_{JOINER}", app)
+    await _press(f"deny_{CHANNEL_A}_{JOINER}", app)
+
+    assert app.bot.ban_chat_member.await_count == 2
+    assert [row.action for row in await _log(db)] == ["banned", "held"]
+
+
+@pytest.mark.parametrize("banned_by", [CHANNEL_B, 0])
+async def test_the_first_ban_here_is_logged_when_another_ban_already_applies(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, banned_by: int
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL_B))
+    get_settings.cache_clear()
+    await _add(db, _channel(CHANNEL_B, ADMIN_B), _profile(JOINER, status="held"))
+    await record_ban(db, telegram_user_id=JOINER, channel_id=banned_by)
+    # Held here again after the other ban, so the card's button is still open.
+    await _wait_row(db)
+    assert await handlers._has_active_ban(JOINER, CHANNEL_A)
+
+    await _press(f"deny_{CHANNEL_A}_{JOINER}", _admin_app())
+
+    [row] = await _log(db)
+    assert _facts(row) == ("banned", CHANNEL_A, JOINER, "admin", ADMIN_A)
+
+
+async def test_a_tap_on_the_bots_own_refusal_writes_no_row(db: AsyncSession) -> None:
+    await _add(db, _profile(JOINER, status="held"))
+    await record_ban(
+        db, telegram_user_id=JOINER, channel_id=CHANNEL_A, reason=DEVICE_MATCH_REASONS[0]
+    )
+    await record_waiting(CHANNEL_A, JOINER, NOT_REMOVED, "Jo Doe", "jo")
+    app = _admin_app()
+
+    await _press(f"deny_{CHANNEL_A}_{JOINER}", app)
+
+    app.bot.ban_chat_member.assert_awaited_once()
+    assert await _log(db) == []
+
+
+# --- decisions a restart interrupted -------------------------------------------------
+
+
+async def test_a_start_up_logs_each_interrupted_decision_once(app_db: None) -> None:
+    for user_id, kind in ((1, DECIDING), (2, REFUSING), (3, LINK_SENT)):
+        await record_waiting(CHANNEL_A, user_id, kind, "Jo Doe", "jo")
+    queue = JoinQueue(SimpleNamespace(token="1:x"))
+
+    await queue.restore()
+    await queue.restore()
+
+    async with app_database.SessionLocal() as session:
+        rows = await _log(session)
+    assert [(_facts(row), row.subject_name, row.reason) for row in rows] == [
+        (
+            ("held", CHANNEL_A, 1, "bot", None),
+            JOINER_NAME,
+            "A decision was interrupted by a restart.",
+        ),
+        (
+            ("held", CHANNEL_A, 2, "bot", None),
+            JOINER_NAME,
+            "A refusal was interrupted by a restart.",
+        ),
+    ]
+
+
+async def test_a_start_up_with_nothing_to_recover_writes_no_row(app_db: None) -> None:
+    await JoinQueue(SimpleNamespace(token="1:x")).restore()
+
+    async with app_database.SessionLocal() as session:
+        assert await _log(session) == []
 
 
 @pytest.mark.parametrize("waiting_here", [True, False])

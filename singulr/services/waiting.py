@@ -172,12 +172,54 @@ async def checkpoint_decision(session, token, *, blocked: bool, evidence=None) -
     ).values(kind=REFUSING if blocked else DECIDING, retry_evidence=evidence))
 
 
-async def recover_decisions(session: AsyncSession) -> None:
+@dataclass(frozen=True)
+class Recovered:
+    """One person whose interrupted decision put them on the admins' list."""
+
+    channel_id: int
+    user_id: int
+    name: str
+    username: str | None
+    # NOT_REMOVED or UNDECIDED.
+    kind: str
+
+
+async def _interrupted(session: AsyncSession) -> list[Recovered]:
+    """The rows the recovery is about to change; empty when they cannot be read.
+
+    It must be the first use of the session: a failed read is rolled back.
+    """
+    recovered_as = {REFUSING: NOT_REMOVED, DECIDING: UNDECIDED}
+    try:
+        rows = await session.execute(
+            select(
+                WaitingPerson.channel_id,
+                WaitingPerson.telegram_user_id,
+                WaitingPerson.name,
+                WaitingPerson.username,
+                WaitingPerson.kind,
+            )
+            .where(WaitingPerson.kind.in_(recovered_as))
+            .order_by(WaitingPerson.id)
+        )
+        return [
+            Recovered(chat, user, name, username, recovered_as[kind])
+            for chat, user, name, username, kind in rows.all()
+        ]
+    except Exception:  # noqa: BLE001 — the list is only for the log: recovery goes on
+        logger.exception("Could not read the interrupted decisions")
+        await session.rollback()
+        return []
+
+
+async def recover_decisions(session: AsyncSession) -> list[Recovered]:
     """On single-poller startup, expose interrupted decisions without replaying them."""
+    interrupted = await _interrupted(session)
     for original, recovered in ((REFUSING, NOT_REMOVED), (DECIDING, UNDECIDED)):
         await session.execute(update(WaitingPerson).where(
             WaitingPerson.kind == original
         ).values(kind=recovered, announced_at=None))
+    return interrupted
 
 
 async def forget_waiting(

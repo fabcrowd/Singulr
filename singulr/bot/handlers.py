@@ -959,6 +959,27 @@ async def _has_active_ban(user_id: int, channel_id: int) -> bool:
         return await active_account_ban(session, user_id, channel_id) is not None
 
 
+async def _has_own_ban(user_id: int, channel_id: int) -> bool:
+    """True when this chat itself holds an active ban record on the account.
+
+    A ban that applies here from another chat or from the operator does not count.
+    """
+    async with SessionLocal() as session:
+        found = await session.scalar(
+            select(Ban.id)
+            .where(
+                Ban.telegram_user_id == user_id,
+                # In the primary chat this includes records with no chat.
+                of_this_chat(Ban.channel_id, channel_id),
+                # The operator's ban is no chat's own.
+                Ban.channel_id.is_distinct_from(0),
+                Ban.status == BAN_STATUS_ACTIVE,
+            )
+            .limit(1)
+        )
+    return found is not None
+
+
 async def _queue_stale_request(app: Application, channel_id: int, user) -> None:
     """Collect requests too old to DM into one alert per chat."""
     # Stored at once: the alert waits in memory and can be lost.
@@ -1720,6 +1741,8 @@ async def _handle_decision(query, context, data):
             )
             return
         who = await log_identity(user_id, channel_id)
+        # A tap on a ban already recorded tries the removal again: it has its rows.
+        recorded = await _has_own_ban(user_id, channel_id)
         async with SessionLocal() as session:
             retried = await _retry_evidence(session, user_id, channel_id)
             await persist_ban(
@@ -1736,11 +1759,12 @@ async def _handle_decision(query, context, data):
         # A ban offered again for a refusal that could not be stored keeps its reason.
         why = _why(retried["reason"]) if retried else "They denied the verification request."
         category = retried.get("category", BanCategory.OTHER) if retried else BanCategory.OTHER
-        await record_action(
-            Action.BANNED, channel_id=channel_id, subject_id=user_id,
-            subject_name=person_name(*who), **_admin_actor(query.from_user),
-            reason=f"{why} Category: {category.value.replace('_', ' ')}.",
-        )
+        if not recorded:
+            await record_action(
+                Action.BANNED, channel_id=channel_id, subject_id=user_id,
+                subject_name=person_name(*who), **_admin_actor(query.from_user),
+                reason=f"{why} Category: {category.value.replace('_', ' ')}.",
+            )
         await publish_ban(
             context.application, channel_id, user_id,
             _by("🚫 Banned by {admin}", query.from_user),
@@ -1757,11 +1781,12 @@ async def _handle_decision(query, context, data):
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         if not removed:
             await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
-            await record_action(
-                Action.HELD, channel_id=channel_id, subject_id=user_id,
-                subject_name=person_name(*who),
-                reason="Banned, but could not be removed from the chat",
-            )
+            if not recorded:
+                await record_action(
+                    Action.HELD, channel_id=channel_id, subject_id=user_id,
+                    subject_name=person_name(*who),
+                    reason="Banned, but could not be removed from the chat",
+                )
         else:
             word = await chat_word_of(context.application.bot, channel_id)
             await _confirm_to_admin(query, f"User {user_id} denied and banned from the {word}.")
