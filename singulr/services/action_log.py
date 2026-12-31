@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr import db
@@ -114,6 +116,80 @@ async def record_action(
             await _add(session, row)
     except Exception:  # noqa: BLE001 — the row is a record: the action goes on without it
         logger.exception("Could not log the %s action in chat %s", action, channel_id)
+
+
+@dataclass(frozen=True)
+class ChatLog:
+    """What the log holds about one chat."""
+
+    count: int
+    latest: datetime
+    # The title on the newest row that has one.
+    title: str | None
+
+
+def _rows_of(channel_id: int | None):
+    """Filter for one chat's rows; None is the rows that are about no chat."""
+    if channel_id is None:
+        return ActionLog.channel_id.is_(None)
+    return ActionLog.channel_id == channel_id
+
+
+async def chats_with_rows(session: AsyncSession) -> dict[int | None, ChatLog]:
+    """Every chat that has rows, keyed by its id (None: no chat)."""
+    ranked = (
+        select(
+            ActionLog.channel_id,
+            ActionLog.chat_title,
+            func.row_number()
+            .over(
+                partition_by=ActionLog.channel_id,
+                order_by=(ActionLog.at.desc(), ActionLog.id.desc()),
+            )
+            .label("place"),
+        )
+        .where(ActionLog.chat_title.is_not(None))
+        .subquery()
+    )
+    titled = await session.execute(
+        select(ranked.c.channel_id, ranked.c.chat_title).where(ranked.c.place == 1)
+    )
+    titles = {channel_id: title for channel_id, title in titled.all()}
+    totals = await session.execute(
+        select(ActionLog.channel_id, func.count(), func.max(ActionLog.at)).group_by(
+            ActionLog.channel_id
+        )
+    )
+    return {
+        channel_id: ChatLog(count, latest, titles.get(channel_id))
+        for channel_id, count, latest in totals.all()
+    }
+
+
+async def count_rows(session: AsyncSession, channel_id: int | None) -> int:
+    """How many rows one chat has."""
+    return await session.scalar(
+        select(func.count()).select_from(ActionLog).where(_rows_of(channel_id))
+    )
+
+
+async def first_row_at(session: AsyncSession, channel_id: int | None) -> datetime | None:
+    """When the earliest row of one chat was written."""
+    return await session.scalar(select(func.min(ActionLog.at)).where(_rows_of(channel_id)))
+
+
+async def newest_rows(
+    session: AsyncSession, channel_id: int | None, *, limit: int, offset: int = 0
+) -> list[ActionLog]:
+    """One chat's rows, newest first."""
+    rows = await session.scalars(
+        select(ActionLog)
+        .where(_rows_of(channel_id))
+        .order_by(ActionLog.at.desc(), ActionLog.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(rows.all())
 
 
 async def _add(session: AsyncSession, row: ActionLog) -> None:

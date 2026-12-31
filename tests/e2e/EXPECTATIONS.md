@@ -273,3 +273,14 @@ The bot keeps one row for each action below, with the chat, the time, who acted 
 A row about a chat as a whole names no person. A row about an alerts chat or a log chat is filed under the protected chat it serves, with the other chat's title in the reason; a row about a chat with no role yet is filed under that chat itself.
 
 Writing a row never stops the action: if the row cannot be written, the failure is logged and the action goes on. One action writes one row. Rows are deleted after 365 days by the daily clean-up. Choosing a category for a ban that already exists writes no row.
+
+## Operator dashboard
+
+`/dashboard` answers only the operator, the account named in `ADMIN_TELEGRAM_ID`, and only in a private chat with the bot. With no operator configured it serves nobody. To anyone else in a private chat it says the command is for the operator. In a group it tells the operator to open a private chat, and other members get no reply. It changes nothing: every screen only reads.
+
+- The first screen lists every chat the bot holds a set-up for, and every chat that has rows in the action log but no set-up any more. Each line gives the chat's title, whether the bot is in the chat at that moment as Telegram reports it, and the time of the chat's latest action.
+- A chat's screen gives its status, its security level, its alerts and log chats, the number of active bans, the number of people waiting for an admin, and its ten latest actions, newest first.
+- The full log shows every row of that chat, newest first, fifteen to a page, and can be sent as one file.
+- An action line gives the time in UTC, the action, the person with their account id, who acted, and the reason. No hash and no address is shown.
+- Every screen replaces the one before in the same message. Every button checks again that the presser is the operator and that the chat is private.
+- The log holds only what happened since the action log was first deployed. Each log screen names the date of that chat's earliest row.

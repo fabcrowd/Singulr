@@ -25,6 +25,9 @@
    display name of that time. The record that an approved appeal cleared an
    account of some bans is kept until your account is banned again. A request to
    join whose link you never use is closed after 14 days.
+   Action record — each action the bot or an admin took about your request or
+   membership in a community (for example admitted, held, declined, banned),
+   with your name at that time and the reason. It is removed after 365 days.
 2. **One profile across communities** — the verification profile is
    deployment-wide; accounts/devices proven to belong to the same person are
    linked internally, and banning one linked account may restrict all.

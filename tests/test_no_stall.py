@@ -100,6 +100,7 @@ COMMANDS = [
     "/setup",
     "/help",
     "/readme",
+    "/dashboard",
 ]
 BUTTONS = [
     f"verifych_{CHANNEL_B}",
@@ -119,6 +120,10 @@ BUTTONS = [
     "reset_confirm",
     "sec_preset_open",
     "readme_show",
+    "dash_home:1",
+    f"dash_chat:{CHANNEL_B}",
+    f"dash_log:{CHANNEL_B}:1",
+    f"dash_file:{CHANNEL_B}",
 ]
 
 

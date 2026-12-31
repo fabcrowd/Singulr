@@ -32,6 +32,7 @@ from singulr.bot.chat_setup import (
     setup_command,
 )
 from singulr.bot.callbacks import answer_callback
+from singulr.bot.dashboard import dashboard_command, on_dashboard_callback
 from singulr.bot.group_gate import build_group_gate
 from singulr.bot.install_help import INVITE_RIGHT
 from singulr.bot.chat_migration import MigrationBot, on_chat_migrate
@@ -2248,6 +2249,7 @@ def build_bot_application() -> Application:
     app.add_handler(CommandHandler("cancel", security_cancel))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("readme", readme_command))
+    app.add_handler(CommandHandler("dashboard", dashboard_command))
     app.add_handler(CommandHandler("reset", reset_command))
     # Private only: the reply holds the sender's own link, which a group would show to all.
     app.add_handler(CommandHandler("start", start_command, filters=filters.ChatType.PRIVATE))
@@ -2268,6 +2270,7 @@ def build_bot_application() -> Application:
     app.add_handler(CallbackQueryHandler(on_verify_channel_callback, pattern=r"^verifych_"))
     app.add_handler(CallbackQueryHandler(on_reset_callback, pattern=r"^reset_"))
     app.add_handler(CallbackQueryHandler(on_readme_callback, pattern=r"^readme_"))
+    app.add_handler(CallbackQueryHandler(on_dashboard_callback, pattern=r"^dash_"))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(
         MessageHandler(

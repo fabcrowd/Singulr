@@ -76,6 +76,7 @@ Commands:
 | `/appeal` | a banned person, in private | ask the admins of that chat to look again |
 | `/help` | anyone | short guide |
 | `/readme` | anyone | What Singulr does for admins, in short. |
+| `/dashboard` | operator | Chats the bot serves, the latest actions in each, and each chat's full log. Private chat only. |
 
 The bot stays silent in groups for anyone who is not an administrator of that group.
 

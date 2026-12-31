@@ -20,6 +20,7 @@ from singulr.bot.chat_setup import (
     on_setup_link_callback,
     on_setup_remove_callback,
 )
+from singulr.bot.dashboard import on_dashboard_callback
 from singulr.bot.handlers import on_callback, on_readme_callback, on_reset_callback, on_verify_channel_callback
 from singulr.bot.security_wizard import on_setup_policy_callback
 from singulr.services import telegram_actions
@@ -54,6 +55,10 @@ BUTTONS = {
     "reset_cancel": ("reset_cancel", on_reset_callback),
     "reset_confirm:": ("reset_confirm:abc", on_reset_callback),
     "readme_": ("readme_show", on_readme_callback),
+    "dash_home:": ("dash_home:1", on_dashboard_callback),
+    "dash_chat:": (f"dash_chat:{ALPHA}", on_dashboard_callback),
+    "dash_log:": (f"dash_log:{ALPHA}:1", on_dashboard_callback),
+    "dash_file:": (f"dash_file:{ALPHA}", on_dashboard_callback),
     # These are branches of the last handler itself.
     "approve_": (f"approve_{ALPHA}_5", on_callback),
     "permit_": (f"permit_{ALPHA}_5", on_callback),

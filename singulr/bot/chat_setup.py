@@ -361,7 +361,7 @@ def _rights_reason(member, row: ChatRole | None, chat_type: str) -> str:
     """What the bot now lacks; an alerts or log chat needs no protected-chat switches."""
     if row and row.role in (ROLE_OPS, ROLE_LOG):
         is_admin = member.status == "administrator"
-        return "The bot is now an administrator" if is_admin else "The bot is no longer an administrator"
+        return "The bot is now an administrator" if is_admin else "The bot is not an administrator"
     # The invite right's label explains other apps' names in brackets; the log keeps the name.
     missing = [label.split(" (")[0] for label in missing_rights(member, chat_type)]
     return f"Missing: {' and '.join(missing)}" if missing else "All needed rights are present"

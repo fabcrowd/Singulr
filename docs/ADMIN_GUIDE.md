@@ -33,6 +33,7 @@ Send commands privately unless a group option is listed.
 | `/verify` | Retrieve a verification link for a pending request. Request to join first. |
 | `/appeal` | Ask for a ban review. Moderators can choose **Unban** or **Keep ban**. |
 | `/reverify <numeric user ID>` | Configured bot operator only. Require another check for a known profile. Ask the member to send `/verify` separately. |
+| `/dashboard` | Configured bot operator only. Shows the chats the bot serves, the latest actions in each and each chat's full log, in a private chat. |
 
 ## Choose how cautious to be
 
