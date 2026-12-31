@@ -1107,16 +1107,13 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
         except TelegramError as exc:
             logger.warning("Could not decline banned user %s: %s", user.id, exc)
-            # The request is still open: list it, so an admin can decline it.
+            # Nothing is listed: a waiting row would later promise a banned person a new link.
             if not _request_is_gone(exc):
-                await keep_for_admins(
-                    context.application, channel_id, user.id, "block",
-                    _full_name(user), user.username,
-                )
                 headline = "⚠️ Not declined"
                 outcome = (
-                    "A ban applies to this account, but Telegram did not accept the decline of "
-                    "their join request. It is listed under /held: decline it there."
+                    "A ban applies to this account, but Telegram did not confirm that their join "
+                    "request was turned down. If it is still open in the chat's join requests, "
+                    "decline it there."
                 )
         else:
             await record_action(

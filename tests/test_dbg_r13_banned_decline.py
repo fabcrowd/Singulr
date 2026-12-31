@@ -16,7 +16,6 @@ from singulr.config import get_settings
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.models import ActionLog, WaitingPerson
 from singulr.services.action_log import Action
-from singulr.services.waiting import NOT_REMOVED
 
 CHAT = -1001234567890
 USER = 7
@@ -38,7 +37,9 @@ async def published(app_db, monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
 
 
-async def _ask_again(decline_error: Exception | None) -> None:
+async def _ask_again(
+    decline_error: Exception | None, status: str = ChatMemberStatus.LEFT
+) -> None:
     update = MagicMock()
     request = update.chat_join_request
     request.chat.id = CHAT
@@ -57,7 +58,7 @@ async def _ask_again(decline_error: Exception | None) -> None:
     app.bot.send_message = AsyncMock()
     app.bot.decline_chat_join_request = AsyncMock(side_effect=decline_error)
     app.bot.get_chat_member = AsyncMock(
-        return_value=MagicMock(status=ChatMemberStatus.LEFT, is_member=False)
+        return_value=MagicMock(status=status, is_member=False)
     )
     app.bot.get_chat = AsyncMock(return_value=MagicMock(title="Room", username=None))
     await handlers.on_join_request(update, MagicMock(application=app))
@@ -72,16 +73,29 @@ async def _actions() -> list[str]:
     return [row.action for row in await _rows(ActionLog) if row.subject_id == USER]
 
 
-async def test_failed_decline_is_listed_and_not_called_declined(published: AsyncMock) -> None:
-    await _ask_again(TimedOut())
-
-    [person] = await _rows(WaitingPerson)
-    assert (person.channel_id, person.telegram_user_id, person.kind) == (CHAT, USER, NOT_REMOVED)
+async def _assert_not_declined_and_not_listed(published: AsyncMock) -> None:
+    assert published.await_args.args[3] == "⚠️ Not declined"
     reason = published.await_args.args[4]
-    assert "was declined" not in reason and "/held" in reason
+    assert "was declined" not in reason and "/held" not in reason
+    assert "join requests" in reason
+    assert await _rows(WaitingPerson) == []
     actions = await _actions()
     assert Action.DENIED not in actions
-    assert Action.HELD in actions
+    assert Action.HELD not in actions
+
+
+async def test_failed_decline_is_not_called_declined(published: AsyncMock) -> None:
+    await _ask_again(TimedOut())
+
+    await _assert_not_declined_and_not_listed(published)
+
+
+async def test_failed_decline_lists_nothing_when_telegram_shows_the_account_banned(
+    published: AsyncMock,
+) -> None:
+    await _ask_again(TimedOut(), status=ChatMemberStatus.BANNED)
+
+    await _assert_not_declined_and_not_listed(published)
 
 
 async def test_request_that_is_gone_lists_nothing(published: AsyncMock) -> None:
