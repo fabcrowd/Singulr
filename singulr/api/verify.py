@@ -345,7 +345,8 @@ class _ChainReads:
                 await self.get_ban_history(fingerprint_hash)
                 # Asked about a listed fingerprint too, when the person was cleared on appeal.
                 await self.get_reputation(fingerprint_hash)
-            elif reputation and (await self.get_reputation(fingerprint_hash))["active_bans"] > 0:
+            elif reputation:
+                await self.get_reputation(fingerprint_hash)
                 await self.get_ban_history(fingerprint_hash)
         except Exception:  # noqa: BLE001 — kept, and raised when the check asks
             pass
