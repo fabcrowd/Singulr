@@ -75,6 +75,7 @@ Commands:
 | `/held` | admins | go through everyone who is waiting for a decision |
 | `/appeal` | a banned person, in private | ask the admins of that chat to look again |
 | `/help` | anyone | short guide |
+| `/readme` | anyone | What Singulr does for admins, in short. |
 
 The bot stays silent in groups for anyone who is not an administrator of that group.
 

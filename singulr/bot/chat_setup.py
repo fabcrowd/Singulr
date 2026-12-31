@@ -107,8 +107,10 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
             f"Turn on {INVITE_RIGHT}. "
             "In a group also turn on Ban Users.",
             "2. I will message you here. Tap Protect this chat.",
-            "3. Share the invite link I give you. Everyone who uses it is checked "
-            "before they get in.",
+            "3. Share the invite link I give you. Revoke direct links that skip approval.",
+            "",
+            "With consent, Singulr checks browser and device signals for links to prior bans. "
+            "A match alone cannot prove identity.",
             "",
             "That is all you need. Anything that needs your decision comes to you here.",
             "",

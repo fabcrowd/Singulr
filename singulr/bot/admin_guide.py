@@ -3,13 +3,28 @@
 from singulr.config import get_settings
 
 PROTECTION_EXPLAINED = (
-    "What if someone you banned returns with a new Telegram account? "
-    "I keep join requests pending and send a private verification link. "
-    "With consent, I compare browser and device signals with earlier bans. "
-    "A banned browser or a banned device on the same network can trigger a refusal. "
-    "A match cannot prove identity. I hold suspicious cases for admin review "
-    "and explain why. People who join directly without a request skip this check."
+    "🛡 Stop repeat scammers before their first message.\n\n"
+    "You ban a fake support agent. Tomorrow they try again with a new Telegram account. "
+    "Singulr can link that request to the earlier ban and block it before they get back in.\n\n"
+    "Routine requests clear automatically. When a case needs your judgment, "
+    "you get the reason and two buttons right in Telegram.\n\n"
+    "✅ Approve     🚫 Deny & Ban"
 )
+
+ADMIN_README = """📖 What Singulr does for you
+
+Singulr helps keep people you banned from coming back on a new account.
+
+• It checks every join request. The person ticks one box and taps Verify on a short page. Most are let in within seconds, with nothing for you to do.
+• It recognizes a return. A request that matches someone you banned, by account, browser, or device and network, is refused, or held for you when the match could be someone else.
+• It asks you when it is unsure. You get one card with the reason and buttons to ✅ Approve or 🚫 Deny & Ban.
+• It bans only on an earlier ban. Nobody is banned for being new or for leaving and coming back. Removing someone yourself counts as a ban.
+• It keeps a record. Every ban and every held request reaches your alerts chat, your log chat or you in private, with its reason. A banned person can ask you to look again with /appeal.
+
+Two limits: it checks people who ask to join through your invite link, so anyone who joins another way skips the check. And someone on a new account, a new device and a new network can still get through.
+
+Send /help for setup steps and commands."""
+
 
 def admin_guide() -> str:
     settings = get_settings()
@@ -42,10 +57,11 @@ Automated browsers and typing scripts always go to review. Tap Continue.
 5 · Save
 Confirm saves your choices. Start over revisits the questions. /cancel exits without saving.
 
-Daily commands · send privately
+Other commands · send privately
 • /setup — see settings, get an invite link or remove one chat. Send it inside a group to open just that setup privately. Use Configure security to change its rules. Change Telegram permissions in the group's Administrators menu.
 • /held — review up to 10 waiting requests at a time. Decline turns down this request. Ban blocks future attempts. Let in without a check bypasses verification.
 • /help — reopen this guide.
+• /readme — what Singulr does for you, in short.
 • /reset — review and confirm removal of all listed installs. Use /setup for just one.
 
 Staff chats

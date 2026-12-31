@@ -1,8 +1,10 @@
 # Singulr for Telegram admins
 
-**You banned a scammer yesterday. Would your team recognize their new account today?**
+**Stop repeat scammers before their first message.**
 
-Singulr checks join requests before anyone enters the conversation. With the applicant’s consent, it looks for connections to previous bans, even when the Telegram account is new. Routine requests can go through automatically. When a case needs judgment, your moderators get the reason and buttons to act on it, right in Telegram.
+You ban a fake support agent. Tomorrow they try again with a new Telegram account. Singulr can link that request to the earlier ban and block it before they get back in.
+
+Routine requests clear automatically. When a case needs your judgment, you get the reason and two buttons right in Telegram. **Approve** or **Deny & Ban**.
 
 For example, someone returning with a banned browser can be refused. Someone using a device that only resembles a banned one may need review. A shared network alone does not prove identity. Leaving a group voluntarily is safe. An admin kick counts as a ban.
 
@@ -25,6 +27,7 @@ Send commands privately unless a group option is listed.
 | `/held` | Show up to ten waiting requests. Also works in the linked Alerts group. Act on the cards, then run it again for more. |
 | `/cancel` | Exit the security questions without saving. |
 | `/help` | Reopen the installation and command guide. |
+| `/readme` | What Singulr does for you, in short. |
 | `/reset` | Review all listed installs and confirm removal. To remove only one, use `/setup`. |
 | `/start` | Start the bot or retrieve a pending verification. |
 | `/verify` | Retrieve a verification link for a pending request. Request to join first. |

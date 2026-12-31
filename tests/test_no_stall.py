@@ -99,6 +99,7 @@ COMMANDS = [
     "/cancel",
     "/setup",
     "/help",
+    "/readme",
 ]
 BUTTONS = [
     f"verifych_{CHANNEL_B}",
@@ -117,6 +118,7 @@ BUTTONS = [
     f"setup_pv_{CHANNEL_B}",
     "reset_confirm",
     "sec_preset_open",
+    "readme_show",
 ]
 
 
