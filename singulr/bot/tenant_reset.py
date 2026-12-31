@@ -16,6 +16,7 @@ from singulr.bot.chat_setup import ROLE_CHANNEL, _user_administers_chat, user_ca
 from singulr.copy.chat import chat_word
 from singulr.db import SessionLocal
 from singulr.models import ChannelSecuritySettings, ChatRole
+from singulr.services.action_log import Action, admin_actor, record_action
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,8 @@ async def clear_single_tenant(
     bot,
     user_id: int,
     channel_id: int,
+    *,
+    admin=None,
 ) -> tuple[ChatRole | None, list[str], list[str], str | None]:
     """Delete one tenant bundle. Returns (channel, left, manual, error)."""
     async with SessionLocal() as session:
@@ -209,6 +212,12 @@ async def clear_single_tenant(
         if chat_ids:
             await session.execute(delete(ChatRole).where(ChatRole.chat_id.in_(chat_ids)))
         await session.commit()
+    await record_action(
+        Action.SETUP_REMOVED,
+        channel_id=channel_id,
+        chat_title=channel.title,
+        **(admin_actor(admin) if admin else {"actor_kind": "admin", "actor_id": user_id}),
+    )
 
     left: list[str] = []
     manual: list[str] = []
@@ -228,6 +237,8 @@ async def clear_user_tenants(
     bot,
     user_id: int,
     listed: list[int] | None = None,
+    *,
+    admin=None,
 ) -> tuple[list[ChatRole], list[str], list[str], list[ChatRole]] | None:
     """Delete tenant rows and attempt to leave linked chats.
 
@@ -248,7 +259,9 @@ async def clear_user_tenants(
         if added or set(listed) - set(registered):
             return None
     for channel in owned:
-        _, left, manual, error = await clear_single_tenant(bot, user_id, channel.chat_id)
+        _, left, manual, error = await clear_single_tenant(
+            bot, user_id, channel.chat_id, admin=admin
+        )
         if error:
             logger.warning("clear_single_tenant(%s): %s", channel.chat_id, error)
             failed.append(channel)
@@ -289,7 +302,9 @@ async def on_reset_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     outcome = None
     warned = context.user_data.get(_LISTED_KEY)
     if warned and warned[0] == query.data and _clock() - warned[1] <= RESET_WARNING_MINUTES * 60:
-        outcome = await clear_user_tenants(context.bot, query.from_user.id, warned[2])
+        outcome = await clear_user_tenants(
+            context.bot, query.from_user.id, warned[2], admin=query.from_user
+        )
     if outcome is None:
         owned = await _owned_protected_channels(context.bot, query.from_user.id)
         if not owned:

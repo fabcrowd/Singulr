@@ -260,5 +260,16 @@ The bot keeps one row for each action below, with the chat, the time, who acted 
 | `appeal_filed` | A banned person sent `/appeal` for this chat. |
 | `appeal_refused` | An admin kept the ban on an appeal. |
 | `expired` | A held request was closed after waiting 14 days. |
+| `bot_added` | The bot was added to a chat. |
+| `bot_removed` | The bot was removed from a chat or left it, or a later check found it gone. |
+| `rights_changed` | The bot's admin rights in a chat changed. |
+| `protection_on` | An admin chose to protect a chat. |
+| `alerts_chat_set` | An admin made a chat the alerts chat of a protected chat. |
+| `log_chat_set` | An admin made a chat the log chat of a protected chat. |
+| `chat_moved` | Telegram gave the chat a new id. |
+| `settings_changed` | An admin saved the security settings of a chat. |
+| `setup_removed` | An admin removed the bot's set-up for a chat. |
+
+A row about a chat as a whole names no person. A row about an alerts chat or a log chat is filed under the protected chat it serves, with the other chat's title in the reason; a row about a chat with no role yet is filed under that chat itself.
 
 Writing a row never stops the action: if the row cannot be written, the failure is logged and the action goes on. One action writes one row. Rows are deleted after 365 days by the daily clean-up. Choosing a category for a ban that already exists writes no row.

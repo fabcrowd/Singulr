@@ -164,7 +164,10 @@ async def test_the_rows_follow_a_chat_to_its_new_id(app_db: None) -> None:
     forget_moves()
 
     async with app_database.SessionLocal() as session:
-        assert [row.channel_id for row in await _log(session)] == [-100500]
+        rows = await _log(session)
+        assert [row.channel_id for row in rows if row.action == "held"] == [-100500]
+        [moved] = [row for row in rows if row.action == "chat_moved"]
+        assert moved.channel_id == -100500 and "-500" in moved.reason
         assert await session.get(ChatRole, -100500) is not None
 
 

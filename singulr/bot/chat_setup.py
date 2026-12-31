@@ -28,6 +28,7 @@ from singulr.bot.install_help import (
 )
 from singulr.config import Settings, get_settings
 from singulr.copy.chat import chat_word
+from singulr.services.action_log import Action, admin_actor, chat_filing, record_action
 from singulr.services.channel_policy import format_policy_short_summary
 from singulr.services.chat_migration import current_chat_id, hold_question, release_question
 from singulr.services.markers import owe_link, owed_link_recipient, take_owed_link
@@ -349,6 +350,23 @@ async def purge_install_on_bot_departure(chat_id: int) -> None:
     logger.info("Purged Singulr install rows after bot departed chat %s", chat_id)
 
 
+def _member_actor(cmu, bot) -> dict:
+    """Who changed the bot's membership: a person, else the bot itself."""
+    if cmu.from_user and cmu.from_user.id != bot.id:
+        return admin_actor(cmu.from_user)
+    return {}
+
+
+def _rights_reason(member, row: ChatRole | None, chat_type: str) -> str:
+    """What the bot now lacks; an alerts or log chat needs no protected-chat switches."""
+    if row and row.role in (ROLE_OPS, ROLE_LOG):
+        is_admin = member.status == "administrator"
+        return "The bot is now an administrator" if is_admin else "The bot is no longer an administrator"
+    # The invite right's label explains other apps' names in brackets; the log keeps the name.
+    missing = [label.split(" (")[0] for label in missing_rights(member, chat_type)]
+    return f"Missing: {' and '.join(missing)}" if missing else "All needed rights are present"
+
+
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """When the bot is added to a chat, prompt the adder to assign the chat a role."""
     cmu = update.my_chat_member
@@ -364,6 +382,11 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         async with SessionLocal() as session:
             row = await session.get(ChatRole, chat.id)
         await purge_install_on_bot_departure(chat.id)
+        await record_action(
+            Action.BOT_REMOVED,
+            **chat_filing(row, chat.id, chat.title),
+            **_member_actor(cmu, context.bot),
+        )
         # The row is gone now, so a repeated update tells nobody.
         if row and row.role == ROLE_CHANNEL and row.assigned_by:
             tell_in_private(
@@ -377,6 +400,16 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if new_status not in _JOINED_STATUSES:
         return
     if old_status not in _DEPARTED_STATUSES:
+        async with SessionLocal() as session:
+            held = await session.get(ChatRole, chat.id)
+        reason = _rights_reason(cmu.new_chat_member, held, chat.type)
+        # An update can change nothing that is logged, such as the bot's custom title.
+        if old_status != new_status or reason != _rights_reason(cmu.old_chat_member, held, chat.type):
+            await record_action(
+                Action.RIGHTS_CHANGED,
+                **chat_filing(held, chat.id, chat.title, reason),
+                **_member_actor(cmu, context.bot),
+            )
         if old_status == "member" and new_status == "administrator" and cmu.from_user:
             promoter = cmu.from_user.id
             async with SessionLocal() as session:
@@ -420,6 +453,13 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return
         upgrading = await _may_be_an_upgrade(session, chat, user_id)
         await session.commit()
+
+    await record_action(
+        Action.BOT_ADDED,
+        channel_id=chat.id,
+        chat_title=chat.title,
+        **_member_actor(cmu, context.bot),
+    )
 
     if upgrading and context.job_queue:
         hold_question(chat.id)
@@ -660,6 +700,7 @@ async def reconcile_stale_installs(bot, user_id: int) -> list[str]:
         ).all()
     purged_titles: list[str] = []
     checked: set[int] = set()
+    titles = {row.chat_id: row.title for row in rows}
     for row in rows:
         if row.chat_id in checked:
             continue
@@ -669,6 +710,11 @@ async def reconcile_stale_installs(bot, user_id: int) -> list[str]:
         if row.role == ROLE_CHANNEL:
             purged_titles.append(row.title or str(row.chat_id))
         await purge_install_on_bot_departure(row.chat_id)
+        filing = chat_filing(row, row.chat_id, reason="Found gone at a later check")
+        if filing["channel_id"] != row.chat_id:
+            # The protected chat's own row may have been purged earlier in this loop.
+            filing["chat_title"] = titles.get(filing["channel_id"])
+        await record_action(Action.BOT_REMOVED, **filing)
     return purged_titles
 
 
@@ -1090,6 +1136,17 @@ async def _attach_support_chat(
     return given_up
 
 
+async def _record_attached(role: str, channel: ChatRole, title: str, admin) -> None:
+    """Log that a chat became the alerts or log chat of a protected chat."""
+    await record_action(
+        Action.ALERTS_CHAT_SET if role == ROLE_OPS else Action.LOG_CHAT_SET,
+        channel_id=channel.chat_id,
+        chat_title=channel.title,
+        reason=title,
+        **admin_actor(admin),
+    )
+
+
 async def _given_up_note(
     given_up: tuple[str, int] | None, chat_id: int, title: str, user_id: int
 ) -> str:
@@ -1223,6 +1280,12 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             row.assigned_by = query.from_user.id
             await session.commit()
             apply_role_to_settings(ROLE_CHANNEL, chat_id)
+            await record_action(
+                Action.PROTECTION_ON,
+                channel_id=chat_id,
+                chat_title=row.title,
+                **admin_actor(query.from_user),
+            )
             if query.message:
                 if not await _reply_now_protected(update, context, row):
                     missing, status = await bot_rights(context.bot, chat_id, row.chat_type)
@@ -1262,9 +1325,12 @@ async def on_chat_setup_callback(update: Update, context: ContextTypes.DEFAULT_T
             if query.message:
                 await query.message.reply_text(refusal)
             return
+        changed = (row.role, row.attached_channel_id) != (role, channel.chat_id)
         given_up = await _attach_support_chat(session, row, role, channel.chat_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel.chat_id)
+        if changed:
+            await _record_attached(role, channel, title, query.from_user)
         if query.message:
             note = await _given_up_note(given_up, chat_id, title, user_id)
             await query.message.reply_text(_attached_text(role, channel, title) + note)
@@ -1312,9 +1378,12 @@ async def on_chat_attach_callback(update: Update, context: ContextTypes.DEFAULT_
             if query.message:
                 await query.message.reply_text(refusal)
             return
+        changed = (row.role, row.attached_channel_id) != (role, channel_id)
         given_up = await _attach_support_chat(session, row, role, channel_id)
         await session.commit()
         apply_role_to_settings(role, chat_id, channel_id)
+        if changed:
+            await _record_attached(role, channel, title, query.from_user)
         if query.message:
             note = await _given_up_note(given_up, chat_id, title, query.from_user.id)
             await query.message.reply_text(_attached_text(role, channel, title) + note)
@@ -1542,7 +1611,7 @@ async def on_setup_remove_callback(update: Update, context: ContextTypes.DEFAULT
         except ValueError:
             return
         channel, left, manual, error = await clear_single_tenant(
-            context.bot, query.from_user.id, channel_id
+            context.bot, query.from_user.id, channel_id, admin=query.from_user
         )
         if error or not channel:
             await query.message.reply_text(error or "Could not remove that install.")

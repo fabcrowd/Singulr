@@ -1,4 +1,4 @@
-"""One row per thing the bot, an admin or the operator did about a person."""
+"""One row per thing the bot, an admin or the operator did about a person or a chat."""
 
 from __future__ import annotations
 
@@ -29,6 +29,42 @@ class Action(StrEnum):
     APPEAL_FILED = "appeal_filed"
     APPEAL_REFUSED = "appeal_refused"
     EXPIRED = "expired"
+    BOT_ADDED = "bot_added"
+    BOT_REMOVED = "bot_removed"
+    RIGHTS_CHANGED = "rights_changed"
+    PROTECTION_ON = "protection_on"
+    ALERTS_CHAT_SET = "alerts_chat_set"
+    LOG_CHAT_SET = "log_chat_set"
+    CHAT_MOVED = "chat_moved"
+    SETTINGS_CHANGED = "settings_changed"
+    SETUP_REMOVED = "setup_removed"
+
+
+def admin_actor(admin) -> dict:
+    """The actor fields of a row about something an admin did to a chat."""
+    parts = (getattr(admin, "first_name", None), getattr(admin, "last_name", None))
+    name = " ".join(part for part in parts if isinstance(part, str) and part)
+    username = getattr(admin, "username", None)
+    return {
+        "actor_kind": "admin",
+        "actor_id": admin.id,
+        "actor_name": person_name(name or None, username if isinstance(username, str) else None),
+    }
+
+
+def chat_filing(row: ChatRole | None, chat_id: int, title: str = "", reason: str = "") -> dict:
+    """Where a row about the chat `chat_id` is filed; `row` is that chat's role, if any.
+
+    An alerts or log chat's rows go under the protected chat it serves, naming it in the reason.
+    """
+    title = title or (row.title if row else "")
+    if row and row.role in ("ops", "log") and row.attached_channel_id:
+        name = title or str(chat_id)
+        return {
+            "channel_id": row.attached_channel_id,
+            "reason": f"{name}: {reason}" if reason else name,
+        }
+    return {"channel_id": chat_id, "chat_title": title or None, "reason": reason}
 
 
 def person_name(name: str | None, username: str | None) -> str | None:
@@ -49,10 +85,12 @@ async def record_action(
     actor_id: int | None = None,
     actor_name: str | None = None,
     reason: str = "",
+    chat_title: str | None = None,
     session: AsyncSession | None = None,
 ) -> None:
     """Store one row. A failure is logged and never reaches the caller.
 
+    ``chat_title`` is for a chat whose role row is not stored yet or is already deleted.
     With ``session`` the row is only added, and the caller's commit stores it. Without one
     it is committed here, so the caller must hold no uncommitted write.
     """
@@ -66,6 +104,7 @@ async def record_action(
             actor_id=actor_id,
             actor_name=actor_name[:_NAME_LIMIT] if actor_name else None,
             reason=(reason or "")[:_REASON_LIMIT],
+            chat_title=chat_title[:_NAME_LIMIT] if chat_title else None,
         )
         if session is None:
             async with db.SessionLocal() as own:
@@ -78,7 +117,7 @@ async def record_action(
 
 
 async def _add(session: AsyncSession, row: ActionLog) -> None:
-    if row.channel_id:
+    if row.channel_id and row.chat_title is None:
         # The caller's pending rows are not flushed for this read.
         with session.no_autoflush:
             title = await session.scalar(
