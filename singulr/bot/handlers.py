@@ -2455,35 +2455,39 @@ async def apply_verification_decision(
         # DM first: Telegram lets a bot message a join requester only until the
         # request is processed. Sending is best-effort and never stops the ban.
         await notify_user_result(app, telegram_user_id, approved=False)
-        refused = await _removal_refusal(app, channel_id, telegram_user_id)
-        if refused:
-            await record_waiting(channel_id, telegram_user_id, NOT_REMOVED, "", None)
-            await send_to_admins(
+        try:
+            refused = await _removal_refusal(app, channel_id, telegram_user_id)
+            if refused:
+                await record_waiting(channel_id, telegram_user_id, NOT_REMOVED, "", None)
+                await send_to_admins(
+                    app,
+                    channel_id,
+                    f"User {telegram_user_id}. {refused}",
+                    admin_ops_chat_id=admin_ops_chat_id,
+                    droppable=False,
+                )
+            else:
+                await remove_waiting(channel_id, telegram_user_id)
+        finally:
+            # The ban is already stored and nothing retries this: tell the admins even
+            # when a step above failed.
+            event_type = "BAN_EVASION" if "evasion" in reason.lower() else "BLOCKED"
+            await log_to_ops_channel(
                 app,
-                channel_id,
-                f"User {telegram_user_id}. {refused}",
+                event_type,
+                channel_id=channel_id,
                 admin_ops_chat_id=admin_ops_chat_id,
-                droppable=False,
+                user_id=telegram_user_id,
+                reason=reason,
+                risk_factors=risk_factors,
+                fingerprint_hash=fingerprint_hash,
+                ban_history=ban_history,
+                include_details_button=True,
+                display_name=display_name,
+                username=username,
+                log_line=decision_line(
+                    "🛑 Refused", telegram_user_id, display_name, username, _why(reason)
+                ),
             )
-        else:
-            await remove_waiting(channel_id, telegram_user_id)
-        event_type = "BAN_EVASION" if "evasion" in reason.lower() else "BLOCKED"
-        await log_to_ops_channel(
-            app,
-            event_type,
-            channel_id=channel_id,
-            admin_ops_chat_id=admin_ops_chat_id,
-            user_id=telegram_user_id,
-            reason=reason,
-            risk_factors=risk_factors,
-            fingerprint_hash=fingerprint_hash,
-            ban_history=ban_history,
-            include_details_button=True,
-            display_name=display_name,
-            username=username,
-            log_line=decision_line(
-                "🛑 Refused", telegram_user_id, display_name, username, _why(reason)
-            ),
-        )
         await _list_linked_accounts(app, channel_id, telegram_user_id, admin_ops_chat_id)
     return decision

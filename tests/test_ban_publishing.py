@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import ChatMemberBanned, ChatMemberLeft, ChatMemberMember
 
@@ -303,3 +304,25 @@ async def test_existing_ban_renotifies_installer_on_request(db):
     await handlers.on_join_request(request, context)
     await drain_alerts()
     assert any(c == ADMIN_B and "ban applies" in t for c, t in _sent(app))
+
+
+async def test_a_database_error_after_the_removal_does_not_lose_the_notice(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+    failing = AsyncMock(side_effect=OperationalError("DELETE", {}, Exception("gone")))
+    monkeypatch.setattr(handlers, "remove_waiting", failing)
+
+    with pytest.raises(OperationalError):
+        await handlers.apply_verification_decision(
+            app,
+            decision="block",
+            telegram_user_id=BANNED,
+            channel_id=CHANNEL_A,
+            reason="Known banned device fingerprint and IP address",
+        )
+    await drain_alerts()
+
+    failing.assert_awaited_once()
+    [card] = [text for to, text in _sent(app) if to == OPS_CHAT]
+    assert "Known banned device fingerprint and IP address" in card
