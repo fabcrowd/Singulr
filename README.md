@@ -131,7 +131,7 @@ shows what was dropped), then run `scripts\verify.ps1`.
 | Bot | python-telegram-bot, long polling, inside the web app's process |
 | Web | FastAPI; one static verification page in `static/` |
 | Database | PostgreSQL (SQLite locally); tables created at start-up, migrations in `singulr/db.py` |
-| Fingerprint | FingerprintJS open source by default; Pro when `FINGERPRINT_PUBLIC_KEY` is set; a weak built-in fallback when scripts are blocked |
+| Fingerprint | FingerprintJS open source; a weak built-in fallback when scripts are blocked. `FINGERPRINT_PUBLIC_KEY` has no effect yet: the page does not use the Pro service |
 | Chain (optional) | A ban registry contract on Telcoin's Adiri testnet; off unless `CONTRACT_ADDRESS` and `WALLET_PRIVATE_KEY` are set |
 
 A file map is in [CLAUDE.md](CLAUDE.md). Points worth knowing:

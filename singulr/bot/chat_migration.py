@@ -60,6 +60,24 @@ def _move_memory(app: Application, old_id: int, new_id: int) -> list[str]:
                     variable,
                     new_id,
                 )
+    trusted = settings.trusted_channel_id_list
+    if old_id in trusted:
+        # Bans are stored under the new id now, so the list has to name it too.
+        settings.trusted_channel_ids = ",".join(
+            str(new_id if chat_id == old_id else chat_id) for chat_id in trusted
+        )
+        if old_id in Settings().trusted_channel_id_list:
+            from_environment.append("trusted_channel_ids")
+            logger.error(
+                "TRUSTED_CHANNEL_IDS lists group %s that Telegram upgraded to a supergroup with "
+                "id %s. Put %s in place of %s in TRUSTED_CHANNEL_IDS in the environment; until "
+                "then each restart brings the old id back, and bans from that group stop counting "
+                "in the other chats.",
+                old_id,
+                new_id,
+                new_id,
+                old_id,
+            )
     forget_admins(old_id)
     move_alert_limits(old_id, new_id)
     move_join_velocity(old_id, new_id)
