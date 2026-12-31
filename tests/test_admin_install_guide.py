@@ -11,6 +11,17 @@ from singulr.bot.handlers import start_command
 from singulr.bot.tenant_reset import help_command
 
 
+def test_preinstall_explains_returning_accounts_and_limits():
+    from singulr.bot.chat_setup import _prompt_text, _PROTECT_TOO_LINE
+    from singulr.bot.handlers import NOTHING_WAITING_TEXT
+
+    for text in (admin_install_guide_text(), _prompt_text("Harbor"),
+                 _PROTECT_TOO_LINE, NOTHING_WAITING_TEXT):
+        assert "new Telegram account" in text
+        assert "consent" in text and "browser" in text
+        assert "direct" in text and "review" in text
+
+
 def test_admin_install_guide_needs_one_chat() -> None:
     """One chat and one tap install the bot; the other chats are optional."""
     text = admin_install_guide_text(bot_username="singulr_bot")
@@ -49,6 +60,16 @@ async def test_help_includes_install_guide() -> None:
     assert "Install me in your chat" in text
     assert "Tap Protect this chat" in text
     assert "policy" not in text
+    assert "Admin guide" in text
+    assert "Starting settings" in text and "name checks" in text
+    assert len(text.encode("utf-16-le")) // 2 < 4096
+    for command in ("start", "verify", "help", "setup", "security", "cancel", "held",
+                    "reset", "appeal", "reverify"):
+        assert f"/{command} " in text
+    for choice in ("Open", "Balanced", "Strict", "Keep my bans private",
+                   "Name checks", "Outside risk service", "Raid Coordination",
+                   "Confirm", "Start over", "Alerts group", "Log chat", "Ban Users"):
+        assert choice in text
 
 
 @pytest.mark.asyncio

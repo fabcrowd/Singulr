@@ -73,6 +73,7 @@ async def test_a_grant_without_ban_users_says_it_once(bot_app) -> None:  # noqa:
 
     [sent] = telegram.sent(ADMIN)
     assert LINK in sent and "I am missing: Ban Users." in sent
+    assert "Admin guide" in sent
 
 
 async def test_start_before_the_grant_says_the_link_will_come(bot_app) -> None:  # noqa: F811

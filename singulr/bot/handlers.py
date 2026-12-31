@@ -16,6 +16,7 @@ from telegram.ext import Application, CallbackQueryHandler, ChatJoinRequestHandl
 from telegram.request import HTTPXRequest
 
 from singulr.services.moderation import account_lock
+from singulr.bot.admin_guide import PROTECTION_EXPLAINED
 from singulr.bot.chat_setup import (
     ROLE_CHANNEL,
     ROLE_PENDING,
@@ -203,7 +204,7 @@ NOTHING_WAITING_TEXT = (
     "Hi. I check new members before they join a Telegram chat.\n"
     "To join a chat, open its invite link and tap Request to join. I will then send "
     "you a link.\n"
-    "Are you an admin? Send /help."
+    f"Are you an admin? Send /help.\n\n{PROTECTION_EXPLAINED}"
 )
 
 

@@ -1,0 +1,61 @@
+"""Shared copy for private onboarding and the admin reference."""
+
+from singulr.config import get_settings
+
+PROTECTION_EXPLAINED = (
+    "What if someone you banned returns with a new Telegram account? "
+    "I keep join requests pending and send a private verification link. "
+    "With consent, I compare browser and device signals with earlier bans. "
+    "A banned browser or a banned device on the same network can trigger a refusal. "
+    "A match cannot prove identity. I hold suspicious cases for admin review "
+    "and explain why. People who join directly without a request skip this check."
+)
+
+def admin_guide() -> str:
+    settings = get_settings()
+    sharing = {"off": "network off", "read": "bans private", "read_write": "bans shared"}
+    names = "on" if settings.default_social_profiling_enabled else "off"
+    return f"""Admin guide · Save this message
+
+Starting settings · {settings.default_security_preset.title()}, {sharing[settings.default_network_registry_mode]}, name checks {names}, outside risk service off.
+
+Protection starts immediately. Send /security here, choose your chat if asked and review these five steps before sharing the link.
+
+1 · Choose a level
+Open — admit more people with a warning to staff.
+Balanced — hold stronger signals, such as a second account in the same browser or an unusual device resembling a banned one.
+Strict — also hold common device similarities and networks used by someone banned this week.
+All levels refuse banned accounts and strong matches to earlier bans. Leaving voluntarily is safe. An admin kick counts as a ban.
+
+2 · Choose who gets warnings
+Share my bans — warn other participating communities.
+Keep my bans private — receive warnings without sharing your bans.
+
+3 · Check profiles
+Name checks — turn impersonation checks on or off. With checks on, you may see these options if configured.
+• Outside risk service — toggle an additional external check.
+• Tap Impersonation, Bot Abuse, Scam Fraud, Spam or Raid Coordination. A tick means a listed profile is held for review.
+
+4 · Automation
+Automated browsers and typing scripts always go to review. Tap Continue.
+
+5 · Save
+Confirm saves your choices. Start over revisits the questions. /cancel exits without saving.
+
+Daily commands · send privately
+• /setup — see settings, edit saved choices, get an invite link or remove one chat.
+• /held — review up to 10 waiting requests at a time. Decline turns down this request. Ban blocks future attempts. Let in without a check bypasses verification.
+• /help — reopen this guide.
+• /reset — review and confirm removal of all listed installs. Use /setup for just one.
+
+Staff chats
+Add me to a private staff chat. Choose Alerts group for decisions or Log chat for records. Select the protected chat if asked. Without an Alerts group, decisions come to the installer privately.
+
+Member commands
+• /start or /verify — get a verification link for a pending request.
+• /appeal — banned by mistake? Ask the admins to look again
+
+Bot operator only
+• /reverify <user ID> — require another check. Ask the member to send /verify.
+
+Revoke direct links or require approval. Check public joining and member invitations too. Share only the invite link with members."""

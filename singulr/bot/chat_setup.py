@@ -17,6 +17,7 @@ from telegram.constants import MessageEntityType
 from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
+from singulr.bot.admin_guide import PROTECTION_EXPLAINED, admin_guide
 from singulr.bot.callbacks import answer_callback
 from singulr.bot.install_help import (
     INVITE_RIGHT,
@@ -100,6 +101,8 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
         [
             "Install me in your chat",
             "",
+            PROTECTION_EXPLAINED,
+            "",
             f"1. Add {bot_ref} as an administrator of the chat you want to protect. "
             f"Turn on {INVITE_RIGHT}. "
             "In a group also turn on Ban Users.",
@@ -125,12 +128,16 @@ def admin_install_guide_text(*, bot_username: str | None = None) -> str:
 _ALERTS_LINE = "🛎 Alerts group: I post here when something needs your decision"
 _LOG_LINE = f"📋 Log chat: I post here {_LOG_POSTS}"
 # An admin who already protects one chat may want this one protected as well.
-_PROTECT_TOO_LINE = "🛡 Protect this chat too: new members are checked before they get in"
+_PROTECT_TOO_LINE = (
+    "🛡 Protect this chat too: new members are checked before they get in\n\n"
+    + PROTECTION_EXPLAINED
+)
 
 
 def _prompt_text(title: str) -> str:
     return (
         f'👋 I have been added to "{title}".\n\n'
+        f"{PROTECTION_EXPLAINED}\n\n"
         "What is this chat for? Tap one.\n\n"
         "🛡 Protect this chat: new members are checked before they get in\n"
         f"{_ALERTS_LINE}\n"
@@ -583,7 +590,7 @@ async def _send_owed_link(bot, member, row: ChatRole) -> tuple[bool, int | None]
             row.chat_id,
             title,
             intro=f'✅ "{title}" is now protected.',
-            link_outro=still_off,
+            link_outro="\n\n".join(filter(None, (still_off, admin_guide()))),
             chat_type=row.chat_type,
         )
     except Exception as exc:  # noqa: BLE001 — still owed; /setup offers it too
@@ -979,6 +986,7 @@ async def _reply_now_protected(
         title,
         intro=intro,
         outro=outro,
+        link_outro=admin_guide(),
         chat_type=channel.chat_type,
         intro_without_rights=(
             f'"{title}" is registered. One step is left before I can protect it.'
@@ -1468,6 +1476,7 @@ async def on_setup_link_callback(update: Update, context: ContextTypes.DEFAULT_T
         channel_id,
         channel.title or str(channel_id),
         chat_type=channel.chat_type,
+        link_outro=admin_guide(),
     )
 
 

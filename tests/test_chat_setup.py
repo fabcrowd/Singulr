@@ -178,6 +178,7 @@ async def test_protect_tap_answers_once_with_the_invite_link(session_factory) ->
         chat_id=CHANNEL_CHAT_ID, name="Singulr verified", creates_join_request=True
     )
     [text] = _replies(update)
+    assert "Admin guide" in text and "/held" in text and "Keep my bans private" in text
     parts = [
         '"Harbor" is now protected.',
         INVITE_LINK,
