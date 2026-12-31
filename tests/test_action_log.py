@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import logging
+import sys
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import ChatMemberBanned, ChatMemberLeft, ChatMemberMember
 from telegram.error import BadRequest
@@ -18,17 +21,22 @@ from singulr import db as app_database
 from singulr.api import admin
 from singulr.bot import handlers, runtime
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import BanCategory
+from singulr.domain.ban_taxonomy import DEVICE_MATCH_REASONS, BanCategory
 from singulr.models import ActionLog, AppealRecord, Ban, ChatRole, WaitingPerson
-from singulr.services import retention
+from singulr.services import action_log, retention
 from singulr.services.action_log import Action, person_name, record_action
 from singulr.services.bans import record_ban
 from singulr.services.chat_migration import forget_moves, move_chat
+from singulr.services.tokens import TokenRateLimitError
 from tests import test_review_findings
 from tests.test_ban_scoping import (
     ADMIN,
     BANNED,
     CHANNEL_A,
+    CHANNEL_B,
+    FP,
+    IP,
+    TOKEN,
     _add,
     _bot_context,
     _member_update,
@@ -36,8 +44,8 @@ from tests.test_ban_scoping import (
     _SessionContext,
 )
 from tests.test_e2e_findings import _banned_in_a, _decide
-from tests.test_review_findings import ADMIN_A, _channel, _query
-from tests.test_waiting import JOINER, _admin_app, _join_request, _wait_row
+from tests.test_review_findings import ADMIN_A, ADMIN_B, _app, _channel, _query
+from tests.test_waiting import JOINER, _admin_app, _join_request, _no_dm, _wait_row
 from tests.verify_helpers import drain_alerts
 
 db = test_review_findings.db
@@ -429,6 +437,185 @@ async def test_a_request_that_waited_too_long(db: AsyncSession) -> None:
     [row] = await _log(db)
     assert _facts(row) == ("expired", CHANNEL_A, JOINER, "bot", None)
     assert (row.subject_name, row.reason) == (JOINER_NAME, "Waited 14 days")
+
+
+# --- people who come to wait for an admin ------------------------------------------
+
+
+async def test_a_request_that_arrived_while_the_bot_was_away_is_a_hold(db: AsyncSession) -> None:
+    app = _admin_app()
+
+    await handlers.on_join_request(*_join_request(app, age=timedelta(hours=1)))
+    await drain_alerts()
+
+    [row] = await _log(db)
+    assert _facts(row) == ("held", CHANNEL_A, JOINER, "bot", None)
+    assert (row.subject_name, row.reason) == (
+        JOINER_NAME,
+        "Asked to join while the bot was not running.",
+    )
+
+
+async def test_a_link_that_cannot_be_sent_is_a_hold(db: AsyncSession) -> None:
+    app = _admin_app()
+    _no_dm(app)
+
+    await handlers.on_join_request(*_join_request(app))
+    await drain_alerts()
+
+    [row] = await _log(db)
+    assert _facts(row) == ("held", CHANNEL_A, JOINER, "bot", None)
+    assert row.reason == "The verification link could not be sent."
+
+
+async def test_too_many_links_and_no_message_is_a_hold(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        handlers, "create_token", AsyncMock(side_effect=TokenRateLimitError("limit"))
+    )
+    app = _admin_app()
+    _no_dm(app)
+
+    await handlers.on_join_request(*_join_request(app))
+    await drain_alerts()
+
+    [row] = await _log(db)
+    assert _facts(row) == ("held", CHANNEL_A, JOINER, "bot", None)
+    assert row.reason == (
+        "Asked too many times today. No link was sent and they could not be told."
+    )
+
+
+async def test_a_card_ban_that_cannot_remove_the_person_is_also_a_hold(
+    db: AsyncSession,
+) -> None:
+    await _add(db, _profile(JOINER, status="held"))
+    await _wait_row(db)
+    app = _admin_app()
+    app.bot.ban_chat_member.side_effect = BadRequest("Not enough rights")
+
+    await _press(f"deny_{CHANNEL_A}_{JOINER}", app)
+
+    banned, held = await _log(db)
+    assert _facts(banned) == ("banned", CHANNEL_A, JOINER, "admin", ADMIN_A)
+    assert _facts(held) == ("held", CHANNEL_A, JOINER, "bot", None)
+    assert held.reason == "Banned, but could not be removed from the chat"
+
+
+@pytest.mark.parametrize("waiting_here", [True, False])
+async def test_approving_someone_already_in_the_chat(
+    db: AsyncSession, waiting_here: bool
+) -> None:
+    await _add(db, _profile(JOINER))
+    if waiting_here:
+        await _wait_row(db)
+    app = _app({(CHANNEL_A, ADMIN_A): "administrator", (CHANNEL_A, JOINER): "member"})
+    app.job_queue = None
+
+    await _press(f"approve_{CHANNEL_A}_{JOINER}", app)
+
+    expected = [("approved", CHANNEL_A, JOINER, "admin", ADMIN_A)] if waiting_here else []
+    assert [_facts(row) for row in await _log(db)] == expected
+
+
+# --- unbans and the operator -------------------------------------------------------
+
+
+async def test_a_refusal_lifted_with_its_ban_is_logged_in_its_own_chat(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRUSTED_CHANNEL_IDS", str(CHANNEL_A))
+    get_settings.cache_clear()
+    other = BANNED + 1
+    await _add(
+        db,
+        _channel(CHANNEL_A, ADMIN_A),
+        _channel(CHANNEL_B, ADMIN_B),
+        _profile(BANNED),
+    )
+    await record_ban(db, telegram_user_id=BANNED, channel_id=CHANNEL_A)
+    await record_ban(
+        db,
+        telegram_user_id=other,
+        channel_id=CHANNEL_B,
+        reason=DEVICE_MATCH_REASONS[0],
+        fingerprint_hash=FP,
+        device_token_hash=TOKEN,
+        ip_hash=IP,
+        further=True,
+    )
+    app = _admin_app()
+    app.bot.unban_chat_member = AsyncMock()
+    monkeypatch.setattr(runtime, "_application", app)
+
+    await admin.unban_user(admin.UnbanBody(telegram_user_id=BANNED), None, db)
+    await drain_alerts()
+
+    [row] = [row for row in await _log(db) if row.channel_id == CHANNEL_B]
+    assert _facts(row) == ("unbanned", CHANNEL_B, other, "bot", None)
+    assert row.reason == "Lifted with the ban it came from"
+
+
+async def test_an_unban_goes_on_when_its_row_cannot_be_read_for(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, _ = await _banned_in_a(db)
+    [appeal] = list(await db.scalars(select(AppealRecord)))
+    monkeypatch.setattr(runtime, "_application", app)
+    scalars = db.scalars
+
+    def failing(*args, **kwargs):
+        if sys._getframe(1).f_code.co_name == "_record_unbanned":
+            raise OperationalError("SELECT", {}, Exception("down"))
+        return scalars(*args, **kwargs)
+
+    monkeypatch.setattr(db, "scalars", failing)
+
+    body = await admin.unban_user(admin.UnbanBody(ban_id=appeal.ban_id), None, db)
+    await drain_alerts()
+
+    assert (body["ok"], body["ban_id"], body["status"]) == (True, appeal.ban_id, "overturned")
+    assert (body["appeals_closed"], body["person_told"]) == ([appeal.id], True)
+    assert "Could not log the unban" in caplog.text
+    assert [row.action for row in await _log(db)] == ["appeal_filed"]
+
+
+async def test_the_operators_reason_is_stored_without_private_details(
+    db: AsyncSession, api_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_API_KEY", "secret-internal-key")
+    get_settings.cache_clear()
+
+    response = await api_client.post(
+        "/api/internal/ban",
+        json={
+            "telegram_user_id": BANNED,
+            "channel_id": CHANNEL_A,
+            "reason": f"raid from 203.0.113.7 device {'ab' * 32}",
+        },
+        headers={"X-Admin-Key": "secret-internal-key"},
+    )
+
+    assert response.status_code == 200
+    [row] = await _log(db)
+    assert row.reason == "raid from [removed] device [removed]"
+
+
+async def test_a_decline_goes_through_when_its_row_cannot_be_written(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = SimpleNamespace(SessionLocal=MagicMock(side_effect=RuntimeError("down")))
+    monkeypatch.setattr(action_log, "db", broken)
+    await _wait_row(db)
+    app = _admin_app()
+
+    await _press(f"decline_{CHANNEL_A}_{JOINER}", app)
+
+    broken.SessionLocal.assert_called_once_with()
+    app.bot.decline_chat_join_request.assert_awaited_once_with(chat_id=CHANNEL_A, user_id=JOINER)
+    assert list(await db.scalars(select(WaitingPerson))) == []
+    assert await _log(db) == []
 
 
 # --- nothing happened, nothing written --------------------------------------------

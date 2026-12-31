@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import select
 from telegram.error import BadRequest, Forbidden, NetworkError
 
 from singulr import db
@@ -129,12 +129,19 @@ async def _tap(data: str, bot: MagicMock | None = None):
     return call.args[0], call.kwargs["reply_markup"]
 
 
-async def _counts() -> list[int]:
+async def _contents() -> dict[str, list[tuple]]:
+    """Every column of every row of the tables a screen reads."""
+    models = (ChatRole, Ban, ActionLog, ChannelSecuritySettings, WaitingPerson)
     async with db.SessionLocal() as session:
-        return [
-            await session.scalar(select(func.count()).select_from(model))
-            for model in (ChatRole, Ban, ActionLog)
-        ]
+        return {
+            model.__tablename__: [
+                tuple(row)
+                for row in await session.execute(
+                    select(model.__table__).order_by(*model.__table__.primary_key)
+                )
+            ]
+            for model in models
+        }
 
 
 # --- access ----------------------------------------------------------------------
@@ -181,7 +188,7 @@ async def test_a_button_does_nothing_for_the_wrong_press(
     data: str, user_id: int, chat_type: str
 ) -> None:
     await _store(_role(CHAT, "Example Group"), _row(CHAT))
-    before = await _counts()
+    before = await _contents()
     bot, update = _bot(), _press(data, user_id, chat_type)
 
     await dashboard.on_dashboard_callback(update, _context(bot))
@@ -189,7 +196,7 @@ async def test_a_button_does_nothing_for_the_wrong_press(
     update.callback_query.answer.assert_awaited_once()
     update.callback_query.edit_message_text.assert_not_awaited()
     assert not bot.mock_calls
-    assert await _counts() == before
+    assert await _contents() == before
 
 
 # --- the chats screen ------------------------------------------------------------
@@ -351,6 +358,57 @@ async def test_the_rows_with_no_chat_show_only_actions() -> None:
     assert "dash_log:none:1" in _data(keyboard)
 
 
+async def test_chats_named_only_in_the_settings_are_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHANNEL_ID", str(PRIMARY))
+    monkeypatch.setenv("ADMIN_OPS_CHAT_ID", str(ALERTS))
+    monkeypatch.setenv("LOG_CHANNEL_ID", str(SECOND))
+    get_settings.cache_clear()
+
+    text, _ = await _tap(f"dash_chat:{PRIMARY}")
+
+    assert f"Alerts chat: {ALERTS}\nLog chat: {SECOND}\n" in text
+
+
+async def test_an_alerts_chat_saved_in_the_security_settings_is_shown() -> None:
+    await _store(
+        _role(CHAT, "Example Group"),
+        ChannelSecuritySettings(channel_id=CHAT, admin_ops_chat_id=ALERTS),
+    )
+
+    text, _ = await _tap(f"dash_chat:{CHAT}")
+
+    assert f"Alerts chat: {ALERTS}\n" in text
+
+
+async def test_an_alerts_chat_with_rows_of_its_own() -> None:
+    await _store(
+        _role(CHAT, "Example Group"),
+        _role(NEW, "New Group", "pending"),
+        _role(ALERTS, "Example Staff", "ops", attached_channel_id=CHAT),
+        _row(ALERTS, action="bot_added", reason="own row"),
+        _row(OLD, chat_title="Old Group"),
+    )
+
+    text, keyboard = await _home()
+    lines = [line for line in text.splitlines() if line.startswith("•")]
+    assert lines[2] == "• Example Staff (alerts or log chat) · latest action 10 Jan 12:00"
+    assert _data(keyboard) == [f"dash_chat:{c}" for c in (CHAT, NEW, ALERTS, OLD)]
+    assert "Protected chats: 1 · Not set up yet: 1 · No longer set up: 1" in text
+
+    bot = _bot()
+    text, _ = await _tap(f"dash_chat:{ALERTS}", bot)
+    assert text.startswith(
+        "📊 Example Staff\n\nStatus: alerts or log chat of Example Group\n\nLatest actions\n"
+        "10 Jan 12:00 · Bot added · by the bot · own row\n"
+    )
+    assert not bot.mock_calls
+
+    bot = await _file(f"dash_file:{ALERTS}")
+    assert "own row" in bot.send_document.await_args.args[1].decode("utf-8-sig")
+
+
 # --- the full log ------------------------------------------------------------------
 
 
@@ -419,6 +477,15 @@ def test_a_row_of_another_year_names_it() -> None:
     assert dashboard._action_line(row).startswith("31 Dec 2001 14:02 · Held")
 
 
+def test_a_name_cannot_reorder_the_line() -> None:
+    marks = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c"
+    row = _row(
+        CHAT, subject_name=f"Ann{marks} Lee", actor_kind="admin", actor_id=5,
+        actor_name="Ca\u202erol", reason="o\u202ek",
+    )
+    assert dashboard._action_line(row) == "10 Jan 12:00 · Held · Ann Lee · by Carol · ok"
+
+
 # --- limits ------------------------------------------------------------------------
 
 
@@ -463,6 +530,7 @@ async def test_the_file_holds_every_row_untrimmed() -> None:
              actor_kind="bot", reason="r" * 500),
         _row(CHAT, 1, action="approved", actor_kind="admin", actor_id=7,
              actor_name="Zoë (@z)", reason="-1"),
+        _row(CHAT, -1, subject_name="\t=1", reason="\r=2\u202e"),
     )
 
     bot = await _file(f"dash_file:{CHAT}")
@@ -470,7 +538,7 @@ async def test_the_file_holds_every_row_untrimmed() -> None:
     call = bot.send_document.await_args
     assert call.args[0] == OPERATOR
     assert call.kwargs["filename"] == f"singulr-log-{CHAT}-{datetime.now(UTC):%Y%m%d}.csv"
-    assert call.kwargs["caption"] == "2 actions. Times are UTC."
+    assert call.kwargs["caption"] == "3 actions. Times are UTC."
     raw = call.args[1]
     assert raw.startswith(b"\xef\xbb\xbf")
     rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
@@ -481,6 +549,9 @@ async def test_the_file_holds_every_row_untrimmed() -> None:
          "Zoë (@z)", "7", "'-1"],
         [f"{THIS_YEAR}-01-10T12:00:00+00:00", "held", str(CHAT), "Example Group", "'=cmd()",
          "5", "bot", "", "", "r" * 500],
+        # Stored values stay whole; only a leading tab or return is guarded.
+        [f"{THIS_YEAR}-01-10T11:59:00+00:00", "held", str(CHAT), "", "'\t=1", "",
+         "bot", "", "", "'\r=2\u202e"],
     ]
 
 
@@ -509,17 +580,22 @@ async def test_no_screen_or_button_changes_anything() -> None:
     await _store(
         _role(CHAT, "Example Group"),
         _role(NEW, "New Group", "pending"),
+        _role(ALERTS, "Example Staff", "ops", attached_channel_id=CHAT),
         Ban(fingerprint_hash="a", channel_id=CHAT),
+        ChannelSecuritySettings(channel_id=CHAT, security_preset="strict"),
+        WaitingPerson(channel_id=CHAT, telegram_user_id=4, kind="late", name="Wen"),
         _row(CHAT),
         _row(OLD),
+        _row(ALERTS),
     )
-    before = await _counts()
+    before = await _contents()
+    assert all(before.values())
     gone = _bot({CHAT: Forbidden("kicked"), NEW: BadRequest("chat not found")})
 
     await _home(gone)
     for data in ("dash_home:1", f"dash_chat:{CHAT}", f"dash_chat:{NEW}", f"dash_chat:{OLD}",
-                 f"dash_log:{CHAT}:1"):
+                 f"dash_chat:{ALERTS}", f"dash_log:{CHAT}:1"):
         await _tap(data, gone)
     await _file(f"dash_file:{CHAT}")
 
-    assert await _counts() == before
+    assert await _contents() == before

@@ -28,6 +28,8 @@
    Action record — each action the bot or an admin took about your request or
    membership in a community (for example admitted, held, declined, banned),
    with your name at that time and the reason. It is removed after 365 days.
+   For an admin, it also holds the admin's name and account id beside each
+   action they took, for the same time.
 2. **One profile across communities** — the verification profile is
    deployment-wide; accounts/devices proven to belong to the same person are
    linked internally, and banning one linked account may restrict all.

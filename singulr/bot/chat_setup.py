@@ -458,6 +458,7 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         Action.BOT_ADDED,
         channel_id=chat.id,
         chat_title=chat.title,
+        reason="May be an earlier group under a new id" if upgrading else "",
         **_member_actor(cmu, context.bot),
     )
 

@@ -1210,7 +1210,7 @@ async def _ban_locked(body: InternalBanBody, session: AsyncSession) -> dict[str,
         subject_id=body.telegram_user_id,
         subject_name=person_name(*who),
         actor_kind="operator",
-        reason=body.reason,
+        reason=_PRIVATE_IN_REASON.sub("[removed]", body.reason),
     )
     await _publish_api_ban(body, who)
     return {"ok": True, "fingerprint_hash": fingerprint_hash}

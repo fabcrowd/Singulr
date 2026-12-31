@@ -344,13 +344,21 @@ async def log_decision(
 
 async def log_lifted_refusals(app: Application | None, lifted: list[tuple[int, int]]) -> None:
     """The lines for refusals that ended with the ban behind them."""
-    for channel_id, user_id in lifted if app else []:
+    for channel_id, user_id in lifted:
+        who = await log_identity(user_id, channel_id)
+        await record_action(
+            Action.UNBANNED, channel_id=channel_id, subject_id=user_id,
+            subject_name=person_name(*who), reason="Lifted with the ban it came from",
+        )
+        if not app:
+            continue
         await log_decision(
             app,
             channel_id,
             user_id,
             "✅ Unbanned",
             "The ban that had refused them was lifted.",
+            who=who,
         )
 
 
@@ -937,6 +945,14 @@ async def _record_joiner(channel_id: int, user, kind: str) -> None:
     await record_waiting(channel_id, user.id, kind, _full_name(user), user.username)
 
 
+async def _record_held_joiner(channel_id: int, user, reason: str) -> None:
+    """The action log row for a join request that now waits for an admin."""
+    await record_action(
+        Action.HELD, channel_id=channel_id, subject_id=user.id,
+        subject_name=person_name(_full_name(user), user.username), reason=reason,
+    )
+
+
 async def _has_active_ban(user_id: int, channel_id: int) -> bool:
     """True when this community has an active ban on the account."""
     async with SessionLocal() as session:
@@ -947,6 +963,7 @@ async def _queue_stale_request(app: Application, channel_id: int, user) -> None:
     """Collect requests too old to DM into one alert per chat."""
     # Stored at once: the alert waits in memory and can be lost.
     await _record_joiner(channel_id, user, LATE_REQUEST)
+    await _record_held_joiner(channel_id, user, "Asked to join while the bot was not running.")
     app.bot_data.setdefault(_STALE_KEY, {}).setdefault(channel_id, {})[user.id] = _person(user)
     if not app.job_queue:
         await _alert_stale_requests(app, channel_id)
@@ -1116,6 +1133,10 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not DM rate-limited user %s: %s", user.id, exc)
             await _record_joiner(channel_id, user, LINK_NOT_SENT)
+            await _record_held_joiner(
+                channel_id, user,
+                "Asked too many times today. No link was sent and they could not be told.",
+            )
             await alert_link_not_sent(
                 context.application,
                 channel_id,
@@ -1139,6 +1160,7 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         logger.warning("Could not DM user %s: %s", user.id, exc)
         who = _person(user)
         await _record_joiner(channel_id, user, LINK_NOT_SENT)
+        await _record_held_joiner(channel_id, user, "The verification link could not be sent.")
         await alert_link_not_sent(
             context.application,
             channel_id,
@@ -1534,11 +1556,17 @@ async def _let_in(
     ):
         # Someone Telegram let in while a decision was still open here.
         waited = await _awaits_decision(channel_id, user_id)
+        # Read before the wait ends: its row can hold the only copy of the name.
+        who = await log_identity(user_id, channel_id) if waited else None
         await _approve_held_profiles(channel_id, user_id)
         if waited:
+            await record_action(
+                Action.APPROVED, channel_id=channel_id, subject_id=user_id,
+                subject_name=person_name(*who), **_admin_actor(query.from_user),
+            )
             await log_decision(
                 app, channel_id, user_id, "✅ Approved by {admin}", "Already in.",
-                admin=query.from_user,
+                admin=query.from_user, who=who,
             )
         if query.message:
             await query.message.reply_text(
@@ -1729,6 +1757,11 @@ async def _handle_decision(query, context, data):
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         if not removed:
             await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
+            await record_action(
+                Action.HELD, channel_id=channel_id, subject_id=user_id,
+                subject_name=person_name(*who),
+                reason="Banned, but could not be removed from the chat",
+            )
         else:
             word = await chat_word_of(context.application.bot, channel_id)
             await _confirm_to_admin(query, f"User {user_id} denied and banned from the {word}.")

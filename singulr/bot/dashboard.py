@@ -39,6 +39,7 @@ from singulr.services.action_log import (
 )
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
+from singulr.services.telegram_actions import resolve_admin_ops_chat_id, resolve_log_chat_id
 from singulr.services.waiting import utc, waiting_people
 
 logger = logging.getLogger(__name__)
@@ -63,8 +64,20 @@ _ACTOR_WIDTH = 32
 _REASON_WIDTH = 100
 _LINE_WIDTH = 260
 
-_PROTECTED, _PENDING, _GONE = range(3)
-_GROUP_NOTES = {_PROTECTED: "", _PENDING: " (not set up yet)", _GONE: " (no longer set up)"}
+# In the order they are listed. _STAFF is an alerts or log chat with rows of its own.
+_PROTECTED, _PENDING, _STAFF, _GONE = range(4)
+_GROUP_NOTES = {
+    _PROTECTED: "",
+    _PENDING: " (not set up yet)",
+    _STAFF: " (alerts or log chat)",
+    _GONE: " (no longer set up)",
+}
+# Telegram is asked about these only.
+_CHECKED = (_PROTECTED, _PENDING)
+# Characters that reorder the text of a line: marks, embeddings, overrides and isolates.
+_REORDERING = dict.fromkeys(
+    (0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A))
+)
 
 _IN, _MISSING, _OUT, _UNKNOWN = "in", "missing", "out", "unknown"
 _STATE_WORDS = {
@@ -119,6 +132,8 @@ class _Chat:
     group: int
     chat_type: str | None
     latest: datetime | None
+    # For an alerts or log chat: the title of the protected chat it serves.
+    serves: str | None = None
 
 
 def _is_operator(user_id: int) -> bool:
@@ -134,7 +149,7 @@ def _units(text: str) -> int:
 
 def _trim(text: str, width: int) -> str:
     """One line of at most `width` UTF-16 code units."""
-    text = " ".join(text.split())
+    text = " ".join(text.translate(_REORDERING).split())
     if _units(text) <= width:
         return text
     # "ignore" drops the half of a character that the cut would leave.
@@ -189,15 +204,20 @@ async def _load_chats(session) -> tuple[list[_Chat], ChatLog | None]:
     if primary:
         protected.add(primary)
 
+    def title_of(chat_id: int) -> str:
+        row, log = roles.get(chat_id), logged.get(chat_id)
+        return (row.title if row else "") or (log.title if log else None) or str(chat_id)
+
     def chat(chat_id: int, group: int) -> _Chat:
         row, log = roles.get(chat_id), logged.get(chat_id)
-        title = (row.title if row else "") or (log.title if log else None) or str(chat_id)
+        attached = row.attached_channel_id if row and group == _STAFF else None
         return _Chat(
             chat_id,
-            title,
+            title_of(chat_id),
             group,
             (row.chat_type or None) if row else None,
             utc(log.latest) if log else None,
+            title_of(attached) if attached else None,
         )
 
     chats = [chat(chat_id, _PROTECTED) for chat_id in protected]
@@ -205,6 +225,13 @@ async def _load_chats(session) -> tuple[list[_Chat], ChatLog | None]:
         chat(chat_id, _PENDING)
         for chat_id, row in roles.items()
         if row.role == ROLE_PENDING and chat_id not in protected
+    ]
+    chats += [
+        chat(chat_id, _STAFF)
+        for chat_id in logged
+        if chat_id in roles
+        and roles[chat_id].role in (ROLE_OPS, ROLE_LOG)
+        and chat_id not in protected
     ]
     chats += [
         chat(chat_id, _GONE)
@@ -265,17 +292,17 @@ async def _home_screen(bot, page: int) -> Screen:
     page = min(max(page, 1), pages)
     shown = chats[(page - 1) * CHATS_PER_PAGE : page * CHATS_PER_PAGE]
     states = await asyncio.gather(
-        *(_live_state(bot, chat) for chat in shown if chat.group != _GONE)
+        *(_live_state(bot, chat) for chat in shown if chat.group in _CHECKED)
     )
     live = iter(states)
 
-    counts = [sum(chat.group == group for chat in chats) for group in range(3)]
+    counts = {group: sum(chat.group == group for chat in chats) for group in _GROUP_NOTES}
     lines = []
     rows = []
     for chat in shown:
         parts = []
         title = chat.title
-        if chat.group != _GONE:
+        if chat.group in _CHECKED:
             state, _, title = next(live)
             parts.append(_STATE_WORDS[state])
         parts.append(
@@ -317,6 +344,9 @@ async def _home_screen(bot, page: int) -> Screen:
 
 async def _status_lines(bot, session, chat: _Chat) -> tuple[list[str], str]:
     """The lines about a chat that is set up or once was, and the title to head them."""
+    if chat.group == _STAFF:
+        of = f" of {_trim(chat.serves, _TITLE_WIDTH)}" if chat.serves else ""
+        return [f"Status: alerts or log chat{of}"], chat.title
     bans = await session.scalar(
         select(func.count())
         .select_from(Ban)
@@ -324,18 +354,22 @@ async def _status_lines(bot, session, chat: _Chat) -> tuple[list[str], str]:
     )
     if chat.group == _GONE:
         return ["Status: no longer set up", f"Active bans: {bans}"], chat.title
-    attached = {
-        row.role: row.title or str(row.chat_id)
-        for row in (
-            await session.scalars(
-                select(ChatRole).where(ChatRole.attached_channel_id == chat.chat_id)
-            )
-        ).all()
-    }
+    titles = dict((await session.execute(select(ChatRole.chat_id, ChatRole.title))).all())
     security = await session.get(ChannelSecuritySettings, chat.chat_id)
     waiting = len(await waiting_people(session, [chat.chat_id]))
-    # Telegram is asked after the last read, so no read waits for it.
+    # The lookups below open their own sessions, and Telegram is asked after the last
+    # read, so no read waits.
     await session.close()
+
+    def named(chat_id: int | None) -> str:
+        if not chat_id:
+            return "none"
+        return _trim(titles.get(chat_id) or str(chat_id), _TITLE_WIDTH)
+
+    # As the bot itself finds them, settings included.
+    override = security.admin_ops_chat_id if security else None
+    alerts = named(await resolve_admin_ops_chat_id(chat.chat_id, override=override))
+    log_chat = named(await resolve_log_chat_id(chat.chat_id))
     state, missing, title = await _live_state(bot, chat)
     status = _STATE_WORDS[state]
     if missing:
@@ -343,8 +377,8 @@ async def _status_lines(bot, session, chat: _Chat) -> tuple[list[str], str]:
     return [
         f"Status: {status}",
         f"Security level: {_level_name(security)}",
-        f"Alerts chat: {_trim(attached.get(ROLE_OPS, 'none'), _TITLE_WIDTH)}",
-        f"Log chat: {_trim(attached.get(ROLE_LOG, 'none'), _TITLE_WIDTH)}",
+        f"Alerts chat: {alerts}",
+        f"Log chat: {log_chat}",
         f"Active bans: {bans}",
         f"Waiting for an admin: {waiting}",
     ], title
@@ -429,7 +463,7 @@ def _cell(text: str | None) -> str:
     """Text a spreadsheet program shows as text and never runs as a formula."""
     if not text:
         return ""
-    return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
+    return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
 def _csv_file(rows: list[ActionLog]) -> bytes:

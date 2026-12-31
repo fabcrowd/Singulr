@@ -107,21 +107,23 @@ async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any
     )
     if ban is None:
         raise HTTPException(status_code=404, detail="active_ban_not_found")
-    unbanned, failed = await _lift_telegram_bans(session, ban.telegram_user_id, lifted_chats)
+    # Read now: a rolled back session can no longer load the row.
+    ban_id, ban_status, user_id = ban.id, ban.status, ban.telegram_user_id
+    unbanned, failed = await _lift_telegram_bans(session, user_id, lifted_chats)
     app = get_application()
     lifted: list[tuple[int, int]] = []
     refused = await lift_derived_refusals(
         session, _chain, app.bot if app else None, active_ids, lifted
     )
-    await _record_unbanned(session, ban.telegram_user_id, active_ids)
-    await _log_unbanned(session, ban.telegram_user_id, lifted_chats, failed, active_ids)
+    await _record_unbanned(session, user_id, active_ids)
+    await _log_unbanned(session, user_id, lifted_chats, failed, active_ids)
     await log_lifted_refusals(app, lifted)
-    closed = await _close_appeals(session, ban.telegram_user_id, unbanned)
-    not_told = await _tell_unbanned(session, ban.telegram_user_id, failed)
+    closed = await _close_appeals(session, user_id, unbanned)
+    not_told = await _tell_unbanned(session, user_id, failed)
     return {
         "ok": True,
-        "ban_id": ban.id,
-        "status": ban.status,
+        "ban_id": ban_id,
+        "status": ban_status,
         "message": f"Ban lifted. The person was {'not ' if not_told else ''}told.",
         "telegram_unban_failed": sorted({*failed, *refused}),
         "appeals_closed": closed,
@@ -133,27 +135,36 @@ async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any
 async def _record_unbanned(
     session: AsyncSession, user_id: int | None, ban_ids: list[int]
 ) -> None:
-    """One action log row for each chat in which a ban was really lifted."""
-    lifted = list(
-        await session.scalars(
-            select(Ban.channel_id).where(Ban.id.in_(ban_ids), Ban.status != BAN_STATUS_ACTIVE)
+    """One action log row for each chat in which a ban was really lifted.
+
+    A failure is logged: the ban is already lifted, and the caller still has to finish.
+    """
+    try:
+        lifted = list(
+            await session.scalars(
+                select(Ban.channel_id).where(
+                    Ban.id.in_(ban_ids), Ban.status != BAN_STATUS_ACTIVE
+                )
+            )
         )
-    )
-    # No connection is held while the rows are written.
-    await session.commit()
-    # A record with no chat is the primary chat's; 0 is the operator's, which has none.
-    primary = get_settings().channel_id
-    for chat_id in {primary if chat is None else chat for chat in lifted}:
-        who = (None, None)
-        if user_id is not None:
-            who = await log_identity(user_id, chat_id or primary)
-        await record_action(
-            Action.UNBANNED,
-            channel_id=chat_id,
-            subject_id=user_id,
-            subject_name=person_name(*who),
-            actor_kind="operator",
-        )
+        # No connection is held while the rows are written.
+        await session.commit()
+        # A record with no chat is the primary chat's; 0 is the operator's, which has none.
+        primary = get_settings().channel_id
+        for chat_id in {primary if chat is None else chat for chat in lifted}:
+            who = (None, None)
+            if user_id is not None:
+                who = await log_identity(user_id, chat_id or primary)
+            await record_action(
+                Action.UNBANNED,
+                channel_id=chat_id,
+                subject_id=user_id,
+                subject_name=person_name(*who),
+                actor_kind="operator",
+            )
+    except Exception:  # noqa: BLE001 — the row is a record: the unban goes on without it
+        logger.exception("Could not log the unban of user %s", user_id)
+        await session.rollback()
 
 
 async def _log_unbanned(

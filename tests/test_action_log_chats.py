@@ -121,6 +121,20 @@ async def test_adding_the_bot() -> None:
     assert [_facts(row) for row in await _rows()] == [_by_admin("bot_added")]
 
 
+async def test_adding_the_bot_to_what_may_be_an_upgraded_group() -> None:
+    await _store(
+        ChatRole(
+            chat_id=-901, role="channel", title="Harbor", chat_type="group", assigned_by=ADDER_ID
+        )
+    )
+
+    await chat_setup.on_my_chat_member(_membership("left", "member"), _bot_context())
+
+    assert [_facts(row) for row in await _rows()] == [
+        _by_admin("bot_added", "May be an earlier group under a new id")
+    ]
+
+
 async def test_removing_the_bot() -> None:
     await _store(_channel(CHAT, ADDER_ID))
 
