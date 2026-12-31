@@ -88,13 +88,12 @@ async def record_action(
     actor_name: str | None = None,
     reason: str = "",
     chat_title: str | None = None,
-    session: AsyncSession | None = None,
 ) -> None:
     """Store one row. A failure is logged and never reaches the caller.
 
     ``chat_title`` is for a chat whose role row is not stored yet or is already deleted.
-    With ``session`` the row is only added, and the caller's commit stores it. Without one
-    it is committed here, so the caller must hold no uncommitted write.
+    The row is committed in its own session, so the caller must have no uncommitted write
+    pending: that write would not be part of the row's commit.
     """
     try:
         row = ActionLog(
@@ -108,12 +107,9 @@ async def record_action(
             reason=(reason or "")[:_REASON_LIMIT],
             chat_title=chat_title[:_NAME_LIMIT] if chat_title else None,
         )
-        if session is None:
-            async with db.SessionLocal() as own:
-                await _add(own, row)
-                await own.commit()
-        else:
-            await _add(session, row)
+        async with db.SessionLocal() as own:
+            await _add(own, row)
+            await own.commit()
     except Exception:  # noqa: BLE001 — the row is a record: the action goes on without it
         logger.exception("Could not log the %s action in chat %s", action, channel_id)
 
