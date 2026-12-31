@@ -1,3 +1,5 @@
+**Live, with one setting missing — 2026-12-31.** The live bot runs image `singulr:c160135`: the action log and the operator's `/dashboard` (pull request 22). The table `action_log` exists on the live database and started empty at 18:47 UTC that day. **`ADMIN_TELEGRAM_ID` is empty on the host, so `/dashboard` answers nobody yet**; the owner has to name the operator's Telegram account id, and the app container must be recreated after the setting changes. Nobody has sent `/dashboard` to the live bot from a Telegram account. Plan, review rounds and gate results: `tasks/todo.md`, "Chain: operator dashboard and action log".
+
 **Next build — 2026-12-28.** Start with the [detection upgrade handoff](DETECTION_HANDOFF.md). The older deployment notes below are historical.
 
 ## HANDOFF_SUMMARY (2026-12-25, after the end-to-end suite, the detection tuning and its follow-up)
