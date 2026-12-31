@@ -105,6 +105,16 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
         held = await session.get(ChatRole, old_id)
         moved = await _move_registration(session, old_id, new_id)
         await _drop_duplicates(session, old_id, new_id)
+        # A registry record stays under the id it was written with. Before `channel_id` moves.
+        await session.execute(
+            update(Ban)
+            .where(
+                Ban.channel_id == old_id,
+                Ban.chain_tx.is_not(None),
+                Ban.chain_channel_id.is_(None),
+            )
+            .values(chain_channel_id=old_id)
+        )
         stored = 0
         for column in (
             VerificationToken.channel_id,

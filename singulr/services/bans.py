@@ -85,6 +85,16 @@ def should_contribute_to_network(channel_id: int, policy: EffectivePolicy) -> bo
     return True
 
 
+def is_account_stand_in(ban: Ban) -> bool:
+    """True when the ban's fingerprint is only the hash of the account id.
+
+    Anyone can recover the id from it, so it never goes to the public registry.
+    """
+    if ban.telegram_user_id is None:
+        return False
+    return ban.fingerprint_hash == hash_fingerprint(str(ban.telegram_user_id))
+
+
 async def _upsert_ban_for_fingerprint(
     session: AsyncSession,
     *,
@@ -133,6 +143,7 @@ async def _upsert_ban_for_fingerprint(
                 # The stored transaction is the overturn's: this ban is not on chain yet.
                 existing.chain_tx = None
                 existing.chain_ban_index = 0
+                existing.chain_channel_id = None
             existing.username_snapshot = username_snapshot
             existing.display_name_snapshot = display_name_snapshot
             if device_token_hash:
@@ -214,17 +225,25 @@ async def _mirror_to_chain(session: AsyncSession, ban: Ban, policy: EffectivePol
     )
     if mirrored is not None or not should_contribute_to_network(ban.channel_id, policy):
         return
+    if is_account_stand_in(ban):
+        return
+    written_under = ban.channel_id
     result = await _chain.record_ban(
         ban.fingerprint_hash,
         ban.stylometry_hash,
-        ban.channel_id,
+        written_under,
         category=BanCategory(ban.category),
         severity=BanSeverity(ban.severity),
     )
     if result:
         ban.chain_tx, ban.chain_ban_index = result
+        ban.chain_channel_id = None
         await session.commit()
         await session.refresh(ban)
+        if ban.channel_id != written_under:
+            # The group was upgraded during the write: the record stays under the old id.
+            ban.chain_channel_id = written_under
+            await session.commit()
         if ban.status != BAN_STATUS_ACTIVE and ban.chain_tx == result[0]:
             # Lifted during the write, so nothing was overturned: owed to the sweep.
             ban.chain_overturn_pending = True

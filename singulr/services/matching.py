@@ -420,7 +420,8 @@ async def _only_cleared_chain_entries(
     written = {
         channel_id_to_chain(channel)
         for channel in await session.scalars(
-            select(Ban.channel_id).where(
+            # The id each record was written under: an upgrade changes `channel_id`.
+            select(func.coalesce(Ban.chain_channel_id, Ban.channel_id)).where(
                 Ban.id.in_(cleared),
                 Ban.fingerprint_hash == fingerprint_hash,
                 Ban.chain_tx.is_not(None),

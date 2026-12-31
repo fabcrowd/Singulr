@@ -134,9 +134,11 @@ async def local_unban(
             )
             if sibling is not None and sibling.chain_tx is None:
                 sibling.chain_tx, sibling.chain_ban_index = ban.chain_tx, ban.chain_ban_index
+                sibling.chain_channel_id = ban.chain_channel_id
                 # A doubt about the record goes with it, for the sweep to settle.
                 sibling.chain_overturn_pending = ban.chain_overturn_pending
                 ban.chain_tx, ban.chain_overturn_pending = None, False
+                ban.chain_channel_id = None
             else:
                 ban.chain_overturn_pending = True
                 owed.append(ban)
