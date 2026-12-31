@@ -45,14 +45,19 @@ class JoinQueue(asyncio.Queue):
                 },
             })
             delay = 1
+            # A commit can succeed and still raise, so a retry may find this call's own row.
+            stored_here = False
             while True:
                 try:
                     async with db.SessionLocal() as session:
                         if await session.get(JoinInbox, (self.bot_id, item.update_id)):
-                            return
+                            if not stored_here:
+                                return
+                            break
                         session.add(JoinInbox(
                             bot_id=self.bot_id, update_id=item.update_id, payload=payload
                         ))
+                        stored_here = True
                         await session.commit()
                     break
                 except Exception as error:
