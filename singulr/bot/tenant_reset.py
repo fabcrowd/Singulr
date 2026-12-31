@@ -115,6 +115,7 @@ def _reset_complete_text(
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """List install steps and common DM commands for admins and members."""
+    from singulr.bot.admin_guide import admin_guide
     from singulr.bot.chat_setup import admin_install_guide_text
 
     message = update.message
@@ -128,18 +129,37 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     bot = await context.bot.get_me()
     guide = admin_install_guide_text(bot_username=bot.username)
-    await message.reply_text(
-        f"{guide}\n\n"
-        "Other commands:\n"
-        "• /setup — see how your chats are set up\n"
-        "• /security — change how careful I am\n"
-        "• /held — see who is waiting for your decision\n"
-        "• /reset — remove your installs (asks for confirmation)\n"
-        "• /cancel — exit the /security wizard\n"
-        "• /help — show this message again\n"
-        "• /appeal — banned by mistake? Ask the admins to look again\n"
-        "• /start — member verification link (after a chat is installed)"
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("📖 Readme: what Singulr does", callback_data="readme_show")]]
     )
+    await message.reply_text(f"{guide}\n\n{admin_guide()}", reply_markup=keyboard)
+
+
+async def readme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send admins the short summary of what the bot does for them."""
+    from singulr.bot.admin_guide import ADMIN_README
+
+    message = update.message
+    chat = update.effective_chat
+    if not message or not chat:
+        return
+    if chat.type != ChatType.PRIVATE:
+        if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            await message.reply_text("Open a private chat with me and send /readme.")
+        return
+    await message.reply_text(ADMIN_README)
+
+
+async def on_readme_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send the summary for the Readme button under /help."""
+    from singulr.bot.admin_guide import ADMIN_README
+
+    query = update.callback_query
+    if not query:
+        return
+    await answer_callback(query)
+    if query.message and query.message.chat.type == ChatType.PRIVATE:
+        await context.bot.send_message(query.message.chat.id, ADMIN_README)
 
 
 async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

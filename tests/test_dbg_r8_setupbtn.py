@@ -20,7 +20,7 @@ from singulr.bot.chat_setup import (
     on_setup_link_callback,
     on_setup_remove_callback,
 )
-from singulr.bot.handlers import on_callback, on_reset_callback, on_verify_channel_callback
+from singulr.bot.handlers import on_callback, on_readme_callback, on_reset_callback, on_verify_channel_callback
 from singulr.bot.security_wizard import on_setup_policy_callback
 from singulr.services import telegram_actions
 from tests import test_dbg_r4_verifyflow as verifyflow
@@ -44,6 +44,7 @@ BUTTONS = {
     "chatsetup_skip_": (f"chatsetup_skip_{ALPHA}", on_chat_setup_callback),
     "chatattach_": (f"chatattach_ops_{ALPHA}_{ALPHA}", on_chat_attach_callback),
     "setup_pv_": (f"setup_pv_{ALPHA}", on_setup_policy_callback),
+    "setup_wizard_": (f"setup_wizard_{ALPHA}", on_setup_policy_callback),
     "setup_ed_": (f"setup_ed_1_{ALPHA}", on_setup_policy_callback),
     "setup_link_": (f"setup_link_{ALPHA}", on_setup_link_callback),
     "setup_rm_": (f"setup_rm_{ALPHA}", on_setup_remove_callback),
@@ -52,6 +53,7 @@ BUTTONS = {
     "verifych_": (f"verifych_{ALPHA}", on_verify_channel_callback),
     "reset_cancel": ("reset_cancel", on_reset_callback),
     "reset_confirm:": ("reset_confirm:abc", on_reset_callback),
+    "readme_": ("readme_show", on_readme_callback),
     # These are branches of the last handler itself.
     "approve_": (f"approve_{ALPHA}_5", on_callback),
     "permit_": (f"permit_{ALPHA}_5", on_callback),

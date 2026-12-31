@@ -6,9 +6,24 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from singulr.bot.admin_guide import ADMIN_README, admin_guide
 from singulr.bot.chat_setup import admin_install_guide_text
 from singulr.bot.handlers import start_command
-from singulr.bot.tenant_reset import help_command
+from singulr.bot.tenant_reset import help_command, on_readme_callback, readme_command
+
+
+def test_preinstall_explains_returning_accounts_and_limits():
+    from singulr.bot.chat_setup import _prompt_text, _PROTECT_TOO_LINE
+    from singulr.bot.handlers import NOTHING_WAITING_TEXT
+
+    for text in (admin_install_guide_text(), _prompt_text("Harbor"),
+                 _PROTECT_TOO_LINE, NOTHING_WAITING_TEXT):
+        assert "new Telegram account" in text
+        assert "fake support" in text and "earlier ban" in text
+        assert "automatically" in text and "Approve" in text and "Deny & Ban" in text
+        assert "What if someone" not in text
+    guide = admin_install_guide_text()
+    assert "consent" in guide and "browser" in guide and "direct" in guide
 
 
 def test_admin_install_guide_needs_one_chat() -> None:
@@ -49,6 +64,95 @@ async def test_help_includes_install_guide() -> None:
     assert "Install me in your chat" in text
     assert "Tap Protect this chat" in text
     assert "policy" not in text
+    assert "Admin guide" in text
+    assert "Starting settings" in text and "name checks" in text
+    assert len(text.encode("utf-16-le")) // 2 < 4096
+    for command in ("start", "verify", "help", "setup", "security", "cancel", "held",
+                    "reset", "appeal", "reverify"):
+        assert f"/{command} " in text
+    for choice in ("Open", "Balanced", "Strict", "Keep my bans private",
+                   "Name checks", "Outside risk service", "Raid Coordination",
+                   "Confirm", "Start over", "Alerts group", "Log chat", "Ban Users"):
+        assert choice in text
+
+
+def _command_update(chat_type: str) -> MagicMock:
+    update = MagicMock()
+    update.message = MagicMock()
+    update.message.reply_text = AsyncMock()
+    update.effective_chat = MagicMock()
+    update.effective_chat.type = chat_type
+    return update
+
+
+@pytest.mark.asyncio
+async def test_readme_in_private_summarizes_the_bot() -> None:
+    update = _command_update("private")
+
+    await readme_command(update, MagicMock())
+
+    update.message.reply_text.assert_awaited_once()
+    text = update.message.reply_text.await_args.args[0]
+    for phrase in ("on a new account", "Approve", "Deny & Ban", "/appeal", "skips the check",
+                   "can still get through", "or held for you"):
+        assert phrase in text
+
+
+@pytest.mark.asyncio
+async def test_readme_in_group_points_to_private_chat() -> None:
+    update = _command_update("supergroup")
+
+    await readme_command(update, MagicMock())
+
+    update.message.reply_text.assert_awaited_once_with(
+        "Open a private chat with me and send /readme."
+    )
+
+
+@pytest.mark.asyncio
+async def test_private_help_has_readme_button() -> None:
+    update = _command_update("private")
+    context = MagicMock()
+    context.bot.get_me = AsyncMock(return_value=MagicMock(username="singulr_bot"))
+
+    await help_command(update, context)
+
+    keyboard = update.message.reply_text.await_args.kwargs["reply_markup"]
+    assert [b.callback_data for row in keyboard.inline_keyboard for b in row] == ["readme_show"]
+
+
+@pytest.mark.asyncio
+async def test_readme_button_sends_the_summary() -> None:
+    update = MagicMock()
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.message.chat.id = 42
+    update.callback_query.message.chat.type = "private"
+    context = MagicMock()
+    context.bot.send_message = AsyncMock()
+
+    await on_readme_callback(update, context)
+
+    update.callback_query.answer.assert_awaited_once()
+    context.bot.send_message.assert_awaited_once_with(42, ADMIN_README)
+
+
+@pytest.mark.asyncio
+async def test_readme_button_in_a_group_sends_nothing() -> None:
+    update = MagicMock()
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.message.chat.type = "supergroup"
+    context = MagicMock()
+    context.bot.send_message = AsyncMock()
+
+    await on_readme_callback(update, context)
+
+    update.callback_query.answer.assert_awaited_once()
+    context.bot.send_message.assert_not_awaited()
+
+
+def test_private_help_fits_one_telegram_message() -> None:
+    text = admin_install_guide_text(bot_username="singulr_bot") + "\n\n" + admin_guide()
+    assert len(text.encode("utf-16-le")) // 2 <= 4096
 
 
 @pytest.mark.asyncio

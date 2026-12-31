@@ -285,3 +285,15 @@ Self-assigned per PRODUCTION_READINESS (all autopilot packs complete).
 **Verdict:** `REPO_LEAD_BLOCKED` — owner must complete `docs/PHASE_A_CHECKLIST.md` (Oracle + DuckDNS + Caddy + live walkthrough).
 
 **Deferred:** P1-9 Redis limiter, P1-11 token race; device_token not on IPSession (PENDING deny blocks via fingerprint only).
+
+## Chain: Readme option for admins (owner, 2026-12-30)
+
+Owner's words: "ok make this a readme option for admins", about a short summary of what the bot does for admins. Branch `feature/admin-readme`, stacked on pull request 18 (`feature/admin-guide-and-group-setup`).
+
+1. Carry the four-file fix that sat uncommitted in the main working copy (the "Other commands" heading that 17 browser tests wait for, the new install pitch and its test). Gate: `python -m pytest tests/test_admin_install_guide.py -q`. Result: `4 passed in 0.34s`.
+2. Builder adds the `/readme` command, the Readme button under `/help`, the guide line and the specification sentence. Gate: `python -m pytest -q` and `ruff check singulr tests orchestrator scripts`. Result, run by the main session after the review fixes: `2442 passed, 1 skipped, 263 warnings in 320.78s`; `All checks passed!`.
+3. Main session runs `powershell -File scripts\verify.ps1`. Not run as a script: the worktree has no `.venv` or `node_modules` of its own. Its two Python steps are the result under step 2, run with the main copy's interpreter from the worktree. Its two contract steps are left to the `verify` job in CI; no contract or schema file changed (`git diff --name-only HEAD -- contracts hardhat.config.js package.json singulr/models.py singulr/db.py` lists none).
+4. Cold review of the diff. Gate: no blocker. Result: first round REJECT with no blocker and eight findings. Fixed: the Readme button answers only in a private chat; four sentences of the summary that claimed more than the specification; the `/readme` rows in `README.md` and `tests/test_no_stall.py`. Left for the owner, because the text came from the owner's other session: "two buttons" in the install pitch (the hold card has three), and three disclosures no longer in the first message an admin sees (consent, a match cannot prove identity, direct joiners skip the check).
+5. Pull request. Gate: `gh pr checks <n>` shows `e2e` and `verify` pass.
+6. Merge. Gate: the CI run on `master` for the merge commit succeeds.
+7. Deploy to the live bot, as the owner asked ("push everything to the live bot"). Gate: `/health` reports `ok` and the poker stack's health checks are unchanged.

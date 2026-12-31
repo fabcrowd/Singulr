@@ -673,6 +673,23 @@ async def on_setup_policy_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     data = query.data
+    if data.startswith("setup_wizard_"):
+        try:
+            channel_id = int(data.removeprefix("setup_wizard_"))
+        except ValueError:
+            return
+        if not await is_channel_admin(update, channel_id):
+            await query.message.reply_text("Only administrators can configure security.")
+            return
+        async with SessionLocal() as session:
+            role = await session.get(ChatRole, channel_id)
+        if not role or role.role != ROLE_CHANNEL:
+            await query.message.reply_text("That install was not found.")
+            return
+        _clear_wizard_user_data(context)
+        state = await _begin_wizard(query.message.reply_text, context, channel_id)
+        _set_security_wizard_state(context, update, state)
+        return
     if data.startswith("setup_pv_"):
         try:
             channel_id = int(data.removeprefix("setup_pv_"))
