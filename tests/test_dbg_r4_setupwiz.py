@@ -91,6 +91,8 @@ async def test_a_pending_chat_the_sender_does_not_administer_keeps_the_dashboard
 
     replies = [c.args[0] if c.args else c.kwargs["text"] for c in message.reply_text.await_args_list]
     assert any('"Staff"' in text for text in replies)
+    assert "I am an administrator" in replies[0] and "both chats" in replies[0]
+    assert not message.reply_text.await_args_list[0].kwargs.get("reply_markup")
     assert any("Alerts: to you in private" in text for text in replies), replies
 
 
@@ -156,6 +158,7 @@ class _GroupBot(_Bot):
     def __init__(self) -> None:
         super().__init__()
         self.group_texts: list[str] = []
+        self.private = []
 
     async def request(self, url, request_data):
         name = url.rsplit("/", 1)[1]
@@ -166,6 +169,8 @@ class _GroupBot(_Bot):
             return 200, json.dumps({"ok": True, "result": result}).encode()
         if name == "sendMessage" and int(params["chat_id"]) == GROUP:
             self.group_texts.append(params["text"])
+        elif name == "sendMessage":
+            self.private.append(params)
         return await super().request(url, request_data)
 
     async def group_command(self, text: str, user_id: int) -> None:
@@ -205,6 +210,40 @@ async def test_a_group_admin_is_pointed_to_the_private_chat(group_bot, command):
 
     assert len(group_bot.group_texts) == 1, group_bot.group_texts
     assert "private chat" in group_bot.group_texts[0]
+    if command.startswith("/setup"):
+        [dm] = group_bot.private
+        assert int(dm["chat_id"]) == ADMIN
+        assert f"chatsetup_channel_{GROUP}" in str(dm["reply_markup"])
+
+
+async def test_group_setup_targets_only_that_install(group_bot):
+    await _add(_channel(), _channel(GROUP, "Only this"))
+    await group_bot.group_command("/setup", ADMIN)
+    [dm] = group_bot.private
+    assert "Only this" in dm["text"]
+    assert f"setup_wizard_{GROUP}" in str(dm["reply_markup"])
+    assert f"setup_link_{CHANNEL}" not in str(dm)
+    assert "Only this" not in str(group_bot.group_texts)
+    await group_bot.tap(f"setup_wizard_{GROUP}")
+    assert "Step 1 of" in group_bot.sent[-1][1]
+
+
+async def test_group_setup_for_linked_staff_requires_both_admin_roles(app_db):
+    staff = _pending(STAFF, "Staff", "supergroup")
+    staff.role, staff.attached_channel_id = "ops", CHANNEL
+    await _add(staff, _channel(), _channel(CHANNEL_2, "Unrelated"))
+    update = MagicMock()
+    update.message.sender_chat = None
+    update.message.reply_text = AsyncMock()
+    update.effective_user.id = OWNER
+    update.effective_chat.id, update.effective_chat.type = STAFF, "supergroup"
+    fake = _fake_bot({STAFF})
+    await chat_setup.setup_command(update, MagicMock(bot=fake))
+    assert not fake.sent
+    fake = _fake_bot({STAFF, CHANNEL})
+    await chat_setup.setup_command(update, MagicMock(bot=fake))
+    [(recipient, text)] = fake.sent
+    assert recipient == OWNER and "News" in text and "Unrelated" not in text
 
 
 @pytest.mark.parametrize("command", ["/setup", "/help"])

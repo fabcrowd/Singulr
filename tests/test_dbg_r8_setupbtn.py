@@ -44,6 +44,7 @@ BUTTONS = {
     "chatsetup_skip_": (f"chatsetup_skip_{ALPHA}", on_chat_setup_callback),
     "chatattach_": (f"chatattach_ops_{ALPHA}_{ALPHA}", on_chat_attach_callback),
     "setup_pv_": (f"setup_pv_{ALPHA}", on_setup_policy_callback),
+    "setup_wizard_": (f"setup_wizard_{ALPHA}", on_setup_policy_callback),
     "setup_ed_": (f"setup_ed_1_{ALPHA}", on_setup_policy_callback),
     "setup_link_": (f"setup_link_{ALPHA}", on_setup_link_callback),
     "setup_rm_": (f"setup_rm_{ALPHA}", on_setup_remove_callback),

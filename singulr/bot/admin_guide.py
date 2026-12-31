@@ -43,7 +43,7 @@ Automated browsers and typing scripts always go to review. Tap Continue.
 Confirm saves your choices. Start over revisits the questions. /cancel exits without saving.
 
 Daily commands · send privately
-• /setup — see settings, edit saved choices, get an invite link or remove one chat.
+• /setup — see settings, get an invite link or remove one chat. Send it inside a group to open just that setup privately. Use Configure security to change its rules. Change Telegram permissions in the group's Administrators menu.
 • /held — review up to 10 waiting requests at a time. Decline turns down this request. Ban blocks future attempts. Let in without a check bypasses verification.
 • /help — reopen this guide.
 • /reset — review and confirm removal of all listed installs. Use /setup for just one.

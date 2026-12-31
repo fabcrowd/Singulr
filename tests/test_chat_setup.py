@@ -424,6 +424,34 @@ async def test_bot_departure_from_ops_keeps_protected_channel(session_factory) -
 
 
 @pytest.mark.asyncio
+async def test_promoting_admin_can_finish_someone_elses_pending_install(session_factory):
+    await _pending_harbor(session_factory)
+    context = _context()
+    promoter = ADDER_ID + 1
+    context.bot.get_chat_member = AsyncMock(return_value=MagicMock(status="administrator"))
+    update = _member_update(old_status="member", adder_id=promoter, chat_type="supergroup")
+    await on_my_chat_member(update, context)
+    await on_my_chat_member(update, context)
+    context.bot.send_message.assert_awaited_once()
+    assert context.bot.send_message.await_args.kwargs["chat_id"] == promoter
+    async with session_factory() as session:
+        row = await session.get(ChatRole, CHANNEL_CHAT_ID)
+        assert row.assigned_by == promoter and row.role == ROLE_PENDING
+
+
+@pytest.mark.asyncio
+async def test_private_role_refusal_distinguishes_bot_from_user(session_factory):
+    await _pending_harbor(session_factory)
+    context = _context()
+    context.bot.get_me = AsyncMock(return_value=MagicMock(id=555))
+    context.bot.get_chat_member = AsyncMock(return_value=MagicMock(status="administrator"))
+    update = _callback_update(f"chatsetup_ops_{CHANNEL_CHAT_ID}", chat_admin=False)
+    await on_chat_setup_callback(update, context)
+    [reply] = _replies(update)
+    assert "I am an administrator" in reply and "your account" in reply and "/setup" in reply
+
+
+@pytest.mark.asyncio
 async def test_promotion_to_admin_does_not_re_prompt(session_factory) -> None:
     """Member → administrator (e.g. granting admin rights) must not resend setup."""
     async with session_factory() as session:
