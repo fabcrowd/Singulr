@@ -125,6 +125,7 @@ from singulr.services.waiting import (
     UNCHECKED,
     end_wait_for_link,
     mark_announced,
+    mark_refusing,
     record_waiting,
     remove_waiting,
     waiting_people,
@@ -1745,6 +1746,8 @@ async def _handle_decision(query, context, data):
         recorded = await _has_own_ban(user_id, channel_id)
         async with SessionLocal() as session:
             retried = await _retry_evidence(session, user_id, channel_id)
+            # Stored with the ban: a stop before the removal leaves the person listed.
+            await mark_refusing(session, channel_id, user_id, *who)
             await persist_ban(
                 session,
                 telegram_user_id=user_id,
@@ -1780,7 +1783,7 @@ async def _handle_decision(query, context, data):
         )
         removed = await _remove_banned(query, context.application, channel_id, user_id)
         if not removed:
-            await record_waiting(channel_id, user_id, NOT_REMOVED, "", None)
+            await record_waiting(channel_id, user_id, NOT_REMOVED, who[0] or "", who[1])
             if not recorded:
                 await record_action(
                     Action.HELD, channel_id=channel_id, subject_id=user_id,
@@ -1880,6 +1883,8 @@ async def _handle_decision(query, context, data):
         who = await log_identity(user_id, channel_id)
         # Recorded first: the refusal of later requests must not depend on the removal.
         async with SessionLocal() as session:
+            # Stored with the ban: a stop before the removal leaves the person listed.
+            await mark_refusing(session, channel_id, user_id, *who)
             await persist_ban(
                 session,
                 telegram_user_id=user_id,

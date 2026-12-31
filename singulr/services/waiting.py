@@ -238,6 +238,34 @@ async def forget_waiting(
     )
 
 
+async def mark_refusing(
+    session: AsyncSession, channel_id: int, user_id: int, name: str | None, username: str | None
+) -> None:
+    """Mark the person's wait as a refusal in progress; the caller commits.
+
+    Not an appeal: a person has one row per chat, and that wait stays.
+    """
+    row = await session.scalar(
+        select(WaitingPerson).where(
+            WaitingPerson.telegram_user_id == user_id,
+            WaitingPerson.channel_id == channel_id,
+        )
+    )
+    if row is None:
+        row = WaitingPerson(
+            channel_id=channel_id,
+            telegram_user_id=user_id,
+            name=(name or "")[:256],
+            username=username,
+        )
+        session.add(row)
+    elif row.kind == APPEAL:
+        return
+    row.kind = REFUSING
+    # Before a delete that spares this kind looks at the row.
+    await session.flush()
+
+
 async def forget_announced(session: AsyncSession, channel_id: int, user_id: int) -> None:
     """Count the person as not yet announced; the caller commits."""
     await session.execute(
