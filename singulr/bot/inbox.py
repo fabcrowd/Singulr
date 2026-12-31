@@ -10,9 +10,15 @@ from telegram import Update
 
 from singulr import db
 from singulr.models import JoinInbox
-from singulr.services.waiting import recover_decisions
+from singulr.services.action_log import Action, person_name, record_action
+from singulr.services.waiting import NOT_REMOVED, UNDECIDED, recover_decisions
 
 logger = logging.getLogger(__name__)
+
+_INTERRUPTED = {
+    UNDECIDED: "A decision was interrupted by a restart.",
+    NOT_REMOVED: "A refusal was interrupted by a restart.",
+}
 
 
 class JoinQueue(asyncio.Queue):
@@ -62,7 +68,7 @@ class JoinQueue(asyncio.Queue):
 
     async def restore(self):
         async with db.SessionLocal() as session:
-            await recover_decisions(session)
+            interrupted = await recover_decisions(session)
             await session.execute(delete(JoinInbox).where(
                 JoinInbox.finished < datetime.now(UTC) - timedelta(days=7)
             ))
@@ -71,6 +77,15 @@ class JoinQueue(asyncio.Queue):
             ).order_by(JoinInbox.update_id))
             pending = list(rows)
             await session.commit()
+        # After the commit that put them on the admins' list.
+        for person in interrupted:
+            await record_action(
+                Action.HELD,
+                channel_id=person.channel_id,
+                subject_id=person.user_id,
+                subject_name=person_name(person.name, person.username),
+                reason=_INTERRUPTED[person.kind],
+            )
         for payload in pending:
             await super().put(Update.de_json(json.loads(payload), self.bot))
 

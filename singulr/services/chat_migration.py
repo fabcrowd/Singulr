@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 
 from singulr import db
 from singulr.models import (
+    ActionLog,
     AppealClearance,
     AppealRecord,
     Ban,
@@ -27,6 +28,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
+from singulr.services.action_log import Action, chat_filing, record_action
 from singulr.services.bans import remember_token
 from singulr.services.pattern_store import trim_patterns
 from singulr.services.reinstatement import BAN_STATUS_ACTIVE
@@ -100,8 +102,10 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
     if old_id == new_id:
         return None
     async with _lock, db.SessionLocal() as session:
+        held = await session.get(ChatRole, old_id)
         moved = await _move_registration(session, old_id, new_id)
         await _drop_duplicates(session, old_id, new_id)
+        stored = 0
         for column in (
             VerificationToken.channel_id,
             Profile.channel_id,
@@ -114,15 +118,23 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             ChatRole.attached_channel_id,
             ChannelSecuritySettings.channel_id,
             ChannelSecuritySettings.admin_ops_chat_id,
+            ActionLog.channel_id,
         ):
-            await session.execute(
+            result = await session.execute(
                 update(column.class_).where(column == old_id).values({column.key: new_id})
             )
+            stored += result.rowcount
         await trim_patterns(session, new_id)
         await session.commit()
         _moved_ids[old_id] = new_id
         if len(_moved_ids) > MOVED_IDS_KEPT:
             del _moved_ids[next(iter(_moved_ids))]
+    # A chat named only by the settings has no registration; its stored rows show it moved.
+    # A later report of the same move finds nothing left and writes no second row.
+    if moved is not None or stored:
+        await record_action(
+            Action.CHAT_MOVED, **chat_filing(held, new_id, reason=f"Was {old_id}")
+        )
     return moved
 
 

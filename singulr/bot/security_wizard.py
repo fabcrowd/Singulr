@@ -26,6 +26,7 @@ from singulr.models import ChatRole
 from singulr.db import SessionLocal
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.models import ChannelSecuritySettings
+from singulr.services.action_log import Action, admin_actor, record_action
 from singulr.services.channel_policy import (
     DEFAULT_INSTANT_BAN_CATEGORIES,
     DEFAULT_NETWORK_AUTO_REJECT,
@@ -930,6 +931,12 @@ async def confirm_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         row.wizard_version = CURRENT_WIZARD_VERSION
         await session.commit()
+    await record_action(
+        Action.SETTINGS_CHANGED,
+        channel_id=channel_id,
+        reason=f"Level: {preset.title()}",
+        **admin_actor(query.from_user),
+    )
 
     await query.edit_message_text(
         "Security settings saved. They apply to new join requests. "

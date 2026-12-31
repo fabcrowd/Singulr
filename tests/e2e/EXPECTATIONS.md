@@ -242,3 +242,45 @@ Further rules:
 | X27 | An alerts group or log chat stops its job for a protected chat: it takes the other job, takes the same job for another protected chat, or an admin taps Protect this chat or Skip on it | the reply says it no longer does the old job; for alerts that now have no chat, that they come in private to the admin who installed that protected chat. A primary-chat fallback that the bot took from a button tap ends with the job; one named in the configuration stays |
 | X28 | A person who is not an administrator added the bot, and an administrator taps Protect this chat | the administrator who tapped is the installer: the removal notice and the missing-rights messages go to them |
 | X29 | An administrator writing anonymously mentions the bot in a group | the bot cannot message them, so it says so in the group and asks them to turn off "Remain anonymous" and mention it again |
+
+## Action log
+
+The bot keeps one row for each action below, with the chat, the time, who acted (the bot, an admin, the operator or the member), the person it was about with their name at that time, and the reason. Nothing else about the person is stored in it: no hash and no address.
+
+| Action | When it is written |
+|--------|--------------------|
+| `admitted` | A verification let the person in with no note. |
+| `flagged` | A verification let the person in with a note for admins. |
+| `held` | A request was held for an admin, for any cause, including a decision that a restart interrupted. |
+| `denied` | The bot refused a request by itself: a match to an earlier ban, or an account already banned in this chat. |
+| `approved` | An admin let a waiting person in, or approved a waiting person who was already in the chat. |
+| `declined` | An admin declined a request without a ban. |
+| `banned` | An admin banned from a card, an admin banned or removed the person in Telegram, or the operator banned through the API. |
+| `unbanned` | An admin unbanned in Telegram, an admin accepted an appeal, or the operator unbanned through the API. Also each other account whose refusal came from that ban and was lifted with it. |
+| `appeal_filed` | A banned person sent `/appeal` for this chat. |
+| `appeal_refused` | An admin kept the ban on an appeal. |
+| `expired` | A held request was closed after waiting 14 days. |
+| `bot_added` | The bot was added to a chat. When the chat may be an earlier group under a new id, the reason says so. |
+| `bot_removed` | The bot was removed from a chat or left it, or a later check found it gone. |
+| `rights_changed` | The bot's admin rights in a chat changed. |
+| `protection_on` | An admin chose to protect a chat. |
+| `alerts_chat_set` | An admin made a chat the alerts chat of a protected chat. |
+| `log_chat_set` | An admin made a chat the log chat of a protected chat. |
+| `chat_moved` | Telegram gave the chat a new id. |
+| `settings_changed` | An admin saved the security settings of a chat. |
+| `setup_removed` | An admin removed the bot's set-up for a chat. |
+
+A row about a chat as a whole names no person. A row about an alerts chat or a log chat is filed under the protected chat it serves, with the other chat's title in the reason; a row about a chat with no role yet is filed under that chat itself. A chat whose set-up was removed serves no protected chat any more, so a later row about it is filed under that chat itself.
+
+Writing a row never stops the action: if the row cannot be written, the failure is logged and the action goes on. No row is written twice for the same action. A tap to ban someone who is already banned in this chat writes no row. Rows are deleted after 365 days by the daily clean-up. Choosing a category for a ban that already exists writes no row. Addresses, hashes and long numbers in a reason the operator typed are removed before the row is stored.
+
+## Operator dashboard
+
+`/dashboard` answers only the operator, the account named in `ADMIN_TELEGRAM_ID`, and only in a private chat with the bot. With no operator configured it serves nobody. To anyone else in a private chat it says the command is for the operator. In a group where the operator is an admin and is not writing anonymously it tells the operator to open a private chat. Anyone else in a group gets no reply, and so does the operator in a group they do not administer. It changes nothing: every screen only reads.
+
+- The first screen lists every protected chat, every chat with no role yet, and every other chat that has rows of its own in the action log: an alerts or log chat, or a chat no longer set up. Each line gives the chat's title and the time of its latest action. For a protected chat and a chat with no role yet it also says whether the bot is in the chat at that moment, as Telegram reports it.
+- A chat's screen gives its status, its security level, its alerts and log chats, including ones named in the settings, the number of active bans, the number of people waiting for an admin, and its ten latest actions, newest first. The screen of an alerts or log chat gives only the protected chat it serves and its actions, and the screen of a chat no longer set up gives only its status, its active bans and its actions.
+- The full log shows every row of that chat, newest first, fifteen to a page, and can be sent as one file.
+- An action line gives the time in UTC, the action, the person with their account id, who acted, and the reason. No hash and no address is shown. Characters that reorder the text of a line are removed from names and reasons on screen.
+- Every screen replaces the one before in the same message. Every button checks again that the presser is the operator and that the chat is private.
+- The log holds only what happened since the action log was first deployed. Each log screen names the date of that chat's earliest row.
