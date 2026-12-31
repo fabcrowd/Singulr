@@ -20,6 +20,7 @@ from telegram.ext import Application, ContextTypes
 from singulr.config import get_settings
 from singulr.db import SessionLocal
 from singulr.models import (
+    ActionLog,
     IPSession,
     JoinInbox,
     MessageLog,
@@ -28,6 +29,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
+from singulr.services.action_log import Action, person_name, record_action
 from singulr.services.chat_scope import of_this_chat
 from singulr.services.markers import ALERT_MARK, LINK_OWED_MARK, is_logged_message
 from singulr.services.pattern_store import PATTERN_WINDOW_DAYS
@@ -58,6 +60,7 @@ RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
 _ADMITTED_ACTIONS = ("approve", "flag")
 # Waiting longer than this closes the request; the person can ask again.
 HELD_EXPIRY_DAYS = 14
+ACTION_LOG_RETENTION_DAYS = 365
 
 
 def _expired_rules() -> list[tuple]:
@@ -123,6 +126,12 @@ def _expired_rules() -> list[tuple]:
                 MessageLog.message_features[LINK_OWED_MARK].as_string().is_(None),
                 or_(~is_logged_message(), newer_message),
             ],
+        ),
+        (
+            ActionLog,
+            ActionLog.id,
+            ActionLog.at,
+            [ActionLog.at < now - timedelta(days=ACTION_LOG_RETENTION_DAYS)],
         ),
     ]
 
@@ -392,17 +401,26 @@ async def _close_one(
         )
     except TelegramError as exc:
         logger.info("Could not tell %s that their request timed out: %s", user_id, exc)
-    from singulr.bot.handlers import log_decision
+    from singulr.bot.handlers import log_decision, log_identity
 
     # Before the wait ends: its row can hold the only copy of the name.
+    who = await log_identity(user_id, channel_id)
     await log_decision(
         app,
         channel_id,
         user_id,
         "⌛ Join request closed",
         f"It waited {HELD_EXPIRY_DAYS} days without a decision.",
+        who=who,
     )
     await _end_wait(session_factory, channel_id, user_id)
+    await record_action(
+        Action.EXPIRED,
+        channel_id=channel_id,
+        subject_id=user_id,
+        subject_name=person_name(*who),
+        reason=f"Waited {HELD_EXPIRY_DAYS} days",
+    )
     return True
 
 

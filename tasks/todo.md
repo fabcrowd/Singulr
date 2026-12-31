@@ -298,3 +298,27 @@ Owner's words: "ok make this a readme option for admins", about a short summary 
 5. Pull request. Gate: `gh pr checks <n>` shows `e2e` and `verify` pass. Result for pull request 20 on commit `4f7c938`: `e2e pass 33m27s`, `verify pass 4m48s`.
 6. Merge. Gate: the CI run on `master` for the merge commit succeeds. Result: pull request 20 merged as `aa7dd60`, which also closed pull request 18 as merged; run 52894117565 on `aa7dd60` ended `completed success` (`verify success`, `e2e success`).
 7. Deploy to the live bot, as the owner asked ("push everything to the live bot"). Gate: `/health` reports `ok` and the poker stack's health checks are unchanged. Result, 2026-12-31 04:06 UTC: image `singulr:aa7dd60` built on the PC, loaded on the host with the same image id, `SINGULR_IMAGE` set, and only the app container recreated from `deploy/docker-compose.tunnel.yml`. `/health` on the host: `"status":"ok"`, `"db_ok":true`, `"bot_running":true`. `scripts\smoke-deploy.ps1` against the public address: `ALL SMOKE CHECKS PASSED`. Poker stack before and after: all eight containers up, `healthz 200`, `readyz 200`. The image before was `singulr:ece9173` (the tip of pull request 18, deployed earlier that day); the settings from before are in `.env.bak-ece9173` on the host for a rollback. Not checked: nobody sent `/readme` to the live bot from a Telegram account.
+
+## Chain: operator dashboard and action log (owner, 2026-12-31)
+
+Owner's words: "i want some sort of way to view an admin dashboard for this that will show what servers the bot is active on, the latest actions it took on that server, and a full log of the actions on that server. is that possible?" Branch `feature/operator-dashboard`, cut from `master` at `7c8d595`, in the working copy `Telegram-bot-dashboard-wt`.
+
+Defaults taken, for the owner to change:
+
+- The dashboard is the `/dashboard` command in the operator's private chat with the bot, not a web page. Reason: the public gateway (`deploy/worker.mjs`) passes only the verification page and two posts, and `tests/worker.test.mjs` pins that the operator API answers 404 through it. A web page would open that gateway to member names.
+- Only the account in `ADMIN_TELEGRAM_ID` gets an answer. Group admins get nothing new.
+- A new table `action_log` holds one row per action. It starts empty: earlier admits and holds were never stored, and earlier bans are not copied in (the chat screen shows the count of active bans from the `bans` table instead).
+- Rows are deleted after 365 days by the daily clean-up.
+- Writing a log row is best effort: a failure is logged and never stops the action itself.
+
+Steps. Each builder runs on `model: sonnet`, one at a time, in this working copy. Tests run with the main copy's interpreter from this folder.
+
+1. Builder: table `action_log`, the recorder `singulr/services/action_log.py`, the clean-up rule, the chat-move column, and a row for each action about a person (admitted, flagged, held, denied, approved, declined, banned, unbanned, appeal filed, appeal refused, expired). Gate: `python -m pytest tests -q -x -k "action_log"` passes and `ruff check singulr tests` is clean, then the main session reruns both and reads the diff. Result, rerun by the main session after one round of four fixes: `36 passed, 2443 deselected, 8 warnings in 2.70s` and `All checks passed!`. The fixes: a removal Telegram refuses is logged `held`, not `denied`; choosing a category for an existing ban writes no second `banned` row; automatic reasons are stored as the cards word them; a test for the flag that prevents a double `held` row.
+2. Builder: a row for each action about a chat (bot added, bot removed, rights changed, protection turned on, alerts or log chat set, chat moved, settings changed, set-up removed). Gate: same two commands, rerun by the main session.
+3. Builder: the `/dashboard` command and its buttons, the specification text, the terms and privacy text, and the docs. Gate: `python -m pytest tests -q -x -k "dashboard or action_log or setupbtn or no_stall"` passes and ruff is clean, rerun by the main session.
+4. Main session: the whole unit suite, `python -m pytest -q`, and `ruff check singulr tests orchestrator scripts`. Gate: zero failures, ruff clean.
+5. Cold review of the whole diff by `adversary`. Gate: no blocker left open.
+6. Pull request. Gate: `gh pr checks <n>` shows `e2e` and `verify` pass.
+7. Merge. Gate: the CI run on `master` for the merge commit succeeds.
+
+Not in this chain: a deploy. The owner's deploy request of 2026-12-30 covered that deploy only.

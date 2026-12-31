@@ -348,6 +348,32 @@ class ChannelSecuritySettings(Base):
     ai_pending_score_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class ActionLog(Base):
+    """One thing the bot, an admin or the operator did about a person, kept for the operator."""
+
+    __tablename__ = "action_log"
+    __table_args__ = (
+        Index("ix_action_log_chat_at", "channel_id", "at"),
+        # The daily clean-up reads the oldest ones.
+        Index("ix_action_log_at", "at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # NULL when the action is not about one chat.
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # As the chat was titled when the row was written.
+    chat_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    action: Mapped[str] = mapped_column(String(32))
+    # bot, admin, operator or member.
+    actor_kind: Mapped[str] = mapped_column(String(16), default="bot", server_default="bot")
+    actor_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    actor_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    subject_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    subject_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+
+
 class JoinInbox(Base):
     """A pending Telegram delivery or a short-lived deduplication marker."""
 

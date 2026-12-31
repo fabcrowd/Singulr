@@ -242,3 +242,23 @@ Further rules:
 | X27 | An alerts group or log chat stops its job for a protected chat: it takes the other job, takes the same job for another protected chat, or an admin taps Protect this chat or Skip on it | the reply says it no longer does the old job; for alerts that now have no chat, that they come in private to the admin who installed that protected chat. A primary-chat fallback that the bot took from a button tap ends with the job; one named in the configuration stays |
 | X28 | A person who is not an administrator added the bot, and an administrator taps Protect this chat | the administrator who tapped is the installer: the removal notice and the missing-rights messages go to them |
 | X29 | An administrator writing anonymously mentions the bot in a group | the bot cannot message them, so it says so in the group and asks them to turn off "Remain anonymous" and mention it again |
+
+## Action log
+
+The bot keeps one row for each action below, with the chat, the time, who acted (the bot, an admin, the operator or the member), the person it was about with their name at that time, and the reason. Nothing else about the person is stored in it: no hash and no address.
+
+| Action | When it is written |
+|--------|--------------------|
+| `admitted` | A verification let the person in with no note. |
+| `flagged` | A verification let the person in with a note for admins. |
+| `held` | A request was held for an admin, for any cause. |
+| `denied` | The bot refused a request by itself: a match to an earlier ban, or an account already banned in this chat. |
+| `approved` | An admin let a waiting person in. |
+| `declined` | An admin declined a request without a ban. |
+| `banned` | An admin banned from a card, an admin banned or removed the person in Telegram, or the operator banned through the API. |
+| `unbanned` | An admin unbanned in Telegram, an admin accepted an appeal, or the operator unbanned through the API. |
+| `appeal_filed` | A banned person sent `/appeal` for this chat. |
+| `appeal_refused` | An admin kept the ban on an appeal. |
+| `expired` | A held request was closed after waiting 14 days. |
+
+Writing a row never stops the action: if the row cannot be written, the failure is logged and the action goes on. One action writes one row. Rows are deleted after 365 days by the daily clean-up. Choosing a category for a ban that already exists writes no row.

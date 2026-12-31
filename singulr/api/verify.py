@@ -32,6 +32,7 @@ from singulr.bot.runtime import get_application
 from singulr.config import VERIFICATION_SENTENCE, get_settings
 from singulr.db import get_session
 from singulr.models import IPSession, Profile
+from singulr.services.action_log import Action, person_name, record_action
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.client_ip import resolve_client_ip
 from singulr.services.blockchain import ChainClient
@@ -525,7 +526,7 @@ def _request_facts(token_row: Any) -> SimpleNamespace:
     )
 
 
-async def _keep_request(token_row: Any, decision: str) -> str:
+async def _keep_request(token_row: Any, decision: str, *, write_row: bool = True) -> str:
     """List a spent link's request for the admins unless Telegram shows it was decided."""
     return await keep_for_admins(
         get_application(),
@@ -535,6 +536,7 @@ async def _keep_request(token_row: Any, decision: str) -> str:
         token_row.join_display_name,
         token_row.join_username,
         evidence=getattr(token_row, "retry_evidence", None),
+        write_row=write_row,
     )
 
 
@@ -1113,7 +1115,11 @@ async def submit(
             logger.exception("Could not withdraw user %s", kept.telegram_user_id)
             await session.close()
             if not gone:
-                await _keep_request(kept, "pending")
+                # A "pending" answer, or no running bot: this hold already has its row.
+                logged = effective_decision == "pending" or (
+                    effective_decision == "unavailable" and not get_application()
+                )
+                await _keep_request(kept, "pending", write_row=not logged)
         return {"decision": effective_decision}
 
     try:
@@ -1153,7 +1159,9 @@ _PRIVATE_IN_REASON = re.compile(
 )
 
 
-async def _publish_api_ban(body: InternalBanBody) -> None:
+async def _publish_api_ban(
+    body: InternalBanBody, who: tuple[str | None, str | None] | None = None
+) -> None:
     """Tell the chat's admins of a ban made through the API."""
     app = get_application()
     # The operator's ban belongs to no one chat: the primary chat's admins are told.
@@ -1174,7 +1182,7 @@ async def _publish_api_ban(body: InternalBanBody) -> None:
             except Exception:  # noqa: BLE001 - the ban is already committed
                 logger.warning("Could not notify the operator about the ban")
         return
-    name, username = await log_identity(body.telegram_user_id, channel_id)
+    name, username = who or await log_identity(body.telegram_user_id, channel_id)
     await publish_ban(
         app,
         channel_id,
@@ -1187,11 +1195,22 @@ async def _publish_api_ban(body: InternalBanBody) -> None:
 
 
 async def _ban_locked(body: InternalBanBody, session: AsyncSession) -> dict[str, Any]:
+    who = await log_identity(
+        body.telegram_user_id, body.channel_id or get_settings().channel_id
+    )
     fingerprint_hash = await persist_ban(
         session,
         telegram_user_id=body.telegram_user_id,
         channel_id=body.channel_id,
         reason=body.reason,
     )
-    await _publish_api_ban(body)
+    await record_action(
+        Action.BANNED,
+        channel_id=body.channel_id,
+        subject_id=body.telegram_user_id,
+        subject_name=person_name(*who),
+        actor_kind="operator",
+        reason=body.reason,
+    )
+    await _publish_api_ban(body, who)
     return {"ok": True, "fingerprint_hash": fingerprint_hash}

@@ -77,6 +77,7 @@ from singulr.models import (
     VerificationToken,
     WaitingPerson,
 )
+from singulr.services.action_log import Action, person_name, record_action
 from singulr.services.bans import TELEGRAM_BAN_REASON, lift_derived_refusals
 from singulr.services.bans import record_ban as persist_ban
 from singulr.services.ban_history import format_ban_history_list
@@ -917,6 +918,16 @@ def _person(user) -> str:
     return f"{who} (@{user.username})" if user.username else who
 
 
+def _admin_actor(admin) -> dict:
+    """Who acted, for the action log row of an admin."""
+    name = _full_name(admin) if getattr(admin, "first_name", None) else None
+    return {
+        "actor_kind": "admin",
+        "actor_id": admin.id,
+        "actor_name": person_name(name, getattr(admin, "username", None)),
+    }
+
+
 def _full_name(user) -> str:
     return " ".join(str(part) for part in (user.first_name, user.last_name) if part) or "(no name)"
 
@@ -1054,6 +1065,12 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
         except TelegramError as exc:
             logger.warning("Could not decline banned user %s: %s", user.id, exc)
+        else:
+            await record_action(
+                Action.DENIED, channel_id=channel_id, subject_id=user.id,
+                subject_name=person_name(_full_name(user), user.username),
+                reason="Account is banned in this chat",
+            )
         await publish_ban(
             context.application, channel_id, user.id, "🛑 Refused",
             "Their join request was declined because a ban applies to this account.",
@@ -1543,6 +1560,10 @@ async def _let_in(
                 f"{INVITE_RIGHT} turned on, then try again."
             )
         return
+    await record_action(
+        Action.APPROVED, channel_id=channel_id, subject_id=user_id,
+        subject_name=person_name(*who), **_admin_actor(query.from_user),
+    )
     await _approve_held_profiles(channel_id, user_id)
     await log_decision(
         app, channel_id, user_id, "✅ Approved by {admin}", "Let in.",
@@ -1570,6 +1591,10 @@ async def _decline(query, app: Application, channel_id: int, user_id: int) -> No
                 f"{INVITE_RIGHT} turned on, then try again."
             )
     else:
+        await record_action(
+            Action.DECLINED, channel_id=channel_id, subject_id=user_id,
+            subject_name=person_name(*who), **_admin_actor(query.from_user),
+        )
         await _mark_no_longer_waiting(channel_id, user_id)
         banned = await _has_active_ban(user_id, channel_id)
         answer = BANNED_DECLINED_TEXT if banned else DECLINED_TEXT
@@ -1682,6 +1707,11 @@ async def _handle_decision(query, context, data):
         # A ban offered again for a refusal that could not be stored keeps its reason.
         why = _why(retried["reason"]) if retried else "They denied the verification request."
         category = retried.get("category", BanCategory.OTHER) if retried else BanCategory.OTHER
+        await record_action(
+            Action.BANNED, channel_id=channel_id, subject_id=user_id,
+            subject_name=person_name(*who), **_admin_actor(query.from_user),
+            reason=f"{why} Category: {category.value.replace('_', ' ')}.",
+        )
         await publish_ban(
             context.application, channel_id, user_id,
             _by("🚫 Banned by {admin}", query.from_user),
@@ -1782,7 +1812,9 @@ async def _handle_decision(query, context, data):
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
-        if not await _is_uncategorised_ban(user_id, channel_id) and await _refuse_second_ban(
+        # Read before the write below, which gives the ban a category.
+        categorising = await _is_uncategorised_ban(user_id, channel_id)
+        if not categorising and await _refuse_second_ban(
             query, context.application, channel_id, user_id
         ):
             return
@@ -1797,6 +1829,13 @@ async def _handle_decision(query, context, data):
                 category=category,
                 severity=severity,
                 **await _stored_evidence(session, user_id, channel_id),
+            )
+        # A category for a ban that already exists has its "banned" row.
+        if not categorising:
+            await record_action(
+                Action.BANNED, channel_id=channel_id, subject_id=user_id,
+                subject_name=person_name(*who), **_admin_actor(query.from_user),
+                reason=f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
             )
         await publish_ban(
             context.application, channel_id, user_id,
@@ -2043,6 +2082,12 @@ async def _member_changed(context, change, newly_banned, unbanned, gone, joined)
                 **await _stored_evidence(session, user_id, channel_id),
             )
             banned = change.new_chat_member.user
+            await record_action(
+                Action.BANNED, channel_id=channel_id, subject_id=user_id,
+                subject_name=person_name(_full_name(banned), banned.username),
+                **_admin_actor(change.from_user),
+                reason="An admin banned or removed them in Telegram. No category chosen.",
+            )
             await publish_ban(
                 context.application, channel_id, user_id,
                 _by("🚫 Banned by {admin} in Telegram", change.from_user),
@@ -2078,6 +2123,12 @@ async def _member_changed(context, change, newly_banned, unbanned, gone, joined)
                 own = list(await session.scalars(select(Ban).where(Ban.id.in_(ban_ids))))
                 still = await still_banned_note(session, user_id, channel_id, own)
                 await session.commit()
+                unbanned_user = change.new_chat_member.user
+                await record_action(
+                    Action.UNBANNED, channel_id=channel_id, subject_id=user_id,
+                    subject_name=person_name(_full_name(unbanned_user), unbanned_user.username),
+                    **_admin_actor(change.from_user),
+                )
                 await log_decision(
                     context.application, channel_id, user_id, "✅ Unbanned by {admin} in Telegram",
                     still, admin=change.from_user, user=change.new_chat_member.user,
@@ -2326,16 +2377,24 @@ async def keep_for_admins(
     name: str | None,
     username: str | None,
     *, evidence: dict | None = None,
+    write_row: bool = True,
 ) -> str:
     """After a decision that failed part way: what took effect, with any open request listed.
 
     Nothing is changed in Telegram. Someone Telegram does not show as dealt with waits for
-    an admin.
+    an admin. ``write_row=False`` says this hold already has its row in the action log.
     """
     status = await _member_status(app, channel_id, user_id) if app else None
+    held_row = partial(
+        record_action, Action.HELD, channel_id=channel_id, subject_id=user_id,
+        subject_name=person_name(name, username),
+        reason="The decision could not be carried out.",
+    )
     if decision == "block":
         if status != ChatMemberStatus.BANNED:
             await record_waiting(channel_id, user_id, NOT_REMOVED, name or "", username, evidence=evidence)
+            if write_row:
+                await held_row()
         return "block"
     if decision != "pending" and status in (
         ChatMemberStatus.MEMBER,
@@ -2344,6 +2403,8 @@ async def keep_for_admins(
     ):
         return "approve"
     await record_waiting(channel_id, user_id, UNDECIDED, name or "", username)
+    if write_row:
+        await held_row()
     return "pending"
 
 
@@ -2379,6 +2440,11 @@ async def apply_verification_decision(
     # released @username may be someone else's by now.
     if not (display_name or username):
         display_name, username = await _card_identity(telegram_user_id, channel_id)
+    # The bot is the actor; called where each outcome has taken effect.
+    log_outcome = partial(
+        record_action, channel_id=channel_id, subject_id=telegram_user_id,
+        subject_name=person_name(display_name, username), reason=_why(reason),
+    )
     if decision in ("approve", "flag"):
         gone = False
         try:
@@ -2401,7 +2467,10 @@ async def apply_verification_decision(
                 await _alert_admit_failed(
                     app, channel_id, telegram_user_id, failure_body, admin_ops_chat_id
                 )
+                await log_outcome(Action.HELD)
                 return "pending"
+        if not gone:
+            await log_outcome(Action.FLAGGED if decision == "flag" else Action.ADMITTED)
         await remove_waiting(channel_id, telegram_user_id)
         # A check held earlier (another device type) must not stay listed, or a Deny on it
         # would ban a member. Not marked approved: nobody approved what it recorded.
@@ -2460,6 +2529,7 @@ async def apply_verification_decision(
             ),
         )
         await notify_user_result(app, telegram_user_id, approved=False, held=True)
+        await log_outcome(Action.HELD)
     else:
         # DM first: Telegram lets a bot message a join requester only until the
         # request is processed. Sending is best-effort and never stops the ban.
@@ -2498,5 +2568,10 @@ async def apply_verification_decision(
                     "🛑 Refused", telegram_user_id, display_name, username, _why(reason)
                 ),
             )
+        if refused:
+            # Still in the chat and listed for the admins: nothing was denied yet.
+            await log_outcome(Action.HELD, reason=f"Could not be removed: {_why(reason)}")
+        else:
+            await log_outcome(Action.DENIED)
         await _list_linked_accounts(app, channel_id, telegram_user_id, admin_ops_chat_id)
     return decision

@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 
 from singulr import db
 from singulr.models import (
+    ActionLog,
     AppealClearance,
     AppealRecord,
     Ban,
@@ -114,6 +115,7 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             ChatRole.attached_channel_id,
             ChannelSecuritySettings.channel_id,
             ChannelSecuritySettings.admin_ops_chat_id,
+            ActionLog.channel_id,
         ):
             await session.execute(
                 update(column.class_).where(column == old_id).values({column.key: new_id})
