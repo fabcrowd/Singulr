@@ -20,6 +20,7 @@ from singulr.models import (
     Ban,
     BanDeviceToken,
     ChannelSecuritySettings,
+    ChatFormerId,
     ChatRole,
     IPSession,
     MessageLog,
@@ -105,6 +106,16 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
         held = await session.get(ChatRole, old_id)
         moved = await _move_registration(session, old_id, new_id)
         await _drop_duplicates(session, old_id, new_id)
+        # A registry record stays under the id it was written with. Before `channel_id` moves.
+        await session.execute(
+            update(Ban)
+            .where(
+                Ban.channel_id == old_id,
+                Ban.chain_tx.is_not(None),
+                Ban.chain_channel_id.is_(None),
+            )
+            .values(chain_channel_id=old_id)
+        )
         stored = 0
         for column in (
             VerificationToken.channel_id,
@@ -119,11 +130,16 @@ async def move_chat(old_id: int, new_id: int) -> MovedChat | None:
             ChannelSecuritySettings.channel_id,
             ChannelSecuritySettings.admin_ops_chat_id,
             ActionLog.channel_id,
+            ChatFormerId.channel_id,
         ):
             result = await session.execute(
                 update(column.class_).where(column == old_id).values({column.key: new_id})
             )
             stored += result.rowcount
+        # Kept apart from the bans: a ban row can be rewritten, and the registry still knows
+        # the chat by this id.
+        if await session.get(ChatFormerId, old_id) is None:
+            session.add(ChatFormerId(former_id=old_id, channel_id=new_id))
         await trim_patterns(session, new_id)
         await session.commit()
         _moved_ids[old_id] = new_id

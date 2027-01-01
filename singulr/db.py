@@ -121,6 +121,7 @@ async def _apply_schema_patches(conn) -> None:
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS username_snapshot VARCHAR(64)",
             "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS display_name_snapshot VARCHAR(256)",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_ban_index INTEGER DEFAULT 0",
+            "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_channel_id BIGINT",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS chain_overturn_pending BOOLEAN DEFAULT FALSE",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS category VARCHAR(32) DEFAULT 'other'",
             "ALTER TABLE bans ADD COLUMN IF NOT EXISTS severity VARCHAR(16) DEFAULT 'medium'",
@@ -216,6 +217,8 @@ async def _apply_schema_patches(conn) -> None:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN severity VARCHAR(16) DEFAULT 'medium'"))
     if "chain_ban_index" not in ban_cols:
         await conn.execute(text("ALTER TABLE bans ADD COLUMN chain_ban_index INTEGER DEFAULT 0"))
+    if ban_cols and "chain_channel_id" not in ban_cols:
+        await conn.execute(text("ALTER TABLE bans ADD COLUMN chain_channel_id BIGINT"))
     if ban_cols and "chain_overturn_pending" not in ban_cols:
         await conn.execute(
             text("ALTER TABLE bans ADD COLUMN chain_overturn_pending BOOLEAN DEFAULT 0")

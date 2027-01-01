@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -21,6 +22,7 @@ from singulr.models import (
     AppealClearance,
     Ban,
     BanDeviceToken,
+    ChatFormerId,
     IPSession,
     Profile,
     VerificationToken,
@@ -29,7 +31,11 @@ from singulr.services.automation_score import (
     compute_automation_signals,
     resolve_automation_outcome,
 )
-from singulr.services.blockchain import ChainClient, ChainUnavailableError
+from singulr.services.blockchain import (
+    BAN_HISTORY_LIMIT,
+    ChainClient,
+    ChainUnavailableError,
+)
 from singulr.services.chat_scope import chat_values, of_this_chat
 from singulr.services.evasion_score import compute_evasion_signals
 from singulr.services.channel_policy import (
@@ -106,17 +112,55 @@ def _in_community(column, channel_id: int | None) -> list:
     return [] if channel_id is None else [of_this_chat(column, channel_id)]
 
 
-async def _network_origin_factors(chain: ChainClient, fingerprint_hash: str) -> list[str]:
-    """Origin-story factors from on-chain ban history (best-effort, capped)."""
+async def _ban_history(chain: ChainClient, fingerprint_hash: str) -> list[dict]:
+    """On-chain ban records, or none when they cannot be read (best-effort)."""
     try:
-        history = await chain.get_ban_history(fingerprint_hash)
+        return await chain.get_ban_history(fingerprint_hash)
     except Exception:  # noqa: BLE001 — enrichment must never break the gate
         return []
+
+
+def _network_origin_factors(history: list[dict]) -> list[str]:
+    """Origin-story factors from on-chain ban history (capped)."""
     return [
         f"network_ban:{entry['category']}:{entry['severity']}"
         for entry in history
         if entry.get("status") == "active"
     ][:3]
+
+
+def _registry_history_factor(history: list[dict], own: set[int]) -> str | None:
+    """Other communities' bans and lifts in the registry, as one factor; None without any.
+
+    ``registry_history:<bans>:<communities>:<lifted>:<lifted communities>:<category>=<n>,...``
+    then ``:latest`` when the history read was full, so older entries may be missing.
+    """
+    entries = [entry for entry in history if entry["channel_id"] not in own]
+    if not entries:
+        return None
+    lifted = [entry for entry in entries if entry["status"] == "overturned"]
+    categories = Counter(entry["category"] for entry in entries)
+    counted = ",".join(
+        f"{name}={count}"
+        for name, count in sorted(categories.items(), key=lambda item: (-item[1], item[0]))
+    )
+    communities = len({entry["channel_id"] for entry in entries})
+    lifted_communities = len({entry["channel_id"] for entry in lifted})
+    latest = ":latest" if len(history) >= BAN_HISTORY_LIMIT else ""
+    return (
+        f"registry_history:{len(entries)}:{communities}:{len(lifted)}:"
+        f"{lifted_communities}:{counted}{latest}"
+    )
+
+
+async def _own_registry_ids(session: AsyncSession, channel_id: int | None) -> set[int]:
+    """The registry ids this chat wrote under: the present one and any before an upgrade."""
+    if channel_id is None:
+        return set()
+    earlier = await session.scalars(
+        select(ChatFormerId.former_id).where(ChatFormerId.channel_id == channel_id)
+    )
+    return {channel_id_to_chain(value) for value in (channel_id, *earlier)}
 
 
 def _worst_ban_per_community(bans: list[Ban], policy: EffectivePolicy) -> list[dict]:
@@ -420,7 +464,8 @@ async def _only_cleared_chain_entries(
     written = {
         channel_id_to_chain(channel)
         for channel in await session.scalars(
-            select(Ban.channel_id).where(
+            # The id each record was written under: an upgrade changes `channel_id`.
+            select(func.coalesce(Ban.chain_channel_id, Ban.channel_id)).where(
                 Ban.id.in_(cleared),
                 Ban.fingerprint_hash == fingerprint_hash,
                 Ban.chain_tx.is_not(None),
@@ -821,6 +866,7 @@ async def check_known_bad(
     foreign_decision = Decision.FLAG if preset == "open" else Decision.PENDING
     factors: list[str] = []
     outcomes: list[tuple[Decision, str, int | None]] = []
+    only_lifted_history = False
     attempt_count = 0
     ip_ban: Ban | None = None
     ip_velocity = False
@@ -1030,7 +1076,14 @@ async def check_known_bad(
         if not fingerprint_weak and await chain.is_banned(fingerprint_hash):
             chain_hit = True
             factors.append("chain_blacklist")
-            factors.extend(await _network_origin_factors(chain, fingerprint_hash))
+            history = await _ban_history(chain, fingerprint_hash)
+            factors.extend(_network_origin_factors(history))
+            if history:
+                record = _registry_history_factor(
+                    history, await _own_registry_ids(session, channel_id)
+                )
+                if record:
+                    factors.append(record)
             # An own-community fingerprint ban is already decided by R4a/R4b.
             if not ban_by_fp and not (
                 cleared
@@ -1049,6 +1102,7 @@ async def check_known_bad(
         and not fingerprint_weak
         and effective_policy.network_registry_mode != "off"
     ):
+        history = None
         try:
             reputation = await chain.get_reputation(fingerprint_hash)
         except ChainUnavailableError:
@@ -1074,9 +1128,23 @@ async def check_known_bad(
                 network_score, policy=effective_policy
             )
             if network_outcome in {"block", "pending"}:
-                factors.extend(await _network_origin_factors(chain, fingerprint_hash))
+                history = await _ban_history(chain, fingerprint_hash)
+                factors.extend(_network_origin_factors(history))
                 if not ban_by_fp:
                     outcomes.append((foreign_decision, "Network reputation review", None))
+        if not chain_down:
+            if history is None:
+                history = await _ban_history(chain, fingerprint_hash)
+            if history:
+                own_ids = await _own_registry_ids(session, channel_id)
+                record = _registry_history_factor(history, own_ids)
+                if record:
+                    factors.append(record)
+                    # The registry can change between two reads: never "all lifted" if one stands.
+                    only_lifted_history = not any(
+                        entry["status"] == "active" and entry["channel_id"] not in own_ids
+                        for entry in history
+                    )
 
     if channel_id is not None and not fingerprint_weak:
         attempt_count, attempt_channels = await _prior_rejections(
@@ -1275,6 +1343,11 @@ async def check_known_bad(
             outcomes.append(
                 (Decision.PENDING if held else Decision.FLAG, "Social profile review", None)
             )
+
+    if only_lifted_history:
+        # FLAG at every preset: the person is not held for lifted bans. Added last, so that
+        # `max` gives any other reason of the same strength.
+        outcomes.append((Decision.FLAG, "Earlier bans in other communities, all lifted", None))
 
     if outcomes:
         decision, reason, matched_ban_id = max(outcomes, key=lambda item: _SEVERITY[item[0]])

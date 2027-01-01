@@ -21,7 +21,7 @@ from singulr.config import get_settings
 from singulr.db import get_session
 from singulr.models import AppealRecord, Ban
 from singulr.services.action_log import Action, person_name, record_action
-from singulr.services.bans import lift_derived_refusals
+from singulr.services.bans import lift_derived_refusals, lift_known_ban_refusals
 from singulr.services.blockchain import ChainClient
 from singulr.services.reinstatement import (
     APPEAL_STATUS_APPROVED,
@@ -112,10 +112,31 @@ async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any
     unbanned, failed = await _lift_telegram_bans(session, user_id, lifted_chats)
     app = get_application()
     lifted: list[tuple[int, int]] = []
+    # Read before the refusals are lifted: those get their own action log rows below.
+    direct = (
+        await session.execute(
+            select(Ban.id, Ban.channel_id).where(
+                Ban.id.in_(active_ids), Ban.status != BAN_STATUS_ACTIVE
+            )
+        )
+    ).all()
+    await session.commit()
+    known: dict[int, list[int]] = {}
+    known_ids: list[int] = []
+    if user_id is not None:
+        known = await lift_known_ban_refusals(
+            session,
+            _chain,
+            app.bot if app else None,
+            user_id,
+            [row.channel_id for row in direct],
+            lifted,
+            known_ids,
+        )
     refused = await lift_derived_refusals(
-        session, _chain, app.bot if app else None, active_ids, lifted
+        session, _chain, app.bot if app else None, [*active_ids, *known_ids], lifted
     )
-    await _record_unbanned(session, user_id, active_ids)
+    await _record_unbanned(session, user_id, [row.id for row in direct])
     await _log_unbanned(session, user_id, lifted_chats, failed, active_ids)
     await log_lifted_refusals(app, lifted)
     closed = await _close_appeals(session, user_id, unbanned)
@@ -125,7 +146,7 @@ async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any
         "ban_id": ban_id,
         "status": ban_status,
         "message": f"Ban lifted. The person was {'not ' if not_told else ''}told.",
-        "telegram_unban_failed": sorted({*failed, *refused}),
+        "telegram_unban_failed": sorted({*failed, *refused, *known}),
         "appeals_closed": closed,
         "person_told": not_told is None,
         "person_not_told": not_told,

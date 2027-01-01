@@ -43,13 +43,15 @@ async def send_overturn(session: AsyncSession, client: ChainClient, ban: Ban) ->
         return False
     _sending.add(ban_id)
     try:
-        tx = await client.overturn_ban(ban.fingerprint_hash, ban.chain_ban_index, ban.channel_id)
+        tx = await client.overturn_ban(
+            ban.fingerprint_hash, ban.chain_ban_index, ban.record_channel_id
+        )
         await session.refresh(ban)
         if not tx:
             return False
         if ban.status == "active":
             # Banned again during the send: that record is going, so push anew.
-            ban.chain_tx, ban.chain_ban_index = None, 0
+            ban.chain_tx, ban.chain_ban_index, ban.chain_channel_id = None, 0, None
         else:
             ban.chain_tx = tx
         ban.chain_overturn_pending = False
@@ -84,13 +86,13 @@ async def _send_owed_overturns(session: AsyncSession, client: ChainClient, limit
         wanted = ban.status == "active" and ban.shared
         if wanted:
             standing = await client.has_active_record(
-                ban.fingerprint_hash, ban.channel_id or 0, ban.chain_ban_index
+                ban.fingerprint_hash, ban.record_channel_id or 0, ban.chain_ban_index
             )
             await session.refresh(ban)
             if standing is None or ban.status != "active":
                 continue
             if not standing:
-                ban.chain_tx, ban.chain_ban_index = None, 0
+                ban.chain_tx, ban.chain_ban_index, ban.chain_channel_id = None, 0, None
         else:
             sent += await send_overturn(session, client, ban)
             continue
@@ -112,7 +114,7 @@ async def reconcile_chain_writes(
     Overturns that could not be sent when the ban was lifted are sent first.
     """
     # Here, not at the top: bans imports reinstatement, which imports this module.
-    from singulr.services.bans import should_contribute_to_network
+    from singulr.services.bans import is_account_stand_in, should_contribute_to_network
 
     client = chain if chain is not None else _chain
     if not client.writes_available:
@@ -139,14 +141,11 @@ async def reconcile_chain_writes(
             channel_id, await get_effective_channel_policy(session, channel_id)
         )
     ]
-    pending = (
-        await session.scalars(
-            select(Ban)
-            .where(*unwritten, channel.in_(contributing))
-            .order_by(Ban.id)
-            .limit(limit)
-        )
-    ).all()
+    candidates = await session.scalars(
+        select(Ban).where(*unwritten, channel.in_(contributing)).order_by(Ban.id)
+    )
+    # The limit counts only bans that may be written, for the same reason.
+    pending = [ban for ban in candidates if not is_account_stand_in(ban)][:limit]
 
     pushed = 0
     written: set[tuple[str, int]] = set()
@@ -158,10 +157,11 @@ async def reconcile_chain_writes(
         await session.refresh(ban)
         if ban.status != "active":
             continue
+        written_under = ban.channel_id
         result = await client.record_ban(
             ban.fingerprint_hash,
             ban.stylometry_hash,
-            ban.channel_id or 0,
+            written_under or 0,
             category=BanCategory(ban.category),
             severity=BanSeverity(ban.severity),
         )
@@ -170,11 +170,16 @@ async def reconcile_chain_writes(
             logger.warning("Chain reconciliation halted after %d pushes", pushed)
             break
         ban.chain_tx, ban.chain_ban_index = result
+        ban.chain_channel_id = None
         written.add(key)
         pushed += 1
         # At once: an unban from here on sees the record and overturns it itself.
         await session.commit()
         await session.refresh(ban)
+        if ban.channel_id != written_under:
+            # The group was upgraded during the write: the record stays under the old id.
+            ban.chain_channel_id = written_under
+            await session.commit()
         if ban.status != "active" and ban.chain_tx == result[0]:
             # Lifted during the write, so nothing was overturned. The record is not
             # mined yet: it is owed, and a later sweep sends the overturn.

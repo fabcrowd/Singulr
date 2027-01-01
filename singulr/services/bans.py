@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import and_, delete, or_, select
@@ -84,6 +85,16 @@ def should_contribute_to_network(channel_id: int, policy: EffectivePolicy) -> bo
     return True
 
 
+def is_account_stand_in(ban: Ban) -> bool:
+    """True when the ban's fingerprint is only the hash of the account id.
+
+    Anyone can recover the id from it, so it never goes to the public registry.
+    """
+    if ban.telegram_user_id is None:
+        return False
+    return ban.fingerprint_hash == hash_fingerprint(str(ban.telegram_user_id))
+
+
 async def _upsert_ban_for_fingerprint(
     session: AsyncSession,
     *,
@@ -132,6 +143,7 @@ async def _upsert_ban_for_fingerprint(
                 # The stored transaction is the overturn's: this ban is not on chain yet.
                 existing.chain_tx = None
                 existing.chain_ban_index = 0
+                existing.chain_channel_id = None
             existing.username_snapshot = username_snapshot
             existing.display_name_snapshot = display_name_snapshot
             if device_token_hash:
@@ -213,17 +225,25 @@ async def _mirror_to_chain(session: AsyncSession, ban: Ban, policy: EffectivePol
     )
     if mirrored is not None or not should_contribute_to_network(ban.channel_id, policy):
         return
+    if is_account_stand_in(ban):
+        return
+    written_under = ban.channel_id
     result = await _chain.record_ban(
         ban.fingerprint_hash,
         ban.stylometry_hash,
-        ban.channel_id,
+        written_under,
         category=BanCategory(ban.category),
         severity=BanSeverity(ban.severity),
     )
     if result:
         ban.chain_tx, ban.chain_ban_index = result
+        ban.chain_channel_id = None
         await session.commit()
         await session.refresh(ban)
+        if ban.channel_id != written_under:
+            # The group was upgraded during the write: the record stays under the old id.
+            ban.chain_channel_id = written_under
+            await session.commit()
         if ban.status != BAN_STATUS_ACTIVE and ban.chain_tx == result[0]:
             # Lifted during the write, so nothing was overturned: owed to the sweep.
             ban.chain_overturn_pending = True
@@ -465,20 +485,25 @@ async def _device_of(session: AsyncSession, ban: Ban):
     return or_(*matches)
 
 
-async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
-    """True when something other than a lifted ban keeps this refused account out."""
-    trusted = get_settings().trusted_channel_id_list
-    since = await current_ban_since(session, record.telegram_user_id, record.channel_id)
+async def _kept_on_appeal(session: AsyncSession, user_id: int, channel_id: int) -> bool:
+    """True when the chat's admins chose "Keep ban" on an appeal since its ban began."""
+    since = await current_ban_since(session, user_id, channel_id)
     kept = await session.scalars(
         select(AppealRecord)
         .join(Ban, Ban.id == AppealRecord.ban_id)
         .where(
-            AppealRecord.telegram_user_id == record.telegram_user_id,
+            AppealRecord.telegram_user_id == user_id,
             AppealRecord.status == APPEAL_STATUS_DENIED,
-            Ban.channel_id == record.channel_id,
+            Ban.channel_id == channel_id,
         )
     )
-    if any(not predates(appeal, since) for appeal in kept):
+    return any(not predates(appeal, since) for appeal in kept)
+
+
+async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
+    """True when something other than a lifted ban keeps this refused account out."""
+    trusted = get_settings().trusted_channel_id_list
+    if await _kept_on_appeal(session, record.telegram_user_id, record.channel_id):
         return True
     # A ban of its own, or another account's ban on the same device, that no match wrote.
     cause = await session.scalar(
@@ -498,6 +523,71 @@ async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
         .limit(1)
     )
     return cause is not None
+
+
+async def lift_known_ban_refusals(
+    session: AsyncSession,
+    chain: ChainClient,
+    bot,
+    user_id: int,
+    lifted_in: Iterable[int | None],
+    lifted_out: list[tuple[int, int]] | None = None,
+    lifted_ids: list[int] | None = None,
+) -> dict[int, list[int]]:
+    """Lift what other chats recorded only because they refused the account for a ban.
+
+    ``lifted_in`` names the chats whose ban of the account was just lifted; ``None`` or 0 is
+    the operator's. Returns and ``lifted_out`` are as for ``lift_derived_refusals``, which
+    also needs the ids of the records lifted here: ``lifted_ids`` gets them. A chat that
+    kept its ban on an appeal keeps its record; when it is a trusted chat, nothing is lifted.
+    """
+    # Only the operator's ban and a trusted chat's refuse the account in other chats.
+    everywhere = {0, *get_settings().trusted_channel_id_list}
+    failed: dict[int, list[int]] = {}
+    if not {chat or 0 for chat in lifted_in} & everywhere:
+        return failed
+    bans = list(
+        await session.scalars(
+            select(Ban)
+            .where(Ban.telegram_user_id == user_id, Ban.status == BAN_STATUS_ACTIVE)
+            .order_by(Ban.id)
+        )
+    )
+    await session.commit()
+    # Chats, and 0 for the operator, with a ban of their own.
+    own = {ban.channel_id or 0 for ban in bans if ban.reason != EXISTING_BAN_REASON}
+    if own & everywhere:
+        return failed
+    others = {ban.channel_id for ban in bans if ban.channel_id} - own
+    kept = {chat for chat in others if await _kept_on_appeal(session, user_id, chat)}
+    # A trusted chat's kept ban still refuses the account in every chat.
+    if kept & everywhere:
+        return failed
+    for channel_id in others - kept:
+        # No connection is held while Telegram is called.
+        await session.commit()
+        if bot is None:
+            failed.setdefault(channel_id, []).append(user_id)
+            continue
+        try:
+            await bot.unban_chat_member(chat_id=channel_id, user_id=user_id, only_if_banned=True)
+        except TelegramError as exc:
+            # The record stays: it is what sends the next /appeal to these admins.
+            logger.warning("Could not unban %s in %s: %s", user_id, channel_id, exc)
+            failed.setdefault(channel_id, []).append(user_id)
+            continue
+        for ban in bans:
+            if ban.channel_id == channel_id:
+                await local_unban(session, chain, ban_id=ban.id)
+                if lifted_ids is not None:
+                    lifted_ids.append(ban.id)
+        for appeal in await pending_appeals(session, user_id, channel_id):
+            appeal.status = APPEAL_STATUS_APPROVED
+        await forget_appeal(session, channel_id, user_id)
+        await session.commit()
+        if lifted_out is not None:
+            lifted_out.append((channel_id, user_id))
+    return failed
 
 
 async def lift_derived_refusals(

@@ -291,6 +291,46 @@ def _automation_score_tier(score: float) -> str:
     return "high"
 
 
+def _registry_history_sentence(factor: str) -> str | None:
+    """The ``registry_history:`` factor as sentences; None when it cannot be read."""
+    parts = factor.split(":")
+    latest = len(parts) == 7 and parts[-1] == "latest"
+    if latest:
+        parts.pop()
+    try:
+        _, *numbers, listed = parts
+        bans, communities, lifted, lifted_communities = (int(value) for value in numbers)
+        categories = [(name.replace("_", " "), int(count))
+                      for name, count in (item.split("=") for item in listed.split(","))]
+    except ValueError:
+        return None
+
+    def places(count: int, other: str = "") -> str:
+        return f"{count} {other}{'community' if count == 1 else 'communities'}"
+
+    named_categories = ", ".join(
+        name if bans == 1 else f"{name} ×{count}" for name, count in categories
+    )
+    times = "once" if bans == 1 else f"{bans} times"
+    read = " (only the latest entries were read)" if latest else ""
+    text = (
+        f"Shared registry{read}: banned {times} in {places(communities, 'other ')} "
+        f"({named_categories})."
+    )
+    every = "Both" if bans == 2 else f"All {bans}"
+    if bans == 1:
+        return f"{text} That ban {'was lifted' if lifted else 'stands'}."
+    if lifted == bans:
+        return f"{text} {every} bans were lifted."
+    if not lifted:
+        return f"{text} {every} bans stand."
+    standing = bans - lifted
+    return (
+        f"{text} {lifted} of those bans {'was' if lifted == 1 else 'were'} lifted, in "
+        f"{places(lifted_communities)}; {standing} still {'stands' if standing == 1 else 'stand'}."
+    )
+
+
 def _humanize_risk_factor(factor: str) -> str | None:
     """Translate internal risk-factor code to admin-readable English.
 
@@ -300,6 +340,10 @@ def _humanize_risk_factor(factor: str) -> str | None:
         return _RISK_FACTOR_LABELS[factor]
     if factor.startswith("join_burst:"):
         return None
+    if factor.startswith("registry_history:") and (
+        sentence := _registry_history_sentence(factor)
+    ):
+        return sentence
     if factor.startswith("network_ban:"):
         parts = factor.split(":")
         if len(parts) == 3:

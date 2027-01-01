@@ -38,6 +38,9 @@ _ARTIFACT_PATH = (
     / "BanRegistry.json"
 )
 
+# How many of a fingerprint's latest registry records are read.
+BAN_HISTORY_LIMIT = 50
+
 
 class ChainUnavailableError(Exception):
     """Raised when chain reads are required but RPC or contract init failed."""
@@ -161,7 +164,9 @@ class ChainClient:
             raise ChainUnavailableError("chain rpc error") from exc
         return {"score": int(score), "active_bans": int(active_bans)}
 
-    async def get_ban_history(self, fingerprint_hash: str, limit: int = 10) -> list[dict]:
+    async def get_ban_history(
+        self, fingerprint_hash: str, limit: int = BAN_HISTORY_LIMIT
+    ) -> list[dict]:
         """Structured on-chain ban records for admin origin-story display.
 
         Card enrichment only — any failure returns [] rather than raising, so

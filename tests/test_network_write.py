@@ -76,6 +76,7 @@ async def test_record_ban_writes_chain_for_trusted_channel(
     db_session.add(
         Profile(
             telegram_user_id=5001,
+            channel_id=55,
             fingerprint_hash="0x" + "5" * 64,
             keystroke_profile={"rhythm": [1.0]},
             device_type="desktop",
@@ -96,6 +97,7 @@ async def test_record_ban_writes_chain_for_trusted_channel(
         )
 
     mock_chain.record_ban.assert_awaited_once()
+    assert mock_chain.record_ban.await_args.args[0] == "0x" + "5" * 64
     stored = await db_session.scalar(select(Ban).where(Ban.telegram_user_id == 5001))
     assert stored is not None
     assert stored.chain_tx == "0xtx"
