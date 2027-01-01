@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import ChatMemberBanned, ChatMemberLeft, ChatMemberMember
+from telegram.error import Forbidden
 
 from singulr.bot import handlers, runtime
 from singulr.bot.ban_flow import severity_keyboard
@@ -17,6 +18,7 @@ from singulr.domain.ban_taxonomy import BanCategory
 from singulr.models import ChatRole
 from singulr.services import telegram_actions
 from tests import test_review_findings
+from tests.test_ban_scoping import ADMIN as TELEGRAM_ADMIN
 from tests.test_ban_scoping import (
     BANNED,
     CHANNEL_A,
@@ -326,3 +328,140 @@ async def test_a_database_error_after_the_removal_does_not_lose_the_notice(
     failing.assert_awaited_once()
     [card] = [text for to, text in _sent(app) if to == OPS_CHAT]
     assert "Known banned device fingerprint and IP address" in card
+
+
+def _buttons(app: MagicMock, chat: int) -> list[str]:
+    return [
+        button.callback_data
+        for call in app.bot.send_message.await_args_list
+        if call.kwargs["chat_id"] == chat and call.kwargs.get("reply_markup")
+        for row in call.kwargs["reply_markup"].inline_keyboard
+        for button in row
+    ]
+
+
+async def test_the_admin_who_banned_in_telegram_is_asked_why_in_private(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+    await _telegram_ban(app)
+
+    assert f"why_ban_cat_spam_{CHANNEL_A}_{BANNED}" in _buttons(app, TELEGRAM_ADMIN)
+    assert all(data.startswith("why_") and len(data) <= 64 for data in _buttons(app, TELEGRAM_ADMIN))
+    assert _buttons(app, OPS_CHAT) == []
+
+    await _tap(f"why_{SEVERITY}_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
+
+    reasons = [text for to, text in _sent(app) if to == OPS_CHAT and "Ban reason from" in text]
+    assert len(reasons) == 1 and "Category: spam (high)." in reasons[0]
+    assert len(_records(app, OPS_CHAT)) == 1
+
+
+async def test_the_notice_asks_when_the_admin_cannot_be_messaged(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+
+    async def send(*_, chat_id: int, **__) -> MagicMock:
+        if chat_id == TELEGRAM_ADMIN:
+            raise Forbidden("bot can't initiate conversation with a user")
+        return MagicMock()
+
+    app.bot.send_message.side_effect = send
+    await _telegram_ban(app)
+
+    assert f"why_ban_cat_spam_{CHANNEL_A}_{BANNED}" in _buttons(app, OPS_CHAT)
+    assert _buttons(app, LOG) == []
+
+
+@pytest.mark.parametrize("step", ["ban_cat_spam", SEVERITY])
+async def test_a_reason_button_never_bans_again_after_the_ban_was_lifted(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    app = await _primary(db, monkeypatch)
+    await _telegram_ban(app)
+    for ban in await _bans(db):
+        ban.status = "overturned"
+    await db.commit()
+
+    replies = await _answers(f"why_{step}_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
+
+    app.bot.ban_chat_member.assert_not_awaited()
+    assert not [ban for ban in await _bans(db) if ban.status == "active"]
+    assert replies == [handlers.NO_REASON_NEEDED_TEXT]
+
+
+async def _answers(data: str, admin: int, app: MagicMock) -> list[str]:
+    """Tap a button; what the bot answered the admin."""
+    update, context = _query(data, admin, app)
+    who = update.callback_query.from_user
+    who.first_name, who.last_name, who.username = "Ada", None, "ada"
+    await handlers.on_callback(update, context)
+    await drain_alerts()
+    return [c.args[0] for c in update.callback_query.message.reply_text.await_args_list]
+
+
+async def _removal(app: MagicMock, actor: int = ADMIN_A) -> None:
+    context = MagicMock()
+    context.application = app
+    context.bot = app.bot
+    await handlers.on_chat_member(
+        _member_update(ChatMemberMember, ChatMemberLeft, actor=actor, chat=CHANNEL_A), context
+    )
+    await drain_alerts()
+
+
+async def test_a_reason_for_a_removal_is_saved_and_never_bans_in_telegram(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+    await _removal(app)
+    data = f"why_{SEVERITY}_{CHANNEL_A}_{BANNED}"
+
+    assert await _answers(data, ADMIN_A, app) == [f"Reason saved for user {BANNED}: spam (high)."]
+    # A second admin comes too late.
+    assert await _answers(data, ADMIN_A, app) == [handlers.NO_REASON_NEEDED_TEXT]
+
+    app.bot.ban_chat_member.assert_not_awaited()
+    assert [to for to, _ in _sent(app) if to == BANNED] == []
+    await db.rollback()
+    [ban] = await _bans(db)
+    await db.refresh(ban)
+    assert (ban.status, ban.category) == ("active", "spam")
+
+
+async def test_only_an_admin_of_the_chat_can_give_the_reason(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+    await _telegram_ban(app)
+
+    answers = await _answers(f"why_{SEVERITY}_{CHANNEL_A}_{BANNED}", 987654, app)
+
+    assert answers == [handlers.NOT_ADMIN_TEXT]
+    assert not [text for _, text in _sent(app) if "Ban reason from" in text]
+
+
+async def test_no_reason_is_asked_for_a_ban_that_has_one(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+    await _tap(f"{SEVERITY}_{CHANNEL_A}_{BANNED}", ADMIN_A, app)
+    app.bot.send_message.reset_mock()
+
+    await _removal(app)
+
+    assert _buttons(app, ADMIN_A) == [] and _buttons(app, OPS_CHAT) == []
+
+
+async def test_a_database_error_before_the_question_does_not_lose_the_notice(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = await _primary(db, monkeypatch)
+    failing = AsyncMock(side_effect=OperationalError("SELECT", {}, Exception("gone")))
+    monkeypatch.setattr(handlers, "_is_uncategorised_ban", failing)
+
+    await _telegram_ban(app)
+
+    failing.assert_awaited_once()
+    assert len(_records(app, OPS_CHAT)) == 1

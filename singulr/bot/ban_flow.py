@@ -6,11 +6,20 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from singulr.domain.ban_taxonomy import BanCategory, BanSeverity
 
-def category_keyboard(channel_id: int, user_id: int) -> InlineKeyboardMarkup:
+# In front of a button that gives a reason for a ban made in Telegram: it never bans.
+REASON_PREFIX = "why_"
+
+
+def category_keyboard(
+    channel_id: int, user_id: int, *, reason_only: bool = False
+) -> InlineKeyboardMarkup:
     """Build category picker buttons (callback: ban_cat_<value>_<chat>_<user>).
 
     Every step carries the chat and the user, so a restart or a second admin can go on.
+    ``reason_only`` asks why a ban that is already in place was made: there is
+    nothing to cancel.
     """
+    prefix = REASON_PREFIX if reason_only else ""
     target = f"{channel_id}_{user_id}"
     rows: list[list[InlineKeyboardButton]] = []
     categories = list(BanCategory)
@@ -20,34 +29,36 @@ def category_keyboard(channel_id: int, user_id: int) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     cat.value.replace("_", " ").title(),
-                    callback_data=f"ban_cat_{cat.value}_{target}",
+                    callback_data=f"{prefix}ban_cat_{cat.value}_{target}",
                 )
                 for cat in pair
             ]
         )
-    rows.append([InlineKeyboardButton("Cancel", callback_data=f"ban_cancel_{channel_id}")])
+    if not reason_only:
+        rows.append([InlineKeyboardButton("Cancel", callback_data=f"ban_cancel_{channel_id}")])
     return InlineKeyboardMarkup(rows)
 
 
 def severity_keyboard(
-    category: BanCategory, channel_id: int, user_id: int
+    category: BanCategory, channel_id: int, user_id: int, *, reason_only: bool = False
 ) -> InlineKeyboardMarkup:
     """Build severity buttons (callback: ban_sev_<value>_<category number>_<chat>_<user>).
 
     The category is a number to stay within Telegram's 64 bytes of callback data.
     """
     target = f"{list(BanCategory).index(category)}_{channel_id}_{user_id}"
-    return InlineKeyboardMarkup(
+    prefix = REASON_PREFIX if reason_only else ""
+    rows = [
         [
-            [
-                InlineKeyboardButton(
-                    sev.value.title(), callback_data=f"ban_sev_{sev.value}_{target}"
-                )
-                for sev in BanSeverity
-            ],
-            [InlineKeyboardButton("Cancel", callback_data=f"ban_cancel_{channel_id}")],
+            InlineKeyboardButton(
+                sev.value.title(), callback_data=f"{prefix}ban_sev_{sev.value}_{target}"
+            )
+            for sev in BanSeverity
         ]
-    )
+    ]
+    if not reason_only:
+        rows.append([InlineKeyboardButton("Cancel", callback_data=f"ban_cancel_{channel_id}")])
+    return InlineKeyboardMarkup(rows)
 
 
 def parse_category_step(callback_data: str) -> tuple[BanCategory, int, int] | None:

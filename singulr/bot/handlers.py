@@ -52,6 +52,7 @@ from singulr.bot.security_wizard import (
     security_cancel,
 )
 from singulr.bot.ban_flow import (
+    REASON_PREFIX,
     category_keyboard,
     is_ban_start,
     parse_category_step,
@@ -1386,6 +1387,11 @@ async def no_record_text(channel_id: int) -> str:
     return NO_RECORD_TEXT
 
 
+NO_REASON_NEEDED_TEXT = (
+    "This ban already has a reason, or it was lifted. Nothing was changed."
+)
+
+
 async def _confirm_to_admin(query, text: str) -> None:
     """Answer the admin; a refused or lost answer does not stop the steps after it."""
     if not query.message:
@@ -1698,7 +1704,35 @@ async def _list_not_removed(
         )
 
 
+async def _ask_ban_reason(app: Application, admin, channel_id: int, banned) -> bool:
+    """Ask the admin in private why they banned someone in Telegram; False if not asked.
+
+    Telegram lets the bot write only to people who started a chat with it.
+    """
+    if admin.is_bot:
+        return False
+    title = await get_channel_title(app, channel_id)
+    try:
+        await app.bot.send_message(
+            chat_id=admin.id,
+            text=(
+                f"You banned or removed {named(_full_name(banned), banned.username)} "
+                f'(user ID {banned.id}) in "{title}".\n\n'
+                "Why? Tap a reason and I will post it for the admins."
+            ),
+            reply_markup=category_keyboard(channel_id, banned.id, reason_only=True),
+        )
+    except Exception as exc:  # noqa: BLE001 — the ban stands; the notice asks instead
+        logger.info("Could not ask admin %s for a ban reason: %s", admin.id, exc)
+        return False
+    return True
+
+
 async def _handle_decision(query, context, data):
+    # A reason for a ban made in Telegram. Such a button must never ban: the ban may
+    # have been lifted since it was shown.
+    reason_only = data.startswith(REASON_PREFIX)
+    data = data.removeprefix(REASON_PREFIX)
     if data.startswith(("approve_", "permit_")):
         channel_id, user_id = _parse_channel_user_callback(data.partition("_")[2])
         if not await _require_ops_admin(query, channel_id):
@@ -1900,6 +1934,9 @@ async def _handle_decision(query, context, data):
             return
         # Read before the write below, which gives the ban a category.
         categorising = await _is_uncategorised_ban(user_id, channel_id)
+        if reason_only and not categorising:
+            await _confirm_to_admin(query, NO_REASON_NEEDED_TEXT)
+            return
         if not categorising and await _refuse_second_ban(
             query, context.application, channel_id, user_id
         ):
@@ -1933,10 +1970,22 @@ async def _handle_decision(query, context, data):
                 )
             await publish_ban(
                 context.application, channel_id, user_id,
-                _by("🚫 Banned by {admin}", query.from_user),
+                # Another admin than the one who banned may give the reason.
+                _by(
+                    "📝 Ban reason from {admin}" if reason_only else "🚫 Banned by {admin}",
+                    query.from_user,
+                ),
                 f"Category: {category.value.replace('_', ' ')} ({severity.value}).",
                 name=who[0], username=who[1], actor_id=query.from_user.id,
             )
+            if reason_only:
+                # Telegram's own state is the admins': a removal must not become a ban.
+                await _confirm_to_admin(
+                    query,
+                    f"Reason saved for user {user_id}: "
+                    f"{category.value.replace('_', ' ')} ({severity.value}).",
+                )
+                return
             removed = await _remove_banned(query, context.application, channel_id, user_id)
         finally:
             # Refused, or a step failed while the bot runs on: the marker must not stay.
@@ -1965,10 +2014,17 @@ async def _handle_decision(query, context, data):
             return
         if await _refuse_unknown(query, channel_id, user_id):
             return
+        if reason_only and not await _is_uncategorised_ban(user_id, channel_id):
+            await _confirm_to_admin(query, NO_REASON_NEEDED_TEXT)
+            return
         if query.message:
             await query.message.reply_text(
-                f"Ban user {user_id} — choose severity:",
-                reply_markup=severity_keyboard(category, channel_id, user_id),
+                f"User {user_id} — how serious was it?"
+                if reason_only
+                else f"Ban user {user_id} — choose severity:",
+                reply_markup=severity_keyboard(
+                    category, channel_id, user_id, reason_only=reason_only
+                ),
             )
     elif data.startswith("ban_cancel_"):
         try:
@@ -2188,11 +2244,26 @@ async def _member_changed(context, change, newly_banned, unbanned, gone, joined)
                 **_admin_actor(change.from_user),
                 reason="An admin banned or removed them in Telegram. No category chosen.",
             )
+            # No connection is held while Telegram is called.
+            # A ban from a card whose removal failed already has its category.
+            try:
+                await session.commit()
+                unexplained = await _is_uncategorised_ban(user_id, channel_id)
+            except SQLAlchemyError:
+                logger.exception("Could not read the ban of user %s", user_id)
+                unexplained = True
+            asked = unexplained and await _ask_ban_reason(
+                context.application, change.from_user, channel_id, banned
+            )
             await publish_ban(
                 context.application, channel_id, user_id,
                 _by("🚫 Banned by {admin} in Telegram", change.from_user),
-                "An admin banned or removed them in Telegram. No category chosen.",
+                "An admin banned or removed them in Telegram."
+                + (" No category chosen." if unexplained else ""),
                 name=_full_name(banned), username=banned.username,
+                buttons=category_keyboard(channel_id, user_id, reason_only=True)
+                if unexplained and not asked
+                else None,
             )
             await notify_linked_accounts(context.application, session, channel_id, user_id)
             return
