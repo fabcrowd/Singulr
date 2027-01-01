@@ -105,3 +105,11 @@ Failures and patterns the agent must not repeat. Updated automatically on `orche
 - **Guard:** `tests/test_dbg_r13_banned_decline.py` asserts that no waiting row is written. Before a fix writes a waiting row of an existing kind, the brief lists every reader of that kind (`grep` the constant in `singulr/`) and what each does for the new state, and the reviewer probes each one.
 
 ---
+
+### 2026-12-31 — registry — a fact stored on a row whose life cycle clears it
+- **Symptom:** A cold review rejected the registry history change (`030b550`). After "ban in a basic group, upgrade, unban, ban again" the chat's own lifted registry entry was shown to its admins as "banned once in 1 other community".
+- **Root cause:** The planner stored the chat's id from before an upgrade on the ban row (`bans.chain_channel_id`) and then read the same column to answer a different question: which registry ids belong to this chat. A re-ban clears that column, correctly for its first purpose, and the second purpose lost its only source. A second reader of the same kind had been caught one step earlier: `block_ban_taxonomy` searches the joined factor text, so a category name inside the new factor could have labeled a ban.
+- **Fix:** `ad19e67` keeps former chat ids in their own table, `chat_former_ids`, written by `move_chat`.
+- **Guard:** `tests/test_chain_channel_after_upgrade.py::test_a_chats_old_entry_stays_its_own_after_a_new_ban` runs the whole sequence through the real functions and reads real history. Before a design reads a stored value for a second purpose, the brief lists every place that clears or rewrites it. Before a new factor is added, grep the readers of `risk_factors` for substring and prefix matches. A test that builds its state by hand where the product code should build it does not cover the sequence.
+
+---
