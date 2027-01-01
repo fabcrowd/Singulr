@@ -70,6 +70,7 @@ BUTTONS = {
     "ban_cat_": (f"ban_cat_spam_{ALPHA}_5", on_callback),
     "ban_sev_": (f"ban_sev_high_spam_{ALPHA}_5", on_callback),
     "ban_cancel_": (f"ban_cancel_{ALPHA}", on_callback),
+    "why_": (f"why_ban_cat_spam_{ALPHA}_5", on_callback),
 }
 # Taken by a step of the open /security question.
 WIZARD_BUTTONS = (

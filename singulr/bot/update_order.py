@@ -17,7 +17,7 @@ MAX_CHATS_AT_ONCE = 8
 
 
 # Buttons whose data ends in the chat and the account or appeal they decide about.
-_PERSON_TAPS = ("approve_", "permit_", "letin_", "decline_", "deny_", "ban_", "details_")
+_PERSON_TAPS = ("approve_", "permit_", "letin_", "decline_", "deny_", "ban_", "why_", "details_")
 _APPEAL_TAPS = "apl_"
 
 

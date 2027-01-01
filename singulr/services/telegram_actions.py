@@ -1292,6 +1292,7 @@ async def log_to_ops_channel(
     username: str | None = None,
     log_line: str | None = None,
     actor_id: int | None = None,
+    buttons: InlineKeyboardMarkup | None = None,
 ) -> asyncio.Future:
     """Queue a structured alert with optional Permit/Deny actions for the admins.
 
@@ -1324,6 +1325,7 @@ async def log_to_ops_channel(
         display_name=display_name,
         username=username,
     )
+    keyboard = buttons or keyboard
     # A cap or self-notification suppression must not erase the only ban record.
     if event_type in _BAN_RECORDS and not await resolve_log_chat_id(channel_id):
         actor_id = None
@@ -1355,11 +1357,13 @@ async def publish_ban(
     name: str | None = None,
     username: str | None = None,
     actor_id: int | None = None,
+    buttons: InlineKeyboardMarkup | None = None,
 ) -> None:
     """Publish a ban to the alerts chat with its reason, and record it in the log chat.
 
     Without an alerts chat the installer is told, unless ``actor_id`` says they are the
-    admin whose button made the ban.
+    admin whose button made the ban. ``buttons`` go under the notice, not
+    under the log chat's own line.
     """
     line = decision_line(headline, user_id, name, username, reason)
     try:
@@ -1371,6 +1375,7 @@ async def publish_ban(
             user_id=user_id,
             log_line=line,
             actor_id=actor_id,
+            buttons=buttons,
         )
     except Exception:  # noqa: BLE001 — the ban is recorded: publishing is best-effort
         logger.exception("Could not publish the ban of user %s", user_id)
