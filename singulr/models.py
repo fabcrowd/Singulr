@@ -193,6 +193,16 @@ class Ban(Base):
         return self.channel_id if self.chain_channel_id is None else self.chain_channel_id
 
 
+class ChatFormerId(Base):
+    """An id a chat had before a group upgrade. Registry records may still stand under it."""
+
+    __tablename__ = "chat_former_ids"
+
+    former_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    # The chat's present id.
+    channel_id: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
 class BanDeviceToken(Base):
     """A further browser token the banned account presented after its ban."""
 

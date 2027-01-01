@@ -485,20 +485,25 @@ async def _device_of(session: AsyncSession, ban: Ban):
     return or_(*matches)
 
 
-async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
-    """True when something other than a lifted ban keeps this refused account out."""
-    trusted = get_settings().trusted_channel_id_list
-    since = await current_ban_since(session, record.telegram_user_id, record.channel_id)
+async def _kept_on_appeal(session: AsyncSession, user_id: int, channel_id: int) -> bool:
+    """True when the chat's admins chose "Keep ban" on an appeal since its ban began."""
+    since = await current_ban_since(session, user_id, channel_id)
     kept = await session.scalars(
         select(AppealRecord)
         .join(Ban, Ban.id == AppealRecord.ban_id)
         .where(
-            AppealRecord.telegram_user_id == record.telegram_user_id,
+            AppealRecord.telegram_user_id == user_id,
             AppealRecord.status == APPEAL_STATUS_DENIED,
-            Ban.channel_id == record.channel_id,
+            Ban.channel_id == channel_id,
         )
     )
-    if any(not predates(appeal, since) for appeal in kept):
+    return any(not predates(appeal, since) for appeal in kept)
+
+
+async def _refusal_stands(session: AsyncSession, record: Ban) -> bool:
+    """True when something other than a lifted ban keeps this refused account out."""
+    trusted = get_settings().trusted_channel_id_list
+    if await _kept_on_appeal(session, record.telegram_user_id, record.channel_id):
         return True
     # A ban of its own, or another account's ban on the same device, that no match wrote.
     cause = await session.scalar(
@@ -527,11 +532,14 @@ async def lift_known_ban_refusals(
     user_id: int,
     lifted_in: Iterable[int | None],
     lifted_out: list[tuple[int, int]] | None = None,
+    lifted_ids: list[int] | None = None,
 ) -> dict[int, list[int]]:
     """Lift what other chats recorded only because they refused the account for a ban.
 
     ``lifted_in`` names the chats whose ban of the account was just lifted; ``None`` or 0 is
-    the operator's. Returns and ``lifted_out`` are as for ``lift_derived_refusals``.
+    the operator's. Returns and ``lifted_out`` are as for ``lift_derived_refusals``, which
+    also needs the ids of the records lifted here: ``lifted_ids`` gets them. A chat that
+    kept its ban on an appeal keeps its record.
     """
     # Only the operator's ban and a trusted chat's refuse the account in other chats.
     everywhere = {0, *get_settings().trusted_channel_id_list}
@@ -551,6 +559,10 @@ async def lift_known_ban_refusals(
     if own & everywhere:
         return failed
     for channel_id in {ban.channel_id for ban in bans if ban.channel_id} - own:
+        if await _kept_on_appeal(session, user_id, channel_id):
+            continue
+        # No connection is held while Telegram is called.
+        await session.commit()
         if bot is None:
             failed.setdefault(channel_id, []).append(user_id)
             continue
@@ -564,6 +576,8 @@ async def lift_known_ban_refusals(
         for ban in bans:
             if ban.channel_id == channel_id:
                 await local_unban(session, chain, ban_id=ban.id)
+                if lifted_ids is not None:
+                    lifted_ids.append(ban.id)
         for appeal in await pending_appeals(session, user_id, channel_id):
             appeal.status = APPEAL_STATUS_APPROVED
         await forget_appeal(session, channel_id, user_id)

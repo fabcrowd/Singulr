@@ -122,6 +122,7 @@ async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any
     ).all()
     await session.commit()
     known: dict[int, list[int]] = {}
+    known_ids: list[int] = []
     if user_id is not None:
         known = await lift_known_ban_refusals(
             session,
@@ -130,9 +131,10 @@ async def _unban_locked(body: UnbanBody, session: AsyncSession) -> dict[str, Any
             user_id,
             [row.channel_id for row in direct],
             lifted,
+            known_ids,
         )
     refused = await lift_derived_refusals(
-        session, _chain, app.bot if app else None, active_ids, lifted
+        session, _chain, app.bot if app else None, [*active_ids, *known_ids], lifted
     )
     await _record_unbanned(session, user_id, [row.id for row in direct])
     await _log_unbanned(session, user_id, lifted_chats, failed, active_ids)

@@ -446,9 +446,16 @@ async def _decide_appeal(query, app, channel_id, appeal_id, action):
         )
         refusals: list[tuple[int, int]] = []
         # A chat where Telegram refuses keeps its record, and the next /appeal reaches it.
-        await lift_known_ban_refusals(session, chain, app.bot, user_id, [channel_id], refusals)
+        known_ids: list[int] = []
+        await lift_known_ban_refusals(
+            session, chain, app.bot, user_id, [channel_id], refusals, known_ids
+        )
         failed = await lift_derived_refusals(
-            session, chain, app.bot, [row_ban.id for row_ban in lifted or [ban]], refusals
+            session,
+            chain,
+            app.bot,
+            [*(row_ban.id for row_ban in lifted or [ban]), *known_ids],
+            refusals,
         )
         other = await ban_beyond_this_chat(
             session,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -17,7 +18,11 @@ from singulr.services import bans as bans_mod
 from singulr.services.chain_reconcile import RECONCILE_BATCH_LIMIT, reconcile_chain_writes
 from singulr.services.chat_migration import forget_moves, move_chat
 from singulr.services.hashing import hash_fingerprint
-from singulr.services.matching import _only_cleared_chain_entries
+from singulr.services.matching import (
+    _only_cleared_chain_entries,
+    _own_registry_ids,
+    check_known_bad,
+)
 from singulr.services.reinstatement import local_unban
 from tests.test_dbg_r1_chain import (
     ACTIVE,
@@ -27,6 +32,7 @@ from tests.test_dbg_r1_chain import (
     _Registry,
     _share_bans_through,
 )
+from tests.test_registry_history import LIFTED_REASON, _policy
 
 OLD = -5413716702
 NEW = -1005900901301
@@ -224,6 +230,101 @@ async def test_the_migration_adds_the_column(tmp_path, monkeypatch: pytest.Monke
         async with old.connect() as conn:
             rows = (await conn.execute(text("PRAGMA table_info(bans)"))).fetchall()
         assert "chain_channel_id" in {row[1] for row in rows}
+    finally:
+        db_module.SessionLocal.configure(bind=current)
+        await old.dispose()
+
+
+async def _former_ids(session: AsyncSession) -> list[tuple[int, int]]:
+    rows = await session.execute(
+        text("SELECT former_id, channel_id FROM chat_former_ids ORDER BY former_id DESC")
+    )
+    return [tuple(row) for row in rows]
+
+
+@pytest.mark.parametrize("written_again", [True, False], ids=["written_again", "not_written"])
+async def test_a_chats_old_entry_stays_its_own_after_a_new_ban(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, written_again: bool
+) -> None:
+    registry = _Registry()
+    client = _client(registry)
+    client.is_banned = AsyncMock(return_value=False)
+    client.get_reputation = AsyncMock(return_value={"score": 0, "active_bans": 0})
+    _share_bans_through(client, monkeypatch)
+
+    async def ban_in(chat: int) -> Ban:
+        await bans_mod.record_ban(
+            session, telegram_user_id=5, channel_id=chat, fingerprint_hash=FP
+        )
+        registry.mine()
+        return await session.scalar(select(Ban))
+
+    async def lift(ban: Ban) -> None:
+        await local_unban(session, client, ban_id=ban.id)
+        registry.mine()
+
+    async def joined():
+        return await check_known_bad(
+            session,
+            client,
+            telegram_user_id=555,
+            fingerprint_hash=FP,
+            ip_hash=None,
+            channel_id=NEW,
+            policy=_policy(),
+        )
+
+    ban = await ban_in(OLD)
+    await _upgrade(session, OLD, NEW)
+    await lift(ban)
+    if not written_again:
+        monkeypatch.setattr(bans_mod, "should_contribute_to_network", lambda *a: False)
+    ban = await ban_in(NEW)
+
+    assert registry.status_of(OLD) == [OVERTURNED]
+    assert registry.status_of(NEW) == ([ACTIVE] if written_again else [])
+    assert channel_id_to_chain(OLD) in await _own_registry_ids(session, NEW)
+
+    for _ in ("banned again", "lifted again"):
+        result = await joined()
+        assert not [f for f in result.risk_factors if f.startswith("registry_history:")]
+        assert result.reason != LIFTED_REASON
+        await lift(ban)
+
+
+async def test_two_upgrades_keep_both_former_ids(session: AsyncSession) -> None:
+    await _upgrade(session, OLD, NEW)
+    await _upgrade(session, NEW, NEWER)
+
+    assert await _former_ids(session) == [(OLD, NEWER), (NEW, NEWER)]
+    assert await _own_registry_ids(session, NEWER) == {
+        channel_id_to_chain(chat) for chat in (OLD, NEW, NEWER)
+    }
+
+
+async def test_a_move_reported_twice_stores_one_former_id(session: AsyncSession) -> None:
+    await _upgrade(session, OLD, NEW)
+    await _upgrade(session, OLD, NEW)
+
+    assert await _former_ids(session) == [(OLD, NEW)]
+
+
+async def test_an_existing_database_gets_the_former_ids_table(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = db_module.engine
+    old = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'old.db').as_posix()}")
+    async with old.begin() as conn:
+        await conn.run_sync(db_module.Base.metadata.create_all)
+        await conn.execute(text("DROP TABLE chat_former_ids"))
+    monkeypatch.setattr(db_module, "engine", old)
+    db_module.SessionLocal.configure(bind=old)
+    try:
+        await db_module.init_db()
+        await db_module.init_db()
+        async with old.connect() as conn:
+            rows = (await conn.execute(text("PRAGMA table_info(chat_former_ids)"))).fetchall()
+        assert {row[1] for row in rows} == {"former_id", "channel_id"}
     finally:
         db_module.SessionLocal.configure(bind=current)
         await old.dispose()

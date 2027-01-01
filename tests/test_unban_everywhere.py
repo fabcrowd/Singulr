@@ -1,6 +1,6 @@
 """An unban of a trusted chat's or the operator's ban lifts the refusals it caused, by any path.
 
-The appeal path is already pinned by `tests/test_dbg_r1_misc.py`
+Most of the appeal path is pinned by `tests/test_dbg_r1_misc.py`
 (`test_a_trusted_chats_appeal_also_lifts_the_refusals_it_caused` and its neighbors).
 """
 
@@ -17,9 +17,12 @@ from singulr import db
 from singulr.api import admin
 from singulr.bot import handlers, runtime
 from singulr.config import get_settings
-from singulr.domain.ban_taxonomy import EXISTING_BAN_REASON
-from singulr.models import Ban, ChatRole
+from singulr.domain.ban_taxonomy import DEVICE_TOKEN_BAN_REASON, EXISTING_BAN_REASON
+from singulr.models import AppealRecord, Ban, ChatRole
 from singulr.services.action_log import Action
+from singulr.services.bans import record_ban
+from singulr.services.reinstatement import create_appeal
+from tests.test_e2e_findings import _decide
 
 CHAT = -1001000000001  # a chat like any other
 TRUSTED = -1002000000002
@@ -223,3 +226,105 @@ async def test_the_record_stays_when_the_bot_is_not_running(app_db, actions, mon
 
     assert await _still_banning() == {CHAT}
     assert body["telegram_unban_failed"] == [CHAT]
+
+
+OTHER_USER = 5001  # an account refused only for its device
+TOKEN = "0x" + "7a" * 32
+
+
+async def _ban_id(user_id: int, chat_id: int) -> int:
+    async with db.SessionLocal() as session:
+        return await session.scalar(
+            select(Ban.id).where(Ban.telegram_user_id == user_id, Ban.channel_id == chat_id)
+        )
+
+
+async def _active() -> set[tuple[int, int]]:
+    async with db.SessionLocal() as session:
+        rows = await session.execute(
+            select(Ban.telegram_user_id, Ban.channel_id).where(Ban.status == "active")
+        )
+        return {tuple(row) for row in rows}
+
+
+async def _answer_appeal(button: str, chat_id: int, app) -> None:
+    """USER appeals the record of `chat_id`; an admin there presses Unban or Keep ban."""
+    app.bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
+    ban_id = await _ban_id(USER, chat_id)
+    async with db.SessionLocal() as session:
+        appeal = await create_appeal(
+            session, telegram_user_id=USER, reason="let me in", ban_id=ban_id
+        )
+        await session.commit()
+        appeal_id = appeal.id
+    await _decide(f"{button}_{chat_id}_{appeal_id}", ADMIN, app)
+
+
+async def _lift_trusted_ban(path: str, app, monkeypatch) -> dict | None:
+    if path == "telegram":
+        await _unban_in_telegram(TRUSTED, app)
+    elif path == "api":
+        return await _unban_by_api(await _ban_id(USER, TRUSTED), app, monkeypatch)
+    else:
+        await _answer_appeal("apl_ok", TRUSTED, app)
+    return None
+
+
+async def _refused_for_the_device() -> None:
+    """USER is banned in TRUSTED and refused in CHAT; OTHER_USER is refused there for the device."""
+    await _bans()
+    async with db.SessionLocal() as session:
+        await record_ban(session, telegram_user_id=USER, channel_id=TRUSTED, reason="spam")
+        await record_ban(
+            session,
+            telegram_user_id=USER,
+            channel_id=CHAT,
+            reason=EXISTING_BAN_REASON,
+            fingerprint_hash="0x" + "a1" * 32,
+            device_token_hash=TOKEN,
+            further=True,
+        )
+        await record_ban(
+            session,
+            telegram_user_id=OTHER_USER,
+            channel_id=CHAT,
+            reason=DEVICE_TOKEN_BAN_REASON,
+            fingerprint_hash="0x" + "b2" * 32,
+            device_token_hash=TOKEN,
+        )
+
+
+@pytest.mark.parametrize("path", ["telegram", "api", "appeal"])
+async def test_refusals_caused_by_a_lifted_refusal_are_lifted_too(
+    app_db, actions, alerts, monkeypatch, path
+):
+    await _refused_for_the_device()
+    app = _app()
+
+    body = await _lift_trusted_ban(path, app, monkeypatch)
+
+    assert await _active() == set()
+    calls = app.bot.unban_chat_member.await_args_list
+    assert (CHAT, OTHER_USER) in [(c.kwargs["chat_id"], c.kwargs["user_id"]) for c in calls]
+    if body:
+        assert body["telegram_unban_failed"] == []
+
+
+@pytest.mark.parametrize("path", ["telegram", "api", "appeal"])
+async def test_a_chat_that_kept_its_ban_on_an_appeal_keeps_its_record(
+    app_db, actions, alerts, monkeypatch, path
+):
+    await _bans((TRUSTED, "spam"), (CHAT, EXISTING_BAN_REASON))
+    app = _app()
+    await _answer_appeal("apl_no", CHAT, app)
+    async with db.SessionLocal() as session:
+        assert list(await session.scalars(select(AppealRecord.status))) == ["denied"]
+
+    body = await _lift_trusted_ban(path, app, monkeypatch)
+
+    assert await _active() == {(USER, CHAT)}
+    assert CHAT not in _unbanned_in(app)
+    if path == "telegram":
+        assert alerts.await_args.args[1] == {}
+    if body:
+        assert body["telegram_unban_failed"] == []

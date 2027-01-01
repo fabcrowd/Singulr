@@ -2214,12 +2214,13 @@ async def _member_changed(context, change, newly_banned, unbanned, gone, joined)
                 await local_unban(session, chain, ban_id=ban_id, by_chat_admin=True)
             lifted: list[tuple[int, int]] = []
             failed: dict[int, list[int]] = {}
+            known_ids: list[int] = []
             if ban_ids:
                 failed = await lift_known_ban_refusals(
-                    session, chain, context.bot, user_id, [channel_id], lifted
+                    session, chain, context.bot, user_id, [channel_id], lifted, known_ids
                 )
             derived = await lift_derived_refusals(
-                session, chain, context.bot, list(ban_ids), lifted
+                session, chain, context.bot, [*ban_ids, *known_ids], lifted
             )
             for chat_id, user_ids in derived.items():
                 failed.setdefault(chat_id, []).extend(user_ids)

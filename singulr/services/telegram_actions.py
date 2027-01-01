@@ -293,8 +293,12 @@ def _automation_score_tier(score: float) -> str:
 
 def _registry_history_sentence(factor: str) -> str | None:
     """The ``registry_history:`` factor as sentences; None when it cannot be read."""
+    parts = factor.split(":")
+    latest = len(parts) == 7 and parts[-1] == "latest"
+    if latest:
+        parts.pop()
     try:
-        _, *numbers, listed = factor.split(":")
+        _, *numbers, listed = parts
         bans, communities, lifted, lifted_communities = (int(value) for value in numbers)
         categories = [(name.replace("_", " "), int(count))
                       for name, count in (item.split("=") for item in listed.split(","))]
@@ -308,8 +312,9 @@ def _registry_history_sentence(factor: str) -> str | None:
         name if bans == 1 else f"{name} ×{count}" for name, count in categories
     )
     times = "once" if bans == 1 else f"{bans} times"
+    read = " (only the latest entries were read)" if latest else ""
     text = (
-        f"Shared registry: banned {times} in {places(communities, 'other ')} "
+        f"Shared registry{read}: banned {times} in {places(communities, 'other ')} "
         f"({named_categories})."
     )
     every = "Both" if bans == 2 else f"All {bans}"

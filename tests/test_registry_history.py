@@ -8,10 +8,12 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from singulr.api.verify import _ChainReads
+from singulr.db import SessionLocal
 from singulr.domain.ban_taxonomy import BanCategory
 from singulr.domain.chain_mapping import channel_id_to_chain
 from singulr.models import Ban
 from singulr.services.channel_policy import EffectivePolicy
+from singulr.services.chat_migration import forget_moves, move_chat
 from singulr.services.matching import Decision, MatchResult, check_known_bad
 from singulr.services.telegram_actions import (
     _humanize_risk_factor,
@@ -105,23 +107,15 @@ async def test_factor_counts_bans_communities_and_lifts(db_session: AsyncSession
 
 
 @pytest.mark.asyncio
-async def test_own_entries_under_both_ids_are_left_out(db_session: AsyncSession) -> None:
-    db_session.add(
-        Ban(
-            telegram_user_id=777,
-            channel_id=CHAT,
-            chain_channel_id=OLD_CHAT,
-            fingerprint_hash="0x" + "cd" * 32,
-            reason="spam",
-            status="lifted",
-        )
-    )
-    await db_session.commit()
+async def test_own_entries_under_both_ids_are_left_out(app_db) -> None:
+    await move_chat(OLD_CHAT, CHAT)
+    forget_moves()
 
-    mixed = await _check(
-        db_session, _chain([_entry(CHAT), _entry(OLD_CHAT), _entry(OTHER)])
-    )
-    own_only = await _check(db_session, _chain([_entry(CHAT), _entry(OLD_CHAT)]))
+    async with SessionLocal() as session:
+        mixed = await _check(
+            session, _chain([_entry(CHAT), _entry(OLD_CHAT), _entry(OTHER)])
+        )
+        own_only = await _check(session, _chain([_entry(CHAT), _entry(OLD_CHAT)]))
 
     assert _history_factors(mixed) == ["registry_history:1:1:1:1:spam=1"]
     assert _history_factors(own_only) == []
@@ -168,6 +162,53 @@ async def test_a_standing_entry_is_never_called_lifted(db_session: AsyncSession)
     assert _history_factors(result) == ["registry_history:2:2:1:1:spam=2"]
     assert (result.decision, result.reason) != (Decision.FLAG, LIFTED_REASON)
     assert result.decision == Decision.APPROVE
+
+
+@pytest.mark.asyncio
+async def test_the_lifted_note_does_not_hide_an_address_match(db_session: AsyncSession) -> None:
+    ban = Ban(
+        telegram_user_id=777,
+        channel_id=CHAT,
+        fingerprint_hash="0x" + "cd" * 32,
+        ip_hash="0x" + "ef" * 32,
+        reason="spam",
+    )
+    db_session.add(ban)
+    await db_session.commit()
+
+    result = await check_known_bad(
+        db_session,
+        _chain([_entry(OTHER), _entry(THIRD)]),
+        telegram_user_id=555,
+        fingerprint_hash=FP,
+        ip_hash=ban.ip_hash,
+        channel_id=CHAT,
+        policy=_policy(),
+    )
+
+    assert (result.decision, result.reason, result.matched_ban_id) == (
+        Decision.FLAG,
+        "IP address matches a recent ban",
+        ban.id,
+    )
+    assert _history_factors(result) == ["registry_history:2:2:2:2:spam=2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read, mark", [(49, ""), (50, ":latest")])
+async def test_a_full_history_read_is_marked_as_the_latest_only(
+    db_session: AsyncSession, read: int, mark: str
+) -> None:
+    result = await _check(db_session, _chain([_entry(OTHER)] * read))
+
+    assert _history_factors(result) == [f"registry_history:{read}:1:{read}:1:spam={read}{mark}"]
+
+
+@pytest.mark.asyncio
+async def test_own_entries_still_count_toward_a_full_read(db_session: AsyncSession) -> None:
+    result = await _check(db_session, _chain([_entry(CHAT)] * 3 + [_entry(OTHER)] * 47))
+
+    assert _history_factors(result) == ["registry_history:47:1:47:1:spam=47:latest"]
 
 
 @pytest.mark.parametrize("category", ["impersonation", "bot_abuse"])
@@ -275,6 +316,11 @@ async def test_fetch_answers_the_history_of_an_unlisted_fingerprint(
             "Shared registry: banned 2 times in 1 other community (spam ×2). "
             "1 of those bans was lifted, in 1 community; 1 still stands.",
         ),
+        (
+            "registry_history:50:3:50:3:spam=50:latest",
+            "Shared registry (only the latest entries were read): banned 50 times in 3 other "
+            "communities (spam ×50). All 50 bans were lifted.",
+        ),
     ],
 )
 def test_the_factor_reads_as_sentences(factor: str, sentence: str) -> None:
@@ -287,6 +333,9 @@ def test_the_factor_reads_as_sentences(factor: str, sentence: str) -> None:
         "registry_history:1:1",
         "registry_history:x:1:0:0:spam=1",
         "registry_history:1:1:0:0:spam",
+        "registry_history:1:1:0:0:spam=1:oldest",
+        "registry_history:1:1:0:0:spam=1:latest:latest",
+        "registry_history:1:1:0:0:latest",
     ],
 )
 def test_a_malformed_factor_reads_like_an_unknown_one(factor: str) -> None:
