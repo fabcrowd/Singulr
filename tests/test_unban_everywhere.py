@@ -310,6 +310,26 @@ async def test_refusals_caused_by_a_lifted_refusal_are_lifted_too(
         assert body["telegram_unban_failed"] == []
 
 
+@pytest.mark.parametrize("path", ["telegram", "api"])
+async def test_a_trusted_chats_kept_ban_stops_the_lifting_everywhere(
+    app_db, actions, alerts, monkeypatch, path
+):
+    await _bans((TRUSTED, "spam"), (SECOND, EXISTING_BAN_REASON), (CHAT, EXISTING_BAN_REASON))
+    app = _app()
+    await _answer_appeal("apl_no", SECOND, app)
+    async with db.SessionLocal() as session:
+        assert list(await session.scalars(select(AppealRecord.status))) == ["denied"]
+
+    body = await _lift_trusted_ban(path, app, monkeypatch)
+
+    assert await _active() == {(USER, SECOND), (USER, CHAT)}
+    assert not {SECOND, CHAT} & set(_unbanned_in(app))
+    if path == "telegram":
+        assert alerts.await_args.args[1] == {}
+    if body:
+        assert body["telegram_unban_failed"] == []
+
+
 @pytest.mark.parametrize("path", ["telegram", "api", "appeal"])
 async def test_a_chat_that_kept_its_ban_on_an_appeal_keeps_its_record(
     app_db, actions, alerts, monkeypatch, path

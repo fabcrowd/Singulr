@@ -248,6 +248,7 @@ async def test_a_chats_old_entry_stays_its_own_after_a_new_ban(
 ) -> None:
     registry = _Registry()
     client = _client(registry)
+    client._configured = True  # or `get_ban_history` answers nothing
     client.is_banned = AsyncMock(return_value=False)
     client.get_reputation = AsyncMock(return_value={"score": 0, "active_bans": 0})
     _share_bans_through(client, monkeypatch)
